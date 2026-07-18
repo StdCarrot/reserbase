@@ -1,0 +1,23 @@
+{
+  "name": "reserbase",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.5",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "pnpm --recursive --if-present run build",
+    "test": "pnpm exec vitest run",
+    "test:unit": "pnpm exec vitest run --project unit",
+    "test:integration": "pnpm exec vitest run --project integration --passWithNoTests",
+    "typecheck": "pnpm --recursive --if-present run typecheck",
+    "check:boundaries": "node scripts/check-package-boundaries.mjs",
+    "verify": "pnpm build && pnpm typecheck && pnpm test && pnpm check:boundaries"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  }
+}

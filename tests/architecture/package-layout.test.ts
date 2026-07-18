@@ -1,0 +1,487 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+import { describe, expect, test } from "vitest";
+
+import { expectedWorkspacePackages } from "../../scripts/check-package-boundaries.mjs";
+
+const expectedWorkspaceEntries = [...expectedWorkspacePackages];
+const publicPackageEntries = expectedWorkspaceEntries.filter(([, directory]) =>
+  directory.startsWith("packages/"),
+);
+const execFileAsync = promisify(execFile);
+
+type PackageManifest = {
+  name?: string;
+  source?: string;
+  exports?: {
+    "."?: {
+      types?: string;
+      import?: string;
+    };
+  };
+};
+
+type WorkspacePackage = {
+  name: string;
+  directory: string;
+  validationErrors?: string[];
+  workspaceDependencies: string[];
+};
+
+type BoundaryFunctions = {
+  findDependencyCycles: (
+    graph: ReadonlyMap<string, readonly string[]>,
+  ) => string[][];
+  readWorkspacePackages: (
+    workspaceRoot: string,
+    fileSystem?: {
+      readFile: (path: string, encoding: string) => Promise<string>;
+      readdir: (
+        path: string,
+        options: { withFileTypes: true },
+      ) => Promise<Array<{ isDirectory: () => boolean; name: string }>>;
+    },
+  ) => Promise<WorkspacePackage[]>;
+  validatePackageGraph: (packages: readonly WorkspacePackage[]) => string[];
+};
+
+const repositoryRoot = resolve(import.meta.dirname, "../..");
+
+async function readManifest(packageName: string, directory: string) {
+  const manifestPath = resolve(repositoryRoot, directory, "package.json");
+
+  expect(
+    existsSync(manifestPath),
+    `Missing manifest for ${packageName}`,
+  ).toBe(true);
+
+  if (!existsSync(manifestPath)) {
+    return undefined;
+  }
+
+  return JSON.parse(await readFile(manifestPath, "utf8")) as PackageManifest;
+}
+
+async function createWorkspaceFixture(
+  manifests: Record<string, Record<string, unknown>>,
+) {
+  const workspaceRoot = await mkdtemp(
+    resolve(tmpdir(), "reserbase-package-boundaries-"),
+  );
+
+  for (const [directory, manifest] of Object.entries(manifests)) {
+    const packageDirectory = resolve(workspaceRoot, directory);
+
+    await mkdir(packageDirectory, { recursive: true });
+    await writeFile(
+      resolve(packageDirectory, "package.json"),
+      `${JSON.stringify(manifest, undefined, 2)}\n`,
+    );
+  }
+
+  return workspaceRoot;
+}
+
+async function createExpectedWorkspaceFixture({
+  extra = {},
+  manifestOverrides = {},
+  omittedDirectories = [],
+}: {
+  extra?: Record<string, Record<string, unknown>>;
+  manifestOverrides?: Record<string, Record<string, unknown>>;
+  omittedDirectories?: string[];
+} = {}) {
+  const manifests = Object.fromEntries(
+    expectedWorkspaceEntries
+      .filter(([, directory]) => !omittedDirectories.includes(directory))
+      .map(([packageName, directory]) => [
+        directory,
+        { name: packageName, ...manifestOverrides[directory] },
+      ]),
+  );
+
+  return createWorkspaceFixture({ ...manifests, ...extra });
+}
+
+describe.each(expectedWorkspaceEntries)("%s", (packageName, directory) => {
+  test("has the expected workspace name and path", async () => {
+    const manifest = await readManifest(packageName, directory);
+
+    expect(manifest?.name).toBe(packageName);
+  });
+});
+
+describe.each(publicPackageEntries)(
+  "%s public entry point",
+  (packageName, directory) => {
+    test("does not advertise an unpublished source path", async () => {
+      const manifest = await readManifest(packageName, directory);
+      const packageRoot = resolve(repositoryRoot, directory);
+      const sourcePath = resolve(packageRoot, "src/index.ts");
+
+      expect(manifest?.source).toBeUndefined();
+      expect(existsSync(sourcePath)).toBe(true);
+      expect(manifest?.exports?.["."]?.types).toBe("./dist/index.d.ts");
+      expect(manifest?.exports?.["."]?.import).toBe("./dist/index.js");
+
+      const entryPoint = (await import(pathToFileURL(sourcePath).href)) as {
+        packageName?: string;
+      };
+
+      expect(entryPoint.packageName).toBe(packageName);
+    });
+  },
+);
+
+describe.each([
+  ["@reserbase/core", "packages/core"],
+  ["@reserbase/typeorm", "packages/typeorm"],
+])("%s package archive", (packageName, directory) => {
+  test("dry-run archive contains only usable build output", async () => {
+    await execFileAsync("pnpm", ["--filter", packageName, "build"], {
+      cwd: repositoryRoot,
+    });
+    const { stdout } = await execFileAsync(
+      "pnpm",
+      ["--dir", resolve(repositoryRoot, directory), "pack", "--dry-run", "--json"],
+      { cwd: repositoryRoot },
+    );
+    const archive = JSON.parse(stdout) as {
+      files: Array<{ path: string }>;
+    };
+
+    expect(archive.files.map(({ path }) => path).sort()).toEqual([
+      "dist/index.d.ts",
+      "dist/index.js",
+      "package.json",
+    ]);
+  });
+});
+
+test("uses the Node 22-compatible toolchain baseline", async () => {
+  const rootManifest = JSON.parse(
+    await readFile(resolve(repositoryRoot, "package.json"), "utf8"),
+  ) as { devDependencies?: Record<string, string>; packageManager?: string };
+  const viteManifest = JSON.parse(
+    await readFile(
+      resolve(repositoryRoot, "node_modules/vite/package.json"),
+      "utf8",
+    ),
+  ) as { engines?: { node?: string }; version?: string };
+
+  expect(rootManifest.packageManager).toBe("pnpm@10.34.5");
+  expect(rootManifest.devDependencies?.vite).toBe("catalog:");
+  expect(viteManifest.version).toBe("6.4.3");
+  expect(viteManifest.engines?.node).toContain(">=22.0.0");
+});
+
+describe("workspace dependency boundaries", () => {
+  async function loadBoundaryFunctions() {
+    return (await import(
+      "../../scripts/check-package-boundaries.mjs"
+    )) as BoundaryFunctions;
+  }
+
+  test("rejects an edge against the documented dependency direction", async () => {
+    const { validatePackageGraph } = await loadBoundaryFunctions();
+    const errors = validatePackageGraph([
+      {
+        name: "@reserbase/core",
+        directory: "packages/core",
+        workspaceDependencies: ["@reserbase/server"],
+      },
+      {
+        name: "@reserbase/server",
+        directory: "packages/server",
+        workspaceDependencies: [],
+      },
+    ]);
+
+    expect(errors).toContain(
+      "@reserbase/core must not depend on @reserbase/server",
+    );
+  });
+
+  test("defines the expected workspace name-to-directory map", async () => {
+    expect(expectedWorkspacePackages).toHaveLength(13);
+    expect(expectedWorkspacePackages.get("@reserbase/reference-next")).toBe(
+      "apps/reference-next",
+    );
+    expect(publicPackageEntries).toHaveLength(12);
+  });
+
+  test.each([
+    ["@reserbase/sdk", "@reserbase/server"],
+    ["@reserbase/testing", "@reserbase/core"],
+    ["@reserbase/cli", "@reserbase/server"],
+    ["@reserbase/reference-next", "@reserbase/core"],
+  ])(
+    "%s rejects workspace dependencies during the skeleton stage",
+    async (packageName, dependencyName) => {
+      const { validatePackageGraph } = await loadBoundaryFunctions();
+      const errors = validatePackageGraph([
+        {
+          name: packageName,
+          directory: packageName,
+          workspaceDependencies: [dependencyName],
+        },
+        {
+          name: dependencyName,
+          directory: dependencyName,
+          workspaceDependencies: [],
+        },
+      ]);
+
+      expect(errors).toContain(
+        `${packageName} must not depend on ${dependencyName}`,
+      );
+    },
+  );
+
+  describe("workspace aliases", () => {
+    test.each([
+      "dependencies",
+      "devDependencies",
+      "peerDependencies",
+      "optionalDependencies",
+    ])("canonicalizes aliases declared in %s", async (dependencyField) => {
+      const { readWorkspacePackages, validatePackageGraph } =
+        await loadBoundaryFunctions();
+      const workspaceRoot = await createExpectedWorkspaceFixture({
+        manifestOverrides: {
+          "packages/core": {
+            [dependencyField]: {
+              "server-alias": "workspace:@reserbase/server@*",
+            },
+          },
+        },
+      });
+
+      try {
+        const workspacePackages = await readWorkspacePackages(workspaceRoot);
+
+        expect(validatePackageGraph(workspacePackages)).toContain(
+          "@reserbase/core must not depend on @reserbase/server",
+        );
+      } finally {
+        await rm(workspaceRoot, { recursive: true, force: true });
+      }
+    });
+
+    test("rejects malformed workspace alias specifiers", async () => {
+      const { readWorkspacePackages, validatePackageGraph } =
+        await loadBoundaryFunctions();
+      const workspaceRoot = await createExpectedWorkspaceFixture({
+        manifestOverrides: {
+          "packages/core": {
+            dependencies: {
+              "server-alias": "workspace:@reserbase/server",
+            },
+          },
+        },
+      });
+
+      try {
+        const workspacePackages = await readWorkspacePackages(workspaceRoot);
+
+        expect(validatePackageGraph(workspacePackages)).toContain(
+          "@reserbase/core has malformed workspace alias server-alias: workspace:@reserbase/server",
+        );
+      } finally {
+        await rm(workspaceRoot, { recursive: true, force: true });
+      }
+    });
+
+    test("keeps ordinary external aliases outside the workspace graph", async () => {
+      const { readWorkspacePackages, validatePackageGraph } =
+        await loadBoundaryFunctions();
+      const workspaceRoot = await createExpectedWorkspaceFixture({
+        manifestOverrides: {
+          "packages/core": {
+            dependencies: {
+              "server-alias": "npm:@reserbase/server@1.0.0",
+            },
+          },
+        },
+      });
+
+      try {
+        const workspacePackages = await readWorkspacePackages(workspaceRoot);
+
+        expect(validatePackageGraph(workspacePackages)).toEqual([]);
+      } finally {
+        await rm(workspaceRoot, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("local dependency specifiers", () => {
+    test.each([
+      ["dependencies", "link:"],
+      ["dependencies", "file:"],
+      ["devDependencies", "link:"],
+      ["devDependencies", "file:"],
+      ["peerDependencies", "link:"],
+      ["peerDependencies", "file:"],
+      ["optionalDependencies", "link:"],
+      ["optionalDependencies", "file:"],
+    ])(
+      "rejects %s entries declared with %s",
+      async (dependencyField, protocol) => {
+        const { readWorkspacePackages, validatePackageGraph } =
+          await loadBoundaryFunctions();
+        const workspaceRoot = await createExpectedWorkspaceFixture({
+          manifestOverrides: {
+            "packages/server": {
+              [dependencyField]: {
+                "core-alias": `${protocol}../core`,
+              },
+            },
+          },
+        });
+
+        try {
+          const workspacePackages = await readWorkspacePackages(workspaceRoot);
+
+          expect(validatePackageGraph(workspacePackages)).toContain(
+            `@reserbase/server must not declare core-alias with ${protocol}; use workspace: for workspace dependencies`,
+          );
+        } finally {
+          await rm(workspaceRoot, { recursive: true, force: true });
+        }
+      },
+    );
+  });
+
+  describe("workspace completeness", () => {
+    test("rejects a missing package manifest", async () => {
+      const { readWorkspacePackages } = await loadBoundaryFunctions();
+      const workspaceRoot = await createExpectedWorkspaceFixture({
+        omittedDirectories: ["packages/core"],
+      });
+
+      try {
+        await expect(readWorkspacePackages(workspaceRoot)).rejects.toThrow(
+          "Missing expected workspace manifest for @reserbase/core at packages/core/package.json",
+        );
+      } finally {
+        await rm(workspaceRoot, { recursive: true, force: true });
+      }
+    });
+
+    test("rejects a missing reference application manifest", async () => {
+      const { readWorkspacePackages } = await loadBoundaryFunctions();
+      const workspaceRoot = await createExpectedWorkspaceFixture({
+        omittedDirectories: ["apps/reference-next"],
+      });
+
+      try {
+        await expect(readWorkspacePackages(workspaceRoot)).rejects.toThrow(
+          "Missing expected workspace manifest for @reserbase/reference-next at apps/reference-next/package.json",
+        );
+      } finally {
+        await rm(workspaceRoot, { recursive: true, force: true });
+      }
+    });
+
+    test("rejects a package name at the wrong workspace path", async () => {
+      const { readWorkspacePackages } = await loadBoundaryFunctions();
+      const workspaceRoot = await createExpectedWorkspaceFixture({
+        manifestOverrides: {
+          "packages/core": { name: "@reserbase/server" },
+        },
+      });
+
+      try {
+        await expect(readWorkspacePackages(workspaceRoot)).rejects.toThrow(
+          "Expected @reserbase/core at packages/core/package.json, found @reserbase/server",
+        );
+      } finally {
+        await rm(workspaceRoot, { recursive: true, force: true });
+      }
+    });
+
+    test("rejects an unexpected Reserbase workspace project", async () => {
+      const { readWorkspacePackages } = await loadBoundaryFunctions();
+      const workspaceRoot = await createExpectedWorkspaceFixture({
+        extra: {
+          "packages/extra": { name: "@reserbase/extra" },
+        },
+      });
+
+      try {
+        await expect(readWorkspacePackages(workspaceRoot)).rejects.toThrow(
+          "Unexpected workspace project @reserbase/extra at packages/extra",
+        );
+      } finally {
+        await rm(workspaceRoot, { recursive: true, force: true });
+      }
+    });
+
+    describe("unexpected workspace project names", () => {
+      test.each([
+        ["packages/rogue", "rogue"],
+        ["apps/rogue", "@other/rogue"],
+      ])("rejects %s with package name %s", async (directory, packageName) => {
+        const { readWorkspacePackages } = await loadBoundaryFunctions();
+        const workspaceRoot = await createExpectedWorkspaceFixture({
+          extra: {
+            [directory]: { name: packageName },
+          },
+        });
+
+        try {
+          await expect(readWorkspacePackages(workspaceRoot)).rejects.toThrow(
+            `Unexpected workspace project ${packageName} at ${directory}`,
+          );
+        } finally {
+          await rm(workspaceRoot, { recursive: true, force: true });
+        }
+      });
+    });
+
+    test("propagates non-ENOENT manifest read failures", async () => {
+      const { readWorkspacePackages } = await loadBoundaryFunctions();
+      const accessError = Object.assign(new Error("permission denied"), {
+        code: "EACCES",
+      });
+
+      await expect(
+        readWorkspacePackages("/virtual-workspace", {
+          readFile: async () => {
+            throw accessError;
+          },
+          readdir: async () => [],
+        }),
+      ).rejects.toThrow("permission denied");
+    });
+  });
+
+  test("rejects dependency cycles", async () => {
+    const { findDependencyCycles } = await loadBoundaryFunctions();
+    const cycles = findDependencyCycles(
+      new Map([
+        ["@reserbase/alpha", ["@reserbase/beta"]],
+        ["@reserbase/beta", ["@reserbase/alpha"]],
+      ]),
+    );
+
+    expect(cycles).toEqual([
+      ["@reserbase/alpha", "@reserbase/beta", "@reserbase/alpha"],
+    ]);
+  });
+
+  test("accepts the current workspace manifests", async () => {
+    const { readWorkspacePackages, validatePackageGraph } =
+      await loadBoundaryFunctions();
+    const workspacePackages = await readWorkspacePackages(repositoryRoot);
+
+    expect(validatePackageGraph(workspacePackages)).toEqual([]);
+  });
+});
