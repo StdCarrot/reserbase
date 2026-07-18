@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -52,6 +52,56 @@ type BoundaryFunctions = {
 };
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
+
+function hasExactArchiveInventory(
+  archivePaths: readonly string[],
+  expectedPaths: readonly string[],
+) {
+  const actual = [...archivePaths].sort();
+  const expected = [...expectedPaths].sort();
+
+  return actual.length === expected.length
+    && actual.every((path, index) => path === expected[index]);
+}
+
+function expectedDistPaths(sourcePaths: readonly string[]) {
+  const normalizedPaths = sourcePaths.map((sourcePath) => (
+    sourcePath.replaceAll("\\", "/")
+  ));
+  const testSource = normalizedPaths.find((sourcePath) => (
+    /(?:^|\/)(?:__tests__|tests?)(?:\/|$)/.test(sourcePath)
+    || /\.(?:spec|test)\.ts$/.test(sourcePath)
+  ));
+  if (testSource !== undefined) {
+    throw new Error(`Production source must not contain test files: ${testSource}`);
+  }
+
+  return normalizedPaths.flatMap((sourcePath) => {
+    if (sourcePath.endsWith(".d.ts")) {
+      return [sourcePath.replace(/^src\//, "dist/")];
+    }
+    const outputBase = sourcePath
+      .replace(/^src\//, "dist/")
+      .replace(/\.ts$/, "");
+
+    return [`${outputBase}.d.ts`, `${outputBase}.js`];
+  }).sort();
+}
+
+async function expectedPackageArchivePaths(packageRoot: string) {
+  const sourceRoot = resolve(packageRoot, "src");
+  const sourcePaths = (await readdir(sourceRoot, { recursive: true }))
+    .filter((path) => path.endsWith(".ts"))
+    .map((path) => `src/${path.replaceAll("\\", "/")}`);
+  const licensePaths = (await readdir(packageRoot))
+    .filter((path) => /^licen[cs]e(?:\..+)?$/i.test(path));
+
+  return [
+    ...expectedDistPaths(sourcePaths),
+    ...licensePaths,
+    "package.json",
+  ].sort();
+}
 
 async function readManifest(packageName: string, directory: string) {
   const manifestPath = resolve(repositoryRoot, directory, "package.json");
@@ -144,24 +194,46 @@ describe.each([
   ["@reserbase/typeorm", "packages/typeorm"],
 ])("%s package archive", (packageName, directory) => {
   test("dry-run archive contains only usable build output", async () => {
+    const packageRoot = resolve(repositoryRoot, directory);
     await execFileAsync("pnpm", ["--filter", packageName, "build"], {
       cwd: repositoryRoot,
     });
     const { stdout } = await execFileAsync(
       "pnpm",
-      ["--dir", resolve(repositoryRoot, directory), "pack", "--dry-run", "--json"],
+      ["--dir", packageRoot, "pack", "--dry-run", "--json"],
       { cwd: repositoryRoot },
     );
     const archive = JSON.parse(stdout) as {
       files: Array<{ path: string }>;
     };
 
-    expect(archive.files.map(({ path }) => path).sort()).toEqual([
-      "dist/index.d.ts",
-      "dist/index.js",
-      "package.json",
-    ]);
+    const archivePaths = archive.files.map(({ path }) => path).sort();
+    const expectedPaths = await expectedPackageArchivePaths(packageRoot);
+
+    expect(archivePaths).toEqual(expectedPaths);
   });
+});
+
+test("package archive inventory rejects orphan compiled pairs", () => {
+  const requiredPaths = [
+    "dist/index.d.ts",
+    "dist/index.js",
+    "package.json",
+  ];
+  const archivePaths = [
+    ...requiredPaths,
+    "dist/orphan.d.ts",
+    "dist/orphan.js",
+  ];
+
+  expect(hasExactArchiveInventory(archivePaths, requiredPaths)).toBe(false);
+});
+
+test("package archive inventory rejects test files under production source", () => {
+  expect(() => expectedDistPaths([
+    "src/index.ts",
+    "src/public-contracts.test.ts",
+  ])).toThrow("Production source must not contain test files");
 });
 
 test("uses the Node 22-compatible toolchain baseline", async () => {
