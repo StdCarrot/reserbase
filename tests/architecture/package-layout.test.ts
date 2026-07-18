@@ -14,9 +14,17 @@ const expectedWorkspaceEntries = [...expectedWorkspacePackages];
 const publicPackageEntries = expectedWorkspaceEntries.filter(([, directory]) =>
   directory.startsWith("packages/"),
 );
+const expectedNodeRuntimeRange = "^22.13.0 || >=24.11.0";
+const runtimeManifestEntries: readonly (readonly [string, string])[] = [
+  ["reserbase", "."],
+  ...expectedWorkspaceEntries,
+];
 const execFileAsync = promisify(execFile);
 
 type PackageManifest = {
+  engines?: {
+    node?: string;
+  };
   name?: string;
   source?: string;
   exports?: {
@@ -166,6 +174,17 @@ describe.each(expectedWorkspaceEntries)("%s", (packageName, directory) => {
     expect(manifest?.name).toBe(packageName);
   });
 });
+
+describe.each(runtimeManifestEntries)(
+  "%s runtime support",
+  (packageName, directory) => {
+    test("declares the supported Node.js range", async () => {
+      const manifest = await readManifest(packageName, directory);
+
+      expect(manifest?.engines?.node).toBe(expectedNodeRuntimeRange);
+    });
+  },
+);
 
 describe.each(publicPackageEntries)(
   "%s public entry point",
