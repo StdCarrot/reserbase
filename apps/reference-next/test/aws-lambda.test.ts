@@ -1,0 +1,276 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { cp, lstat, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
+
+import { compileOpenNextConfigNode } from "@opennextjs/aws/build/compileConfig";
+import { describe, expect, test } from "vitest";
+
+type LambdaProofResult = {
+  readonly cacheOverrides: {
+    readonly cdnInvalidation?: string;
+    readonly incrementalCache?: string;
+    readonly queue?: string;
+    readonly tagCache?: string;
+  };
+  readonly firstHealth: {
+    readonly body: string;
+    readonly cacheControl: string;
+    readonly composition: string;
+    readonly contentType: string;
+    readonly legacyComposition: string | null;
+    readonly statusCode: number;
+  };
+  readonly page: {
+    readonly body: string;
+    readonly statusCode: number;
+  };
+  readonly runtime: {
+    readonly cwd: string;
+    readonly modules: string;
+    readonly node: string;
+  };
+  readonly secondHealth: {
+    readonly body: string;
+    readonly cacheControl: string;
+    readonly composition: string;
+    readonly contentType: string;
+    readonly legacyComposition: string | null;
+    readonly statusCode: number;
+  };
+};
+
+const execFileAsync = promisify(execFile);
+const appRoot = resolve(import.meta.dirname, "..");
+const generatedFunctionRoot = resolve(
+  appRoot,
+  ".open-next/server-functions/default",
+);
+const generatedHandlerPath = resolve(
+  generatedFunctionRoot,
+  "index.mjs",
+);
+const generatedConfigPath = resolve(
+  generatedFunctionRoot,
+  "apps/reference-next/open-next.config.mjs",
+);
+const requiredNativeArtifacts = [
+  "node_modules/better-sqlite3/package.json",
+  "node_modules/better-sqlite3/lib/index.js",
+  "node_modules/bindings/package.json",
+  "node_modules/file-uri-to-path/package.json",
+  "node_modules/better-sqlite3/build/Release/better_sqlite3.node",
+] as const;
+
+const nativeLambdaProof = String.raw`
+const generated = await import(process.argv[1]);
+const generatedConfig = await import(process.argv[2]);
+
+const apiGatewayV2Event = (path, requestId) => ({
+  version: "2.0",
+  routeKey: "$default",
+  rawPath: path,
+  rawQueryString: "",
+  headers: {
+    host: "reference.execute-api.us-east-1.amazonaws.com",
+    "user-agent": "reserbase-lambda-proof",
+    "x-forwarded-proto": "https",
+  },
+  requestContext: {
+    accountId: "000000000000",
+    apiId: "reference",
+    domainName: "reference.execute-api.us-east-1.amazonaws.com",
+    domainPrefix: "reference",
+    http: {
+      method: "GET",
+      path,
+      protocol: "HTTP/1.1",
+      sourceIp: "127.0.0.1",
+      userAgent: "reserbase-lambda-proof",
+    },
+    requestId,
+    routeKey: "$default",
+    stage: "$default",
+    time: "15/Jul/2026:00:00:00 +0000",
+    timeEpoch: 1_773_705_600_000,
+  },
+  isBase64Encoded: false,
+});
+
+const responseBody = (response) => response.isBase64Encoded
+  ? Buffer.from(response.body, "base64").toString("utf8")
+  : response.body;
+
+const healthProof = (response) => ({
+  body: responseBody(response),
+  cacheControl: response.headers["cache-control"],
+  composition: response.headers["x-reserbase-reference-composition"],
+  contentType: response.headers["content-type"],
+  legacyComposition: response.headers["x-reserbase-composition"] ?? null,
+  statusCode: response.statusCode,
+});
+
+const [firstHealth, secondHealth, page] = await Promise.all([
+  generated.handler(apiGatewayV2Event("/api/reserbase/health", "health-1")),
+  generated.handler(apiGatewayV2Event("/api/reserbase/health", "health-2")),
+  generated.handler(apiGatewayV2Event("/", "page-1")),
+]);
+
+process.stdout.write(JSON.stringify({
+  cacheOverrides: generatedConfig.default.default.override,
+  firstHealth: healthProof(firstHealth),
+  page: {
+    body: responseBody(page),
+    statusCode: page.statusCode,
+  },
+  runtime: {
+    cwd: process.cwd(),
+    modules: process.versions.modules,
+    node: process.version,
+  },
+  secondHealth: healthProof(secondHealth),
+}));
+`;
+
+describe("OpenNext AWS Lambda artifact", () => {
+  test("loads the compiled configuration outside the reference application", async () => {
+    const temporaryRoot = await mkdtemp(join(
+      tmpdir(),
+      "reserbase-open-next-config-",
+    ));
+
+    try {
+      const compiledConfigPath = compileOpenNextConfigNode(
+        resolve(appRoot, "open-next.config.ts"),
+        temporaryRoot,
+        [],
+      );
+      const configModule = await import(pathToFileURL(compiledConfigPath).href) as {
+        default: {
+          default: {
+            install?: {
+              packages?: string[];
+            };
+          };
+        };
+      };
+
+      expect(configModule.default.default.install?.packages).toEqual([
+        "better-sqlite3@12.11.1",
+        "bindings@1.5.0",
+        "file-uri-to-path@1.0.0",
+      ]);
+    } finally {
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  });
+
+  test("invokes a self-contained function bundle outside the workspace", async () => {
+    expect(existsSync(generatedHandlerPath)).toBe(true);
+    expect(existsSync(generatedConfigPath)).toBe(true);
+
+    const temporaryRoot = await mkdtemp(join(
+      tmpdir(),
+      "reserbase-lambda-proof-",
+    ));
+    const isolatedFunctionRoot = join(temporaryRoot, "default");
+    await cp(generatedFunctionRoot, isolatedFunctionRoot, {
+      recursive: true,
+      verbatimSymlinks: true,
+    });
+    const isolatedHandlerPath = resolve(isolatedFunctionRoot, "index.mjs");
+    const isolatedConfigPath = resolve(
+      isolatedFunctionRoot,
+      "apps/reference-next/open-next.config.mjs",
+    );
+    const isolatedEnvironment: NodeJS.ProcessEnv = { ...process.env };
+    delete isolatedEnvironment.NODE_OPTIONS;
+    delete isolatedEnvironment.NODE_PATH;
+
+    try {
+      const isolatedArtifacts = (await readdir(isolatedFunctionRoot, {
+        recursive: true,
+      })).map((path) => path.replaceAll("\\", "/"));
+      const nativeArtifactStats = await Promise.all(
+        requiredNativeArtifacts.map((path) => lstat(resolve(
+          isolatedFunctionRoot,
+          path,
+        ))),
+      );
+      const { stderr, stdout } = await execFileAsync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          nativeLambdaProof,
+          pathToFileURL(isolatedHandlerPath).href,
+          pathToFileURL(isolatedConfigPath).href,
+        ],
+        {
+          cwd: isolatedFunctionRoot,
+          encoding: "utf8",
+          env: {
+            ...isolatedEnvironment,
+            AWS_EC2_METADATA_DISABLED: "true",
+            NEXT_TELEMETRY_DISABLED: "1",
+            RESERBASE_DATABASE_PATH: ":memory:",
+          },
+          killSignal: "SIGKILL",
+          maxBuffer: 2 * 1024 * 1024,
+          timeout: 45_000,
+        },
+      );
+
+      const result = JSON.parse(stdout) as LambdaProofResult;
+
+      expect({ firstHealth: result.firstHealth, stderr }).toEqual({
+        firstHealth: expect.objectContaining({ statusCode: 200 }),
+        stderr: "",
+      });
+      expect(isolatedArtifacts).toEqual(expect.arrayContaining(
+        [...requiredNativeArtifacts],
+      ));
+      expect(nativeArtifactStats.every((stats) => stats.isFile())).toBe(true);
+      expect(result.cacheOverrides).toMatchObject({
+        cdnInvalidation: "dummy",
+        incrementalCache: "dummy",
+        queue: "dummy",
+        tagCache: "dummy",
+      });
+      expect(JSON.parse(result.firstHealth.body)).toEqual({
+        components: [{ name: "reference-database", status: "available" }],
+      });
+      expect(result.firstHealth.cacheControl).toBe("no-store");
+      expect(result.firstHealth.contentType).toBe(
+        "application/json; charset=utf-8",
+      );
+      expect(result.firstHealth.legacyComposition).toBeNull();
+      expect(result.firstHealth.composition).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+
+      expect(result.secondHealth).toEqual({
+        ...result.firstHealth,
+        composition: result.firstHealth.composition,
+      });
+      const expectedModuleAbi = process.version.startsWith("v22.")
+        ? "127"
+        : process.version.startsWith("v24.")
+          ? "137"
+          : process.versions.modules;
+      expect(result.runtime).toEqual({
+        cwd: await realpath(resolve(isolatedFunctionRoot, "apps/reference-next")),
+        modules: expectedModuleAbi,
+        node: process.version,
+      });
+
+      expect(result.page.statusCode).toBe(200);
+      expect(result.page.body).toContain("Reserbase reference host");
+    } finally {
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  }, 60_000);
+});

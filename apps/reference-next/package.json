@@ -3,7 +3,35 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "scripts": {
+    "build": "next build",
+    "build:lambda": "open-next build",
+    "prebuild": "pnpm --filter @reserbase/reference-next^... build",
+    "start": "next start",
+    "test:lambda": "vitest run --config vitest.config.ts test/aws-lambda.test.ts",
+    "test:production": "vitest run --config vitest.config.ts test/production-server.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@reserbase/core": "workspace:*",
+    "@reserbase/next": "workspace:*",
+    "@reserbase/server": "workspace:*",
+    "@reserbase/typeorm": "workspace:*",
+    "better-sqlite3": "catalog:",
+    "next": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "typeorm": "catalog:"
+  },
+  "devDependencies": {
+    "@opennextjs/aws": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   }
 }

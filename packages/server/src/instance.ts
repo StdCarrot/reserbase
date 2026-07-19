@@ -1,0 +1,144 @@
+import {
+  resolveReserbaseServerConfig,
+  type ReserbaseDataSource,
+  type ReserbaseServerConfig,
+  type ResolvedReserbaseServerConfig,
+} from "./config.js";
+
+export interface ReserbaseServerInstance<
+  TDataSource extends ReserbaseDataSource = ReserbaseDataSource,
+> {
+  readonly config: ResolvedReserbaseServerConfig<TDataSource>;
+  readonly core: ResolvedReserbaseServerConfig<TDataSource>["core"];
+  readonly dataSource: TDataSource;
+  handle(request: Request): Promise<Response>;
+}
+
+const DAV_METHODS = new Set([
+  "PROPFIND",
+  "REPORT",
+  "MKCOL",
+  "PUT",
+  "DELETE",
+]);
+const HEALTH_ALLOW = "GET, HEAD, OPTIONS";
+const INVALID_INITIALIZER_RESULT =
+  "The Reserbase DataSource initializer must resolve the configured initialized DataSource";
+const EMPTY_DAV_MULTISTATUS = '<?xml version="1.0" encoding="utf-8"?>\n'
+  + '<D:multistatus xmlns:D="DAV:"/>';
+
+function jsonResponse(value: unknown, init?: ResponseInit) {
+  const headers = new Headers(init?.headers);
+  headers.set("content-type", "application/json; charset=utf-8");
+
+  return new Response(JSON.stringify(value), { ...init, headers });
+}
+
+function isDavPath(pathname: string, davPath: string) {
+  return pathname === davPath || pathname.startsWith(`${davPath}/`);
+}
+
+function davResponse() {
+  return new Response(EMPTY_DAV_MULTISTATUS, {
+    status: 207,
+    headers: {
+      "cache-control": "no-store",
+      "content-type": "application/xml; charset=utf-8",
+    },
+  });
+}
+
+export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
+  suppliedConfig: ReserbaseServerConfig<TDataSource>,
+): ReserbaseServerInstance<TDataSource> {
+  const config = resolveReserbaseServerConfig(suppliedConfig);
+  const decorate = config.decorateResponse ?? ((response: Response) => response);
+  const initializeDataSource = async () => {
+    if (
+      config.dataSource.isInitialized
+      || config.initializeDataSource === undefined
+    ) {
+      return;
+    }
+
+    const initializedDataSource = await config.initializeDataSource();
+    if (
+      initializedDataSource !== config.dataSource
+      || !config.dataSource.isInitialized
+    ) {
+      throw new TypeError(INVALID_INITIALIZER_RESULT);
+    }
+  };
+
+  return Object.freeze({
+    config,
+    core: config.core,
+    dataSource: config.dataSource,
+    async handle(request: Request) {
+      const pathname = new URL(request.url).pathname;
+      const isDavRequest = isDavPath(pathname, config.davPath)
+        && DAV_METHODS.has(request.method);
+      const isHealthRequest = pathname === "/api/reserbase/health";
+
+      if (isDavRequest) {
+        if (request.method === "PROPFIND") {
+          await initializeDataSource();
+          return decorate(davResponse());
+        }
+
+        return decorate(jsonResponse(
+          { code: "DAV_METHOD_NOT_IMPLEMENTED" },
+          {
+            status: 501,
+            headers: { "cache-control": "no-store" },
+          },
+        ));
+      }
+
+      if (isHealthRequest) {
+        if (request.method === "GET") {
+          await initializeDataSource();
+          return decorate(jsonResponse(
+            await config.core.health(),
+            { headers: { "cache-control": "no-store" } },
+          ));
+        }
+
+        if (request.method === "HEAD") {
+          await initializeDataSource();
+          await config.core.health();
+          return decorate(new Response(null, {
+            status: 200,
+            headers: {
+              "cache-control": "no-store",
+              "content-type": "application/json; charset=utf-8",
+            },
+          }));
+        }
+
+        if (request.method === "OPTIONS") {
+          return decorate(new Response(null, {
+            status: 204,
+            headers: {
+              allow: HEALTH_ALLOW,
+              "cache-control": "no-store",
+            },
+          }));
+        }
+
+        return decorate(jsonResponse(
+          { code: "METHOD_NOT_ALLOWED" },
+          {
+            status: 405,
+            headers: {
+              allow: HEALTH_ALLOW,
+              "cache-control": "no-store",
+            },
+          },
+        ));
+      }
+
+      return decorate(jsonResponse({ code: "NOT_FOUND" }, { status: 404 }));
+    },
+  });
+}

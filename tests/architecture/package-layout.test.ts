@@ -37,6 +37,7 @@ type PackageManifest = {
   };
   peerDependencies?: Record<string, string>;
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+  scripts?: Record<string, string>;
 };
 
 type WorkspacePackage = {
@@ -62,6 +63,17 @@ type BoundaryFunctions = {
     },
   ) => Promise<WorkspacePackage[]>;
   validatePackageGraph: (packages: readonly WorkspacePackage[]) => string[];
+};
+
+type RootVitestConfig = {
+  test?: {
+    projects?: Array<{
+      test?: {
+        exclude?: string[];
+        name?: string;
+      };
+    }>;
+  };
 };
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
@@ -216,6 +228,8 @@ describe.each(publicPackageEntries)(
 describe.each([
   ["@reserbase/core", "packages/core"],
   ["@reserbase/typeorm", "packages/typeorm"],
+  ["@reserbase/server", "packages/server"],
+  ["@reserbase/next", "packages/next"],
 ])("%s package archive", (packageName, directory) => {
   test("dry-run archive contains only usable build output", async () => {
     const packageRoot = resolve(repositoryRoot, directory);
@@ -260,7 +274,7 @@ test("package archive inventory rejects test files under production source", () 
   ])).toThrow("Production source must not contain test files");
 });
 
-test("uses the Node 22-compatible toolchain baseline", async () => {
+test("uses an isolated Node 22-compatible root test toolchain", async () => {
   const rootManifest = JSON.parse(
     await readFile(resolve(repositoryRoot, "package.json"), "utf8"),
   ) as { devDependencies?: Record<string, string>; packageManager?: string };
@@ -275,6 +289,27 @@ test("uses the Node 22-compatible toolchain baseline", async () => {
   expect(rootManifest.devDependencies?.vite).toBe("catalog:");
   expect(viteManifest.version).toBe("6.4.3");
   expect(viteManifest.engines?.node).toContain(">=22.0.0");
+  const configModule = await import(pathToFileURL(
+    resolve(repositoryRoot, "vitest.config.ts"),
+  ).href) as { default: RootVitestConfig };
+  const projects = configModule.default.test?.projects?.map(({ test }) => ({
+    exclude: test?.exclude,
+    name: test?.name,
+  }));
+
+  expect(projects).toEqual([
+    {
+      exclude: expect.arrayContaining([
+        "**/node_modules/**",
+        "**/*.integration.test.ts",
+      ]),
+      name: "unit",
+    },
+    {
+      exclude: expect.arrayContaining(["**/node_modules/**"]),
+      name: "integration",
+    },
+  ]);
 });
 
 test("publishes TypeORM as one required host peer", async () => {
@@ -287,6 +322,82 @@ test("publishes TypeORM as one required host peer", async () => {
   expect(manifest?.peerDependencies?.typeorm).toBe("^1.1.0");
   expect(manifest?.peerDependenciesMeta?.typeorm).toBeUndefined();
   expect(manifest?.devDependencies?.typeorm).toBe("catalog:");
+});
+
+test("keeps Next.js and React as host peers of the Next adapter", async () => {
+  const adapter = await readManifest("@reserbase/next", "packages/next");
+  const host = await readManifest(
+    "@reserbase/reference-next",
+    "apps/reference-next",
+  );
+
+  for (const dependencyName of ["next", "react", "react-dom"] as const) {
+    expect(adapter?.dependencies?.[dependencyName]).toBeUndefined();
+    expect(adapter?.devDependencies?.[dependencyName]).toBe("catalog:");
+    expect(host?.dependencies?.[dependencyName]).toBe("catalog:");
+  }
+
+  expect(adapter?.peerDependencies?.next).toBe("^16.2.0");
+  expect(adapter?.peerDependencies?.react).toBe("^19.2.0");
+  expect(adapter?.peerDependencies?.["react-dom"]).toBe("^19.2.0");
+});
+
+test("pins the reference host build dependency closure", async () => {
+  const host = await readManifest(
+    "@reserbase/reference-next",
+    "apps/reference-next",
+  );
+  const nextConfigModule = await import(pathToFileURL(resolve(
+    repositoryRoot,
+    "apps/reference-next/next.config.ts",
+  )).href) as {
+    default: {
+      outputFileTracingIncludes?: Record<string, string[]>;
+    };
+  };
+  const openNextConfigModule = await import(pathToFileURL(resolve(
+    repositoryRoot,
+    "apps/reference-next/open-next.config.ts",
+  )).href) as {
+    default: {
+      default?: {
+        install?: {
+          packages?: string[];
+        };
+      };
+    };
+  };
+  const workspaceConfig = await readFile(
+    resolve(repositoryRoot, "pnpm-workspace.yaml"),
+    "utf8",
+  );
+  const lockfile = await readFile(
+    resolve(repositoryRoot, "pnpm-lock.yaml"),
+    "utf8",
+  );
+  const nativePackageSpecs = [
+    "better-sqlite3@12.11.1",
+    "bindings@1.5.0",
+    "file-uri-to-path@1.0.0",
+  ];
+
+  expect(host?.scripts?.prebuild).toBe(
+    "pnpm --filter @reserbase/reference-next^... build",
+  );
+  expect(nextConfigModule.default.outputFileTracingIncludes).toEqual({
+    "/*": [
+      "./node_modules/better-sqlite3/**/*",
+      "./node_modules/bindings/**/*",
+      "./node_modules/file-uri-to-path/**/*",
+    ],
+  });
+  expect(openNextConfigModule.default.default?.install?.packages).toEqual(
+    nativePackageSpecs,
+  );
+  expect(workspaceConfig).toContain("better-sqlite3: 12.11.1");
+  for (const packageSpec of nativePackageSpecs) {
+    expect(lockfile).toContain(`  ${packageSpec}:`);
+  }
 });
 
 describe("workspace dependency boundaries", () => {
@@ -381,9 +492,9 @@ describe("workspace dependency boundaries", () => {
     ["@reserbase/sdk", "@reserbase/server"],
     ["@reserbase/testing", "@reserbase/core"],
     ["@reserbase/cli", "@reserbase/server"],
-    ["@reserbase/reference-next", "@reserbase/core"],
+    ["@reserbase/reference-next", "@reserbase/sdk"],
   ])(
-    "%s rejects workspace dependencies during the skeleton stage",
+    "%s rejects disallowed workspace dependencies",
     async (packageName, dependencyName) => {
       const { validatePackageGraph } = await loadBoundaryFunctions();
       const errors = validatePackageGraph([

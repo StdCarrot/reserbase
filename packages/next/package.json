@@ -17,9 +17,22 @@
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "test": "vitest run --config ../../vitest.config.ts --project unit packages/next/test --passWithNoTests",
     "test:integration": "vitest run --config ../../vitest.config.ts --project integration packages/next/test --passWithNoTests",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types vite/client test/compose-proxy.test.ts"
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@reserbase/server": "workspace:*"
+  },
+  "peerDependencies": {
+    "next": "^16.2.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "next": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:"
   }
 }

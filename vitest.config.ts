@@ -11,11 +11,15 @@ export default defineConfig({
             "packages/**/test/**/*.test.ts",
             "tests/**/*.test.ts",
           ],
-          exclude: ["**/*.integration.test.ts"],
+          exclude: [
+            "**/node_modules/**",
+            "**/*.integration.test.ts",
+          ],
         },
       },
       {
         test: {
+          exclude: ["**/node_modules/**"],
           name: "integration",
           include: ["**/*.integration.test.ts"],
         },

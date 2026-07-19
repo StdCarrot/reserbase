@@ -9,6 +9,10 @@
     "app/**/*.tsx",
     "src/**/*.ts",
     "src/**/*.tsx",
-    "next.config.ts"
+    "test/**/*.ts",
+    "next.config.ts",
+    "open-next.config.ts",
+    "proxy.ts",
+    "vitest.config.ts"
   ]
 }
