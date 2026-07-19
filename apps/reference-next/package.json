@@ -7,15 +7,18 @@
     "build": "next build",
     "build:lambda": "open-next build",
     "prebuild": "pnpm --filter @reserbase/reference-next^... build",
+    "pretest:shared-auth": "pnpm --filter @reserbase/reference-next^... build",
     "start": "next start",
     "test:lambda": "vitest run --config vitest.config.ts test/aws-lambda.test.ts",
     "test:production": "vitest run --config vitest.config.ts test/production-server.test.ts",
+    "test:shared-auth": "vitest run --config vitest.config.ts test/shared-auth-persistence.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
   },
   "dependencies": {
+    "@reserbase/auth": "workspace:*",
     "@reserbase/core": "workspace:*",
     "@reserbase/next": "workspace:*",
     "@reserbase/server": "workspace:*",

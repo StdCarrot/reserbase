@@ -21,5 +21,19 @@
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@reserbase/core": "workspace:*",
+    "oidc-provider": "catalog:"
+  },
+  "devDependencies": {
+    "@reserbase/typeorm": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/oidc-provider": "catalog:",
+    "better-sqlite3": "catalog:",
+    "typeorm": "catalog:"
+  },
+  "peerDependencies": {
+    "typeorm": "^1.1.0"
   }
 }

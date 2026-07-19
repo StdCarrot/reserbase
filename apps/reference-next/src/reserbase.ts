@@ -1,3 +1,4 @@
+import { createAuthAdapter } from "@reserbase/auth";
 import {
   createReserbase,
   type ProbeResult,
@@ -25,17 +26,18 @@ function available(componentName: string): ProbeResult {
 function createReferenceReserbase() {
   const dataSource = getReferenceDataSource();
   const compositionId = crypto.randomUUID();
-  const coreConfig: ReserbaseConfig = {
-    authAdapter: {
-      managementCapabilities: [],
-      async resolve() {
-        return {
-          principal: { kind: "anonymous" },
-          permissions: [],
-        };
-      },
-      async revokeSession() {},
-    },
+  const authAdapter = createAuthAdapter({
+    credentialProtectionKey: getCredentialProtectionKey(),
+    dataSource,
+    issuer: process.env.RESERBASE_AUTH_ISSUER
+      ?? "http://localhost:3000/api/reserbase/auth",
+    publicClients: [{
+      clientId: "reserbase-reference-public",
+      redirectUris: ["http://localhost:3000/auth/callback"],
+    }],
+  });
+  const coreConfig = Object.freeze({
+    authAdapter,
     requestEnvironment: {
       async resolve(request) {
         return {
@@ -71,7 +73,7 @@ function createReferenceReserbase() {
             };
       },
     },
-  };
+  } satisfies ReserbaseConfig);
   const core = createReserbase(coreConfig);
   const server = createReserbaseServer({
     core,
@@ -88,15 +90,36 @@ function createReferenceReserbase() {
   const next = createNextReserbase({ server });
   const proxy = composeReserbaseProxy(next);
 
-  return Object.freeze({ core, dataSource, server, next, proxy });
+  return Object.freeze({
+    authAdapter,
+    core,
+    coreConfig,
+    dataSource,
+    server,
+    next,
+    proxy,
+  });
 }
 
 const referenceReserbaseKey = Symbol.for(
   "@reserbase/reference-next/composition/0.0.0",
 );
+const credentialProtectionKey = Symbol.for(
+  "@reserbase/reference-next/credential-protection-key/0.0.0",
+);
 const globalCompositions = globalThis as typeof globalThis & {
   [key: symbol]: unknown;
 };
+
+function getCredentialProtectionKey() {
+  const existing = globalCompositions[credentialProtectionKey];
+  if (existing !== undefined) {
+    return existing as Uint8Array;
+  }
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  globalCompositions[credentialProtectionKey] = key;
+  return key;
+}
 
 export const referenceReserbase = (
   globalCompositions[referenceReserbaseKey] ??= createReferenceReserbase()

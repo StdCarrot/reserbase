@@ -230,6 +230,7 @@ describe.each([
   ["@reserbase/typeorm", "packages/typeorm"],
   ["@reserbase/server", "packages/server"],
   ["@reserbase/next", "packages/next"],
+  ["@reserbase/auth", "packages/auth"],
 ])("%s package archive", (packageName, directory) => {
   test("dry-run archive contains only usable build output", async () => {
     const packageRoot = resolve(repositoryRoot, directory);
@@ -313,15 +314,53 @@ test("uses an isolated Node 22-compatible root test toolchain", async () => {
 });
 
 test("publishes TypeORM as one required host peer", async () => {
-  const manifest = await readManifest(
-    "@reserbase/typeorm",
-    "packages/typeorm",
+  for (const [packageName, directory] of [
+    ["@reserbase/typeorm", "packages/typeorm"],
+    ["@reserbase/auth", "packages/auth"],
+  ] as const) {
+    const manifest = await readManifest(packageName, directory);
+
+    expect(manifest?.dependencies?.typeorm).toBeUndefined();
+    expect(manifest?.peerDependencies?.typeorm).toBe("^1.1.0");
+    expect(manifest?.peerDependenciesMeta?.typeorm).toBeUndefined();
+    expect(manifest?.devDependencies?.typeorm).toBe("catalog:");
+  }
+});
+
+test("pins the selected protocol engine without a direct jose dependency", async () => {
+  const manifest = await readManifest("@reserbase/auth", "packages/auth");
+  const workspaceConfig = await readFile(
+    resolve(repositoryRoot, "pnpm-workspace.yaml"),
+    "utf8",
   );
 
-  expect(manifest?.dependencies?.typeorm).toBeUndefined();
-  expect(manifest?.peerDependencies?.typeorm).toBe("^1.1.0");
-  expect(manifest?.peerDependenciesMeta?.typeorm).toBeUndefined();
-  expect(manifest?.devDependencies?.typeorm).toBe("catalog:");
+  expect(workspaceConfig).toContain('"@types/oidc-provider": 9.5.0');
+  expect(workspaceConfig).toContain("oidc-provider: 9.9.1");
+  expect(manifest?.dependencies?.["oidc-provider"]).toBe("catalog:");
+  expect(manifest?.devDependencies?.["@types/oidc-provider"])
+    .toBe("catalog:");
+  expect(manifest?.dependencies?.jose).toBeUndefined();
+  expect(manifest?.devDependencies?.jose).toBeUndefined();
+});
+
+test("keeps protocol-engine types outside the public auth construction surface", async () => {
+  const packageRoot = resolve(repositoryRoot, "packages/auth");
+  await execFileAsync("pnpm", ["--filter", "@reserbase/auth", "build"], {
+    cwd: repositoryRoot,
+  });
+  const publicDeclarations = [
+    await readFile(resolve(packageRoot, "dist/index.d.ts"), "utf8"),
+    await readFile(
+      resolve(packageRoot, "dist/create-auth-adapter.d.ts"),
+      "utf8",
+    ),
+  ].join("\n");
+
+  expect(publicDeclarations).toContain("createAuthAdapter");
+  expect(publicDeclarations).toContain("AuthAdapter");
+  expect(publicDeclarations).not.toContain("oidc-provider");
+  expect(publicDeclarations).not.toContain("Provider");
+  expect(publicDeclarations).not.toContain("AdapterPayload");
 });
 
 test("keeps Next.js and React as host peers of the Next adapter", async () => {

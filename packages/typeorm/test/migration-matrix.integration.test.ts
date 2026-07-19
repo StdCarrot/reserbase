@@ -124,6 +124,10 @@ function fixtureDialect(dialect: MatrixDialect): DatabaseFixtureDialect {
       : "mysql";
 }
 
+function expectedMigrationCount(dialect: MatrixDialect) {
+  return dialect === "sqlite" ? 2 : 1;
+}
+
 async function namespaceMigrationNames(dataSource: DataSource) {
   const tableName = dataSource.options.migrationsTableName ?? "migrations";
   const rows = await dataSource
@@ -177,7 +181,7 @@ describe("empty-database migration matrix", () => {
 
       const applied = await dataSource.runMigrations();
 
-      expect(applied).toHaveLength(1);
+      expect(applied).toHaveLength(expectedMigrationCount(dialect));
       expect(await proofTableExists(dataSource, namespace)).toBe(true);
       expect(await postgresSchemaExists(dataSource, namespace)).not.toBe(false);
 
@@ -188,7 +192,9 @@ describe("empty-database migration matrix", () => {
       await expect(repository.findOneByOrFail({ id: "proof-row" })).resolves
         .toMatchObject({ value: dialect });
 
-      await dataSource.undoLastMigration();
+      for (let index = 0; index < applied.length; index += 1) {
+        await dataSource.undoLastMigration();
+      }
 
       expect(await proofTableExists(dataSource, namespace)).toBe(false);
       expect(await postgresSchemaExists(dataSource, namespace)).not.toBe(true);
@@ -241,7 +247,9 @@ describe("empty-database migration matrix", () => {
       dataSource = fixture.createDataSource(changedConfiguration);
       await dataSource.initialize();
 
-      expect(await namespaceMigrationNames(dataSource)).toHaveLength(1);
+      expect(await namespaceMigrationNames(dataSource)).toHaveLength(
+        expectedMigrationCount(dialect),
+      );
       if (
         dialect === "mysql-database"
         && changedNamespace.strategy === "database"
@@ -279,9 +287,17 @@ describe("empty-database migration matrix", () => {
           .getRepository(appliedConfiguration.entities[0])
           .findOneByOrFail({ id: "preserved-row" }),
       ).resolves.toMatchObject({ value: dialect });
-      expect(await namespaceMigrationNames(dataSource)).toHaveLength(1);
+      expect(await namespaceMigrationNames(dataSource)).toHaveLength(
+        expectedMigrationCount(dialect),
+      );
 
-      await dataSource.undoLastMigration();
+      for (
+        let index = 0;
+        index < expectedMigrationCount(dialect);
+        index += 1
+      ) {
+        await dataSource.undoLastMigration();
+      }
 
       expect(await proofTableExists(dataSource, appliedNamespace)).toBe(false);
       expect(await namespaceMigrationNames(dataSource)).toEqual([]);
