@@ -3,11 +3,14 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packagePrefix = "@reserbase/";
-const manifestDependencyFields = [
+const runtimeManifestDependencyFields = [
   "dependencies",
-  "devDependencies",
   "optionalDependencies",
   "peerDependencies",
+];
+const manifestDependencyFields = [
+  ...runtimeManifestDependencyFields,
+  "devDependencies",
 ];
 
 export const expectedWorkspacePackages = new Map([
@@ -46,6 +49,22 @@ export const allowedWorkspaceDependencies = new Map([
   ["@reserbase/caldav", ["@reserbase/core"]],
   ["@reserbase/notifications", ["@reserbase/core"]],
   ["@reserbase/payments", ["@reserbase/core"]],
+  ["@reserbase/sdk", []],
+  ["@reserbase/testing", []],
+  ["@reserbase/cli", []],
+  ["@reserbase/reference-next", []],
+]);
+
+export const allowedWorkspaceDevDependencies = new Map([
+  ["@reserbase/core", []],
+  ["@reserbase/typeorm", ["@reserbase/testing"]],
+  ["@reserbase/server", []],
+  ["@reserbase/next", []],
+  ["@reserbase/admin", []],
+  ["@reserbase/auth", []],
+  ["@reserbase/caldav", []],
+  ["@reserbase/notifications", []],
+  ["@reserbase/payments", []],
   ["@reserbase/sdk", []],
   ["@reserbase/testing", []],
   ["@reserbase/cli", []],
@@ -105,10 +124,15 @@ export function findDependencyCycles(graph) {
 }
 
 function collectWorkspaceDependencies(manifest) {
-  const dependencyNames = new Set();
+  const runtimeDependencyNames = new Set();
+  const developmentDependencyNames = new Set();
   const validationErrors = [];
 
   for (const field of manifestDependencyFields) {
+    const dependencyNames = field === "devDependencies"
+      ? developmentDependencyNames
+      : runtimeDependencyNames;
+
     for (const [dependencyName, specifier] of Object.entries(
       manifest[field] ?? {},
     )) {
@@ -153,7 +177,8 @@ function collectWorkspaceDependencies(manifest) {
 
   return {
     validationErrors,
-    workspaceDependencies: [...dependencyNames].sort(),
+    workspaceDependencies: [...runtimeDependencyNames].sort(),
+    workspaceDevDependencies: [...developmentDependencyNames].sort(),
   };
 }
 
@@ -224,7 +249,11 @@ export async function readWorkspacePackages(
       );
     }
 
-    const { validationErrors, workspaceDependencies } =
+    const {
+      validationErrors,
+      workspaceDependencies,
+      workspaceDevDependencies,
+    } =
       collectWorkspaceDependencies(manifest);
 
     workspacePackages.push({
@@ -232,6 +261,7 @@ export async function readWorkspacePackages(
       directory,
       validationErrors,
       workspaceDependencies,
+      workspaceDevDependencies,
     });
   }
 
@@ -289,8 +319,11 @@ export function validatePackageGraph(workspacePackages) {
     const allowedDependencies = allowedWorkspaceDependencies.get(
       workspacePackage.name,
     );
+    const allowedDevDependencies = allowedWorkspaceDevDependencies.get(
+      workspacePackage.name,
+    );
 
-    if (!allowedDependencies) {
+    if (!allowedDependencies || !allowedDevDependencies) {
       errors.push(
         `${workspacePackage.name} has no documented workspace dependency rule`,
       );
@@ -298,6 +331,7 @@ export function validatePackageGraph(workspacePackages) {
     }
 
     const allowedDependencySet = new Set(allowedDependencies);
+    const allowedDevDependencySet = new Set(allowedDevDependencies);
 
     for (const dependencyName of workspacePackage.workspaceDependencies) {
       if (!packagesByName.has(dependencyName)) {
@@ -305,6 +339,18 @@ export function validatePackageGraph(workspacePackages) {
           `${workspacePackage.name} declares unknown workspace dependency ${dependencyName}`,
         );
       } else if (!allowedDependencySet.has(dependencyName)) {
+        errors.push(
+          `${workspacePackage.name} must not depend on ${dependencyName}`,
+        );
+      }
+    }
+
+    for (const dependencyName of workspacePackage.workspaceDevDependencies ?? []) {
+      if (!packagesByName.has(dependencyName)) {
+        errors.push(
+          `${workspacePackage.name} declares unknown workspace dependency ${dependencyName}`,
+        );
+      } else if (!allowedDevDependencySet.has(dependencyName)) {
         errors.push(
           `${workspacePackage.name} must not depend on ${dependencyName}`,
         );

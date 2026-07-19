@@ -22,6 +22,8 @@ const runtimeManifestEntries: readonly (readonly [string, string])[] = [
 const execFileAsync = promisify(execFile);
 
 type PackageManifest = {
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
   engines?: {
     node?: string;
   };
@@ -33,12 +35,15 @@ type PackageManifest = {
       import?: string;
     };
   };
+  peerDependencies?: Record<string, string>;
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
 };
 
 type WorkspacePackage = {
   name: string;
   directory: string;
   validationErrors?: string[];
+  workspaceDevDependencies?: string[];
   workspaceDependencies: string[];
 };
 
@@ -272,6 +277,18 @@ test("uses the Node 22-compatible toolchain baseline", async () => {
   expect(viteManifest.engines?.node).toContain(">=22.0.0");
 });
 
+test("publishes TypeORM as one required host peer", async () => {
+  const manifest = await readManifest(
+    "@reserbase/typeorm",
+    "packages/typeorm",
+  );
+
+  expect(manifest?.dependencies?.typeorm).toBeUndefined();
+  expect(manifest?.peerDependencies?.typeorm).toBe("^1.1.0");
+  expect(manifest?.peerDependenciesMeta?.typeorm).toBeUndefined();
+  expect(manifest?.devDependencies?.typeorm).toBe("catalog:");
+});
+
 describe("workspace dependency boundaries", () => {
   async function loadBoundaryFunctions() {
     return (await import(
@@ -297,6 +314,59 @@ describe("workspace dependency boundaries", () => {
     expect(errors).toContain(
       "@reserbase/core must not depend on @reserbase/server",
     );
+  });
+
+  test("allows the TypeORM package to use testing as a development-only dependency", async () => {
+    const { readWorkspacePackages, validatePackageGraph } =
+      await loadBoundaryFunctions();
+    const workspaceRoot = await createExpectedWorkspaceFixture({
+      manifestOverrides: {
+        "packages/typeorm": {
+          devDependencies: {
+            "@reserbase/testing": "workspace:*",
+          },
+        },
+      },
+    });
+
+    try {
+      const workspacePackages = await readWorkspacePackages(workspaceRoot);
+      const typeormPackage = workspacePackages.find(
+        ({ name }) => name === "@reserbase/typeorm",
+      );
+
+      expect(typeormPackage?.workspaceDependencies).toEqual([]);
+      expect(typeormPackage?.workspaceDevDependencies).toEqual([
+        "@reserbase/testing",
+      ]);
+      expect(validatePackageGraph(workspacePackages)).toEqual([]);
+    } finally {
+      await rm(workspaceRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects a TypeORM runtime dependency on the testing package", async () => {
+    const { readWorkspacePackages, validatePackageGraph } =
+      await loadBoundaryFunctions();
+    const workspaceRoot = await createExpectedWorkspaceFixture({
+      manifestOverrides: {
+        "packages/typeorm": {
+          dependencies: {
+            "@reserbase/testing": "workspace:*",
+          },
+        },
+      },
+    });
+
+    try {
+      const workspacePackages = await readWorkspacePackages(workspaceRoot);
+
+      expect(validatePackageGraph(workspacePackages)).toContain(
+        "@reserbase/typeorm must not depend on @reserbase/testing",
+      );
+    } finally {
+      await rm(workspaceRoot, { recursive: true, force: true });
+    }
   });
 
   test("defines the expected workspace name-to-directory map", async () => {

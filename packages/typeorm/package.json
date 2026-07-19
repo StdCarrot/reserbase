@@ -17,9 +17,34 @@
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "test": "vitest run --config ../../vitest.config.ts --project unit packages/typeorm/test --passWithNoTests",
     "test:integration": "vitest run --config ../../vitest.config.ts --project integration packages/typeorm/test --passWithNoTests",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
+  },
+  "devDependencies": {
+    "@reserbase/testing": "workspace:*",
+    "@types/node": "catalog:",
+    "better-sqlite3": "catalog:",
+    "mysql2": "catalog:",
+    "pg": "catalog:",
+    "typeorm": "catalog:"
+  },
+  "peerDependencies": {
+    "better-sqlite3": "^12.11.1",
+    "mysql2": "^3.22.6",
+    "pg": "^8.22.0",
+    "typeorm": "^1.1.0"
+  },
+  "peerDependenciesMeta": {
+    "better-sqlite3": {
+      "optional": true
+    },
+    "mysql2": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    }
   }
 }
