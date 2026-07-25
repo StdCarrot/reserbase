@@ -11,10 +11,30 @@ import {
   type DatabaseNamespace,
 } from "../src/index.js";
 import { compatibilityProofBaseTableName } from "../src/entities/compatibility-proof.js";
+import { tenancySchemaObjectName } from "../src/entities/tenancy-schema.js";
+import {
+  mysqlTenancyCatalogConstraintNames,
+} from "../src/migrations/mysql/0000000000003-tenancy-catalog.js";
 import { namespaceTableName } from "../src/namespace.js";
 
 type MatrixDialect = "postgres" | "mysql-database" | "mysql-prefix" | "sqlite";
 type NamespaceVariant = "applied" | "changed";
+const stageOneBaseTableNames = [
+  "organization",
+  "principal",
+  "principal_system_role",
+  "scope_node",
+  "scope_ancestry",
+  "membership",
+  "membership_scope_assignment",
+  "resource",
+  "resource_scope_assignment",
+  "resource_pool",
+  "resource_pool_membership",
+  "service",
+  "service_offering",
+  "policy_assignment",
+] as const;
 
 async function proofTableExists(
   dataSource: DataSource,
@@ -125,7 +145,7 @@ function fixtureDialect(dialect: MatrixDialect): DatabaseFixtureDialect {
 }
 
 function expectedMigrationCount(dialect: MatrixDialect) {
-  return dialect === "sqlite" ? 2 : 1;
+  return dialect === "sqlite" ? 3 : 2;
 }
 
 async function namespaceMigrationNames(dataSource: DataSource) {
@@ -148,6 +168,70 @@ async function mysqlDatabaseExists(dataSource: DataSource, database: string) {
   )) as Array<{ database_count: number | string }>;
 
   return Number(rows[0]?.database_count) === 1;
+}
+
+function mysqlTablePath(
+  namespace: Extract<DatabaseNamespace, { dialect: "mysql" }>,
+  tableName: string,
+) {
+  return namespace.strategy === "database"
+    ? `\`${namespace.database}\`.\`${tableName}\``
+    : `\`${tableName}\``;
+}
+
+async function mysqlStageOneTables(
+  dataSource: DataSource,
+  namespace: Extract<DatabaseNamespace, { dialect: "mysql" }>,
+) {
+  const database = namespace.strategy === "database"
+    ? namespace.database
+    : dataSource.driver.database;
+  const tableNames = stageOneBaseTableNames.map((baseName) =>
+    namespaceTableName(namespace, baseName)
+  );
+  const placeholders = tableNames.map(() => "?").join(", ");
+  const rows = await dataSource.query(
+    `SELECT table_name AS table_name
+     FROM information_schema.tables
+     WHERE table_schema = ? AND table_name IN (${placeholders})
+     ORDER BY table_name`,
+    [database, ...tableNames],
+  ) as Array<{ table_name: string }>;
+
+  return rows.map(({ table_name }) => table_name);
+}
+
+async function mysqlConstraintOwners(
+  dataSource: DataSource,
+  namespace: Extract<DatabaseNamespace, { dialect: "mysql" }>,
+  constraintName: string,
+) {
+  const database = namespace.strategy === "database"
+    ? namespace.database
+    : dataSource.driver.database;
+  return await dataSource.query(
+    `SELECT table_name AS table_name, constraint_name AS constraint_name
+     FROM information_schema.table_constraints
+     WHERE constraint_schema = ? AND constraint_name = ?
+     ORDER BY table_name`,
+    [database, constraintName],
+  ) as Array<{ table_name: string; constraint_name: string }>;
+}
+
+function mysqlMetadataStageOneConstraintNames(
+  dataSource: DataSource,
+  namespace: Extract<DatabaseNamespace, { dialect: "mysql" }>,
+) {
+  const tableNames = new Set(stageOneBaseTableNames.map((baseName) =>
+    namespaceTableName(namespace, baseName)
+  ));
+  return dataSource.entityMetadatas
+    .filter(({ tableName }) => tableNames.has(tableName))
+    .flatMap(({ checks, foreignKeys }) => [
+      ...checks.map(({ name }) => name),
+      ...foreignKeys.map(({ name }) => name),
+    ])
+    .sort();
 }
 
 describe("empty-database migration matrix", () => {
@@ -198,6 +282,122 @@ describe("empty-database migration matrix", () => {
 
       expect(await proofTableExists(dataSource, namespace)).toBe(false);
       expect(await postgresSchemaExists(dataSource, namespace)).not.toBe(true);
+    } finally {
+      try {
+        if (dataSource?.isInitialized) {
+          await dataSource.destroy();
+        }
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
+  test.each<"mysql-database" | "mysql-prefix">([
+    "mysql-database",
+    "mysql-prefix",
+  ])("preflights all %s Stage 1 target tables before DDL", async (dialect) => {
+    const fixture = await createDatabaseFixture("mysql");
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    ) as Extract<DatabaseNamespace, { dialect: "mysql" }>;
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    const collisionTable = namespaceTableName(namespace, "resource");
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: [configuration.migrations[0]!],
+      });
+      await dataSource.initialize();
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      expect([...mysqlTenancyCatalogConstraintNames(namespace)].sort())
+        .toEqual(mysqlMetadataStageOneConstraintNames(dataSource, namespace));
+      await dataSource.query(
+        `CREATE TABLE ${mysqlTablePath(namespace, collisionTable)} (`
+          + `\`collision_marker\` integer NOT NULL) ENGINE=InnoDB`,
+      );
+      await dataSource.destroy();
+
+      dataSource = fixture.createDataSource(configuration);
+      await dataSource.initialize();
+
+      await expect(dataSource.runMigrations()).rejects.toThrow(
+        `Stage 1 tenancy catalog target tables already exist: ${collisionTable}`,
+      );
+      expect(await mysqlStageOneTables(dataSource, namespace))
+        .toEqual([collisionTable]);
+      expect(await namespaceMigrationNames(dataSource)).toHaveLength(1);
+      expect(await namespaceMigrationNames(dataSource)).not.toContainEqual(
+        expect.stringContaining("ReserbaseTenancyCatalog_"),
+      );
+    } finally {
+      try {
+        if (dataSource?.isInitialized) {
+          await dataSource.destroy();
+        }
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
+  test.each<"mysql-database" | "mysql-prefix">([
+    "mysql-database",
+    "mysql-prefix",
+  ])("preflights all %s Stage 1 constraint names before DDL", async (dialect) => {
+    const fixture = await createDatabaseFixture("mysql");
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    ) as Extract<DatabaseNamespace, { dialect: "mysql" }>;
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    const hostTable = "unrelated_constraint_host";
+    const collisionConstraint = tenancySchemaObjectName(
+      namespace,
+      "ck_resource_capacity",
+    );
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: [configuration.migrations[0]!],
+      });
+      await dataSource.initialize();
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await dataSource.query(
+        `CREATE TABLE ${mysqlTablePath(namespace, hostTable)} (`
+          + `\`value\` integer NOT NULL, `
+          + `CONSTRAINT \`${collisionConstraint}\` CHECK (\`value\` > 0)`
+          + `) ENGINE=InnoDB`,
+      );
+      await dataSource.destroy();
+
+      dataSource = fixture.createDataSource(configuration);
+      await dataSource.initialize();
+
+      await expect(dataSource.runMigrations()).rejects.toThrow(
+        `Stage 1 tenancy catalog constraint names already exist: `
+          + collisionConstraint,
+      );
+      expect(await mysqlStageOneTables(dataSource, namespace)).toEqual([]);
+      expect(await mysqlConstraintOwners(
+        dataSource,
+        namespace,
+        collisionConstraint,
+      )).toEqual([{
+        table_name: hostTable,
+        constraint_name: collisionConstraint,
+      }]);
+      expect(await namespaceMigrationNames(dataSource)).toHaveLength(1);
+      expect(await namespaceMigrationNames(dataSource)).not.toContainEqual(
+        expect.stringContaining("ReserbaseTenancyCatalog_"),
+      );
     } finally {
       try {
         if (dataSource?.isInitialized) {

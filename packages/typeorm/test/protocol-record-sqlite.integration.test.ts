@@ -31,6 +31,7 @@ describe("SQLite protocol-record migration", () => {
       tablePrefix: "auth_",
     });
     const configuration = createReserbaseDataSourceConfiguration(namespace);
+    const protocolMigrations = configuration.migrations.slice(0, 2);
     const compatibilityTableName = namespaceTableName(
       namespace,
       compatibilityProofBaseTableName,
@@ -47,19 +48,22 @@ describe("SQLite protocol-record migration", () => {
       type: "better-sqlite3",
       database: ":memory:",
       entities: [...configuration.entities],
-      migrations: [...configuration.migrations],
+      migrations: [...protocolMigrations],
       synchronize: configuration.synchronize,
     });
 
     try {
       expect(configuration.synchronize).toBe(false);
-      expect(configuration.entities.map(({ options }) => options.name))
+      expect(configuration.entities
+        .slice(0, 3)
+        .map(({ options }) => options.name))
         .toEqual([
           "ReserbaseCompatibilityProof",
           protectionGuardEntityName,
           protocolRecordEntityName,
         ]);
-      expect(configuration.migrations).toHaveLength(2);
+      expect(protocolMigrations).toHaveLength(2);
+      expect(configuration.migrations).toHaveLength(3);
 
       await dataSource.initialize();
       expect(await sqliteTableExists(dataSource, compatibilityTableName))

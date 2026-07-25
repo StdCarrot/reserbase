@@ -22,6 +22,9 @@
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
   },
+  "dependencies": {
+    "@reserbase/core": "workspace:*"
+  },
   "devDependencies": {
     "@reserbase/testing": "workspace:*",
     "@types/node": "catalog:",

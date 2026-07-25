@@ -197,6 +197,10 @@ importers:
         version: 22.20.1
 
   packages/typeorm:
+    dependencies:
+      '@reserbase/core':
+        specifier: workspace:*
+        version: link:../core
     devDependencies:
       '@reserbase/testing':
         specifier: workspace:*
