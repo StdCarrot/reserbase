@@ -19,6 +19,9 @@
     "test:integration": "vitest run --config ../../vitest.config.ts --project integration packages/core/test --passWithNoTests",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
+  "devDependencies": {
+    "@types/node": "catalog:"
+  },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
   }

@@ -152,7 +152,11 @@ importers:
 
   packages/cli: {}
 
-  packages/core: {}
+  packages/core:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.1
 
   packages/next:
     dependencies:
