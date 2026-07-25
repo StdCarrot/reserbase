@@ -1,4 +1,5 @@
 import { existsSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { DataSource } from "typeorm";
 import { createServer } from "vite";
@@ -6,9 +7,20 @@ import { createServer } from "vite";
 const configuration = JSON.parse(
   Buffer.from(process.env.RESERBASE_RACE_WORKER, "base64url").toString("utf8"),
 );
+const coreSource = fileURLToPath(
+  new URL("../../../core/src/index.ts", import.meta.url),
+);
 const vite = await createServer({
   appType: "custom",
   logLevel: "silent",
+  resolve: {
+    alias: [
+      {
+        find: /^@reserbase\/core$/,
+        replacement: coreSource,
+      },
+    ],
+  },
   server: { middlewareMode: true },
 });
 
@@ -105,5 +117,7 @@ try {
     await dataSource.destroy();
   }
   await vite.close();
-  writeFileSync(configuration.resultFile, JSON.stringify(result), "utf8");
+  if (result !== undefined) {
+    writeFileSync(configuration.resultFile, JSON.stringify(result), "utf8");
+  }
 }

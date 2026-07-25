@@ -1,0 +1,129 @@
+import {
+  createOrganization,
+  requireDisplayName,
+  requireIdentifier,
+  requireTrustedOrganizationId,
+  type CreateOrganizationInput,
+  type CurrentOrganizationRepository,
+  type Organization,
+  type SystemOrganizationRepository,
+  type UpdateOrganizationInput,
+} from "@reserbase/core";
+import type { DataSource } from "typeorm";
+
+import { organizationEntityName } from "../entities/organization.js";
+import {
+  organizationRecordNotFound,
+  tenantRecordNotFound,
+} from "./repository-errors.js";
+
+function validateCreateInput(input: CreateOrganizationInput): Organization {
+  return createOrganization({
+    organizationId: requireIdentifier(input.organizationId),
+    displayName: requireDisplayName(input.displayName),
+    state: input.state,
+  });
+}
+
+function organizationFromRow(row: unknown): Organization {
+  return createOrganization(row as Organization);
+}
+
+export function createSystemOrganizationRepository(
+  dataSource: DataSource,
+): SystemOrganizationRepository {
+  const repository = dataSource.getRepository(organizationEntityName);
+
+  return Object.freeze<SystemOrganizationRepository>({
+    async findById(organizationId) {
+      const id = requireIdentifier(organizationId);
+      const row = await repository.findOneBy({ organizationId: id });
+      return row === null ? null : organizationFromRow(row);
+    },
+    async insert(input) {
+      const organization = validateCreateInput(input);
+      await repository.insert(organization);
+      return organization;
+    },
+    async update(organizationId, input) {
+      const id = requireIdentifier(organizationId);
+      const displayName = requireDisplayName(input.displayName);
+      return dataSource.transaction(async (manager) => {
+        const transactionRepository = manager.getRepository(
+          organizationEntityName,
+        );
+        const result = await transactionRepository.update(
+          { organizationId: id },
+          { displayName },
+        );
+        if (result.affected !== 1) {
+          throw organizationRecordNotFound();
+        }
+        const row = await transactionRepository.findOneBy({
+          organizationId: id,
+        });
+        if (row === null) {
+          throw organizationRecordNotFound();
+        }
+        return organizationFromRow(row);
+      });
+    },
+    async deactivate(organizationId) {
+      const id = requireIdentifier(organizationId);
+      return dataSource.transaction(async (manager) => {
+        const transactionRepository = manager.getRepository(
+          organizationEntityName,
+        );
+        const result = await transactionRepository.update(
+          { organizationId: id },
+          { state: "INACTIVE" },
+        );
+        if (result.affected !== 1) {
+          throw organizationRecordNotFound();
+        }
+        const row = await transactionRepository.findOneBy({
+          organizationId: id,
+        });
+        if (row === null) {
+          throw organizationRecordNotFound();
+        }
+        return organizationFromRow(row);
+      });
+    },
+  });
+}
+
+export function createCurrentOrganizationRepository(
+  dataSource: DataSource,
+): CurrentOrganizationRepository {
+  const repository = dataSource.getRepository(organizationEntityName);
+
+  return Object.freeze<CurrentOrganizationRepository>({
+    async findCurrent(context) {
+      const organizationId = requireTrustedOrganizationId(context);
+      const row = await repository.findOneBy({ organizationId });
+      return row === null ? null : organizationFromRow(row);
+    },
+    async updateCurrent(context, input: UpdateOrganizationInput) {
+      const organizationId = requireTrustedOrganizationId(context);
+      const displayName = requireDisplayName(input.displayName);
+      return dataSource.transaction(async (manager) => {
+        const transactionRepository = manager.getRepository(
+          organizationEntityName,
+        );
+        const result = await transactionRepository.update(
+          { organizationId },
+          { displayName },
+        );
+        if (result.affected !== 1) {
+          throw tenantRecordNotFound();
+        }
+        const row = await transactionRepository.findOneBy({ organizationId });
+        if (row === null) {
+          throw tenantRecordNotFound();
+        }
+        return organizationFromRow(row);
+      });
+    },
+  });
+}

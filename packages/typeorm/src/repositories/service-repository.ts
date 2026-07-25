@@ -1,0 +1,85 @@
+import {
+  createService,
+  requireDisplayName,
+  type CreateServiceInput,
+  type Service,
+  type ServiceRepository,
+  type UpdateServiceInput,
+} from "@reserbase/core";
+import type { DataSource } from "typeorm";
+
+import { serviceEntityName } from "../entities/service.js";
+import {
+  normalizeForeignKeyFailure,
+  tenantIdentity,
+  tenantRecordNotFound,
+} from "./repository-errors.js";
+
+function serviceFromRow(row: unknown): Service {
+  return createService(row as Service);
+}
+
+export function createServiceRepository(
+  dataSource: DataSource,
+): ServiceRepository {
+  const repository = dataSource.getRepository(serviceEntityName);
+
+  return Object.freeze<ServiceRepository>({
+    async findById(context, id) {
+      const where = tenantIdentity(context, id, "serviceId");
+      const row = await repository.findOneBy(where);
+      return row === null ? null : serviceFromRow(row);
+    },
+    async insert(context, input: CreateServiceInput) {
+      const identity = tenantIdentity(context, input.serviceId, "serviceId");
+      const service = createService({
+        ...identity,
+        displayName: requireDisplayName(input.displayName),
+        state: input.state,
+      });
+      try {
+        await repository.insert(service);
+        return service;
+      } catch (error) {
+        return normalizeForeignKeyFailure(error);
+      }
+    },
+    async update(context, id, input: UpdateServiceInput) {
+      const where = tenantIdentity(context, id, "serviceId");
+      const displayName = requireDisplayName(input.displayName);
+      return dataSource.transaction(async (manager) => {
+        const transactionRepository = manager.getRepository(serviceEntityName);
+        const result = await transactionRepository.update(
+          where,
+          { displayName },
+        );
+        if (result.affected !== 1) {
+          throw tenantRecordNotFound();
+        }
+        const row = await transactionRepository.findOneBy(where);
+        if (row === null) {
+          throw tenantRecordNotFound();
+        }
+        return serviceFromRow(row);
+      });
+    },
+    async deactivate(context, id) {
+      const where = tenantIdentity(context, id, "serviceId");
+      return dataSource.transaction(async (manager) => {
+        const transactionRepository = manager.getRepository(serviceEntityName);
+        const result = await transactionRepository.update(
+          where,
+          { state: "INACTIVE" },
+        );
+        if (result.affected !== 1) {
+          throw tenantRecordNotFound();
+        }
+        const row = await transactionRepository.findOneBy(where);
+        if (row === null) {
+          throw tenantRecordNotFound();
+        }
+        return serviceFromRow(row);
+      });
+    },
+  });
+}
