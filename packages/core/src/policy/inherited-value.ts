@@ -117,6 +117,12 @@ export interface PolicyOwnerReference {
   readonly organizationId: string;
 }
 
+export interface PolicyAssignment {
+  readonly owner: PolicyOwnerReference;
+  readonly policyKey: string;
+  readonly value: InheritedValue<JsonCompatibleValue>;
+}
+
 const MAX_COLLECTION_SIZE = 64;
 const MAX_DEPTH = 8;
 const MAX_NODES = 256;

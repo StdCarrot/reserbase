@@ -12,6 +12,7 @@ import {
   tenantIdentity,
   tenantRecordNotFound,
 } from "./repository-errors.js";
+import { runDatabaseOperation, runInTransaction } from "./transaction.js";
 
 export function scopeFromRow(row: unknown): ScopeNode {
   return createScopeNode(row as ScopeNode);
@@ -30,8 +31,10 @@ export function createScopeRepository(dataSource: DataSource): ScopeRepository {
   return Object.freeze<ScopeRepository>({
     async findById(context, id) {
       const where = tenantIdentity(context, id, "scopeNodeId");
-      const row = await repository.findOneBy(where);
-      return row === null ? null : scopeFromRow(row);
+      return runDatabaseOperation(dataSource, async () => {
+        const row = await repository.findOneBy(where);
+        return row === null ? null : scopeFromRow(row);
+      });
     },
     async updateDetails(context, id, input) {
       const where = tenantIdentity(context, id, "scopeNodeId");
@@ -43,13 +46,15 @@ export function createScopeRepository(dataSource: DataSource): ScopeRepository {
         changes.state = requireState(input.state);
       }
       if (Object.keys(changes).length === 0) {
-        const row = await repository.findOneBy(where);
-        if (row === null) {
-          throw tenantRecordNotFound();
-        }
-        return scopeFromRow(row);
+        return runDatabaseOperation(dataSource, async () => {
+          const row = await repository.findOneBy(where);
+          if (row === null) {
+            throw tenantRecordNotFound();
+          }
+          return scopeFromRow(row);
+        });
       }
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const transactionRepository = manager.getRepository(
           scopeNodeEntityName,
         );

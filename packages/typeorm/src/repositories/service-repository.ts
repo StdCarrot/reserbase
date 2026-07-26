@@ -14,6 +14,7 @@ import {
   tenantIdentity,
   tenantRecordNotFound,
 } from "./repository-errors.js";
+import { runDatabaseOperation, runInTransaction } from "./transaction.js";
 
 function serviceFromRow(row: unknown): Service {
   return createService(row as Service);
@@ -27,8 +28,10 @@ export function createServiceRepository(
   return Object.freeze<ServiceRepository>({
     async findById(context, id) {
       const where = tenantIdentity(context, id, "serviceId");
-      const row = await repository.findOneBy(where);
-      return row === null ? null : serviceFromRow(row);
+      return runDatabaseOperation(dataSource, async () => {
+        const row = await repository.findOneBy(where);
+        return row === null ? null : serviceFromRow(row);
+      });
     },
     async insert(context, input: CreateServiceInput) {
       const identity = tenantIdentity(context, input.serviceId, "serviceId");
@@ -38,8 +41,10 @@ export function createServiceRepository(
         state: input.state,
       });
       try {
-        await repository.insert(service);
-        return service;
+        return await runDatabaseOperation(dataSource, async () => {
+          await repository.insert(service);
+          return service;
+        });
       } catch (error) {
         return normalizeForeignKeyFailure(error);
       }
@@ -47,7 +52,7 @@ export function createServiceRepository(
     async update(context, id, input: UpdateServiceInput) {
       const where = tenantIdentity(context, id, "serviceId");
       const displayName = requireDisplayName(input.displayName);
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const transactionRepository = manager.getRepository(serviceEntityName);
         const result = await transactionRepository.update(
           where,
@@ -65,7 +70,7 @@ export function createServiceRepository(
     },
     async deactivate(context, id) {
       const where = tenantIdentity(context, id, "serviceId");
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const transactionRepository = manager.getRepository(serviceEntityName);
         const result = await transactionRepository.update(
           where,

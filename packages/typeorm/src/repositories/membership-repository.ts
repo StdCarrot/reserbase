@@ -20,6 +20,7 @@ import {
   tenantIdentity,
   tenantRecordNotFound,
 } from "./repository-errors.js";
+import { runDatabaseOperation, runInTransaction } from "./transaction.js";
 
 async function findMembership(
   manager: EntityManager,
@@ -103,7 +104,10 @@ export function createMembershipRepository(
         organizationId: string;
         membershipId: string;
       };
-      return findMembership(dataSource.manager, where);
+      return runDatabaseOperation(
+        dataSource,
+        () => findMembership(dataSource.manager, where),
+      );
     },
     async insert(context, input: CreateOrganizationMembershipInput) {
       const identity = tenantIdentity(
@@ -122,7 +126,7 @@ export function createMembershipRepository(
         state: input.state,
       } as OrganizationMembership);
       try {
-        return await dataSource.transaction(async (manager) => {
+        return await runInTransaction(dataSource, async (manager) => {
           await validateRelations(manager, membership);
           await manager.getRepository(membershipEntityName).insert({
             organizationId: membership.organizationId,
@@ -144,7 +148,7 @@ export function createMembershipRepository(
         membershipId: string;
       };
       try {
-        return await dataSource.transaction(async (manager) => {
+        return await runInTransaction(dataSource, async (manager) => {
           const existing = await findMembership(manager, where);
           if (existing === null) {
             throw tenantRecordNotFound();
@@ -181,7 +185,7 @@ export function createMembershipRepository(
         organizationId: string;
         membershipId: string;
       };
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const result = await manager.getRepository(membershipEntityName).update(
           where,
           { state: "INACTIVE" },

@@ -16,6 +16,7 @@ import {
   organizationRecordNotFound,
   tenantRecordNotFound,
 } from "./repository-errors.js";
+import { runDatabaseOperation, runInTransaction } from "./transaction.js";
 
 function validateCreateInput(input: CreateOrganizationInput): Organization {
   return createOrganization({
@@ -37,18 +38,22 @@ export function createSystemOrganizationRepository(
   return Object.freeze<SystemOrganizationRepository>({
     async findById(organizationId) {
       const id = requireIdentifier(organizationId);
-      const row = await repository.findOneBy({ organizationId: id });
-      return row === null ? null : organizationFromRow(row);
+      return runDatabaseOperation(dataSource, async () => {
+        const row = await repository.findOneBy({ organizationId: id });
+        return row === null ? null : organizationFromRow(row);
+      });
     },
     async insert(input) {
       const organization = validateCreateInput(input);
-      await repository.insert(organization);
-      return organization;
+      return runDatabaseOperation(dataSource, async () => {
+        await repository.insert(organization);
+        return organization;
+      });
     },
     async update(organizationId, input) {
       const id = requireIdentifier(organizationId);
       const displayName = requireDisplayName(input.displayName);
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const transactionRepository = manager.getRepository(
           organizationEntityName,
         );
@@ -70,7 +75,7 @@ export function createSystemOrganizationRepository(
     },
     async deactivate(organizationId) {
       const id = requireIdentifier(organizationId);
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const transactionRepository = manager.getRepository(
           organizationEntityName,
         );
@@ -101,13 +106,15 @@ export function createCurrentOrganizationRepository(
   return Object.freeze<CurrentOrganizationRepository>({
     async findCurrent(context) {
       const organizationId = requireTrustedOrganizationId(context);
-      const row = await repository.findOneBy({ organizationId });
-      return row === null ? null : organizationFromRow(row);
+      return runDatabaseOperation(dataSource, async () => {
+        const row = await repository.findOneBy({ organizationId });
+        return row === null ? null : organizationFromRow(row);
+      });
     },
     async updateCurrent(context, input: UpdateOrganizationInput) {
       const organizationId = requireTrustedOrganizationId(context);
       const displayName = requireDisplayName(input.displayName);
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const transactionRepository = manager.getRepository(
           organizationEntityName,
         );

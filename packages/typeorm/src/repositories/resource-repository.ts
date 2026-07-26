@@ -23,6 +23,7 @@ import {
   tenantIdentity,
   tenantRecordNotFound,
 } from "./repository-errors.js";
+import { runDatabaseOperation, runInTransaction } from "./transaction.js";
 
 function resourceRecord(resource: Resource): ResourceRecord {
   return Object.freeze({
@@ -122,7 +123,10 @@ export function createResourceRepository(
         organizationId: string;
         resourceId: string;
       };
-      return findResource(dataSource.manager, where);
+      return runDatabaseOperation(
+        dataSource,
+        () => findResource(dataSource.manager, where),
+      );
     },
     async insert(context, input: CreateResourceInput) {
       const identity = tenantIdentity(context, input.resourceId, "resourceId");
@@ -138,7 +142,7 @@ export function createResourceRepository(
         state: input.state,
       } as Resource);
       try {
-        return await dataSource.transaction(async (manager) => {
+        return await runInTransaction(dataSource, async (manager) => {
           await validateScopes(manager, resource, additionalScopeNodeIds);
           await manager.getRepository(resourceEntityName).insert(
             resourceRecord(resource) as ObjectLiteral,
@@ -160,7 +164,7 @@ export function createResourceRepository(
         "additionalScopeNodeIds",
       );
       try {
-        return await dataSource.transaction(async (manager) => {
+        return await runInTransaction(dataSource, async (manager) => {
           const existing = await findResource(manager, where);
           if (existing === null) {
             throw tenantRecordNotFound();
@@ -202,7 +206,7 @@ export function createResourceRepository(
         organizationId: string;
         resourceId: string;
       };
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const result = await manager.getRepository(resourceEntityName).update(
           where,
           { state: "INACTIVE" },

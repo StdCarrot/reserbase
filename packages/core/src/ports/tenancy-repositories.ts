@@ -14,10 +14,10 @@ import type {
 } from "../catalog/service-offering.js";
 import type { Service, ServiceState } from "../catalog/service.js";
 import type {
-  InheritedValue,
-  JsonCompatibleValue,
+  PolicyAssignment,
   PolicyOwnerReference,
 } from "../policy/inherited-value.js";
+import type { ResolveInheritedPolicyInput } from "../policy/resolve-policy.js";
 import type {
   OrganizationMembership,
   OrganizationMembershipState,
@@ -226,10 +226,15 @@ export interface ServiceOfferingRepository extends TenantMutableRecordRepository
   UpdateServiceOfferingInput
 > {}
 
-export interface PolicyAssignment {
-  readonly owner: PolicyOwnerReference;
+export interface PolicyResolutionLocalOwner {
+  readonly kind: "RESOURCE" | "OFFERING";
+  readonly ownerId: string;
+}
+
+export interface LoadPolicyResolutionInput {
   readonly policyKey: string;
-  readonly value: InheritedValue<JsonCompatibleValue>;
+  readonly scopeNodeId?: string;
+  readonly localOwner?: PolicyResolutionLocalOwner;
 }
 
 export interface PolicyAssignmentRepository {
@@ -247,4 +252,8 @@ export interface PolicyAssignmentRepository {
     owner: PolicyOwnerReference,
     policyKey: string,
   ): Promise<void>;
+  loadResolutionInput(
+    context: TrustedOrganizationContext,
+    input: LoadPolicyResolutionInput,
+  ): Promise<ResolveInheritedPolicyInput>;
 }

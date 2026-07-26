@@ -30,35 +30,10 @@ import {
   tenantRecordNotFound,
 } from "./repository-errors.js";
 import { scopeFromRow } from "./scope-repository.js";
-
-const sqliteHierarchyWriteTails = new WeakMap<DataSource, Promise<void>>();
+import { runDatabaseOperation, runInTransaction } from "./transaction.js";
 
 function shouldUsePessimisticLock(dataSource: DataSource): boolean {
   return dataSource.options.type !== "better-sqlite3";
-}
-
-function runHierarchyWrite<T>(
-  dataSource: DataSource,
-  operation: () => Promise<T>,
-): Promise<T> {
-  if (dataSource.options.type !== "better-sqlite3") {
-    return operation();
-  }
-
-  const previous = sqliteHierarchyWriteTails.get(dataSource)
-    ?? Promise.resolve();
-  const current = previous.then(operation);
-  const tail = current.then(
-    () => undefined,
-    () => undefined,
-  );
-  sqliteHierarchyWriteTails.set(dataSource, tail);
-
-  return current.finally(() => {
-    if (sqliteHierarchyWriteTails.get(dataSource) === tail) {
-      sqliteHierarchyWriteTails.delete(dataSource);
-    }
-  });
 }
 
 async function requireOrganizationLock(
@@ -196,39 +171,37 @@ export function createScopeHierarchyRepository(
     async createScope(context, input) {
       const organizationId = requireTrustedOrganizationId(context);
       const scope = scopeInput(organizationId, input);
-      return runHierarchyWrite(dataSource, async () => {
-        try {
-          return await dataSource.transaction(async (manager) => {
-            await requireOrganizationLock(manager, organizationId, lock);
-            const parent = scope.parentScopeNodeId === null
-              ? null
-              : await findScope(
-                manager,
-                organizationId,
-                scope.parentScopeNodeId,
-                lock,
-              );
-            const ancestry = await loadAncestry(manager, organizationId, lock);
-            const plan = validateScopeCreateParent({
+      try {
+        return await runInTransaction(dataSource, async (manager) => {
+          await requireOrganizationLock(manager, organizationId, lock);
+          const parent = scope.parentScopeNodeId === null
+            ? null
+            : await findScope(
+              manager,
               organizationId,
-              scopeNodeId: scope.scopeNodeId,
-              parentScopeNodeId: scope.parentScopeNodeId,
-              parent,
-              ancestry,
-            });
-
-            await manager.getRepository(scopeNodeEntityName).insert(
-              scope as unknown as ObjectLiteral,
+              scope.parentScopeNodeId,
+              lock,
             );
-            await manager.getRepository(scopeAncestryEntityName).insert(
-              plan.ancestry as readonly ObjectLiteral[],
-            );
-            return scope;
+          const ancestry = await loadAncestry(manager, organizationId, lock);
+          const plan = validateScopeCreateParent({
+            organizationId,
+            scopeNodeId: scope.scopeNodeId,
+            parentScopeNodeId: scope.parentScopeNodeId,
+            parent,
+            ancestry,
           });
-        } catch (error) {
-          return normalizeForeignKeyFailure(error);
-        }
-      });
+
+          await manager.getRepository(scopeNodeEntityName).insert(
+            scope as unknown as ObjectLiteral,
+          );
+          await manager.getRepository(scopeAncestryEntityName).insert(
+            plan.ancestry as readonly ObjectLiteral[],
+          );
+          return scope;
+        });
+      } catch (error) {
+        return normalizeForeignKeyFailure(error);
+      }
     },
 
     async moveScope(context, scopeNodeId, newParentScopeNodeId) {
@@ -237,80 +210,81 @@ export function createScopeHierarchyRepository(
       const parentScopeNodeId = newParentScopeNodeId === null
         ? null
         : requireIdentifier(newParentScopeNodeId);
-      return runHierarchyWrite(dataSource, () => (
-        dataSource.transaction(async (manager) => {
-          await requireOrganizationLock(manager, organizationId, lock);
-          const scope = await findScope(
+      return runInTransaction(dataSource, async (manager) => {
+        await requireOrganizationLock(manager, organizationId, lock);
+        const scope = await findScope(
+          manager,
+          organizationId,
+          movedScopeNodeId,
+          lock,
+        );
+        if (scope === null) {
+          throw tenantRecordNotFound();
+        }
+        const parent = parentScopeNodeId === null
+          ? null
+          : await findScope(
             manager,
             organizationId,
-            movedScopeNodeId,
+            parentScopeNodeId,
             lock,
           );
-          if (scope === null) {
-            throw tenantRecordNotFound();
-          }
-          const parent = parentScopeNodeId === null
-            ? null
-            : await findScope(
-              manager,
-              organizationId,
-              parentScopeNodeId,
-              lock,
-            );
-          const ancestry = await loadAncestry(manager, organizationId, lock);
-          const plan = validateScopeMove({
-            scope,
-            newParentScopeNodeId: parentScopeNodeId,
-            newParent: parent,
-            ancestry,
-          });
-          if (plan.idempotent) {
-            return scope;
-          }
+        const ancestry = await loadAncestry(manager, organizationId, lock);
+        const plan = validateScopeMove({
+          scope,
+          newParentScopeNodeId: parentScopeNodeId,
+          newParent: parent,
+          ancestry,
+        });
+        if (plan.idempotent) {
+          return scope;
+        }
 
-          const update = await manager.getRepository(scopeNodeEntityName).update({
+        const update = await manager.getRepository(scopeNodeEntityName).update({
+          organizationId,
+          scopeNodeId: movedScopeNodeId,
+        }, { parentScopeNodeId });
+        if (update.affected !== 1) {
+          throw tenantRecordNotFound();
+        }
+
+        const subtreeIds = plan.subtree.map((entry) => entry.scopeNodeId);
+        await manager.getRepository(scopeAncestryEntityName).delete({
+          organizationId,
+          descendantScopeNodeId: In(subtreeIds),
+          ancestorScopeNodeId: Not(In(subtreeIds)),
+        });
+
+        const newRows = plan.newAncestors.flatMap((ancestor) => (
+          plan.subtree.map((descendant) => ({
             organizationId,
-            scopeNodeId: movedScopeNodeId,
-          }, { parentScopeNodeId });
-          if (update.affected !== 1) {
-            throw tenantRecordNotFound();
-          }
+            ancestorScopeNodeId: ancestor.scopeNodeId,
+            descendantScopeNodeId: descendant.scopeNodeId,
+            depth: ancestor.depth + descendant.depth + 1,
+          }))
+        ));
+        if (newRows.length > 0) {
+          await manager.getRepository(scopeAncestryEntityName).insert(newRows);
+        }
 
-          const subtreeIds = plan.subtree.map((entry) => entry.scopeNodeId);
-          await manager.getRepository(scopeAncestryEntityName).delete({
-            organizationId,
-            descendantScopeNodeId: In(subtreeIds),
-            ancestorScopeNodeId: Not(In(subtreeIds)),
-          });
-
-          const newRows = plan.newAncestors.flatMap((ancestor) => (
-            plan.subtree.map((descendant) => ({
-              organizationId,
-              ancestorScopeNodeId: ancestor.scopeNodeId,
-              descendantScopeNodeId: descendant.scopeNodeId,
-              depth: ancestor.depth + descendant.depth + 1,
-            }))
-          ));
-          if (newRows.length > 0) {
-            await manager.getRepository(scopeAncestryEntityName).insert(newRows);
-          }
-
-          const reloaded = await findScope(
-            manager,
-            organizationId,
-            movedScopeNodeId,
-            false,
-          );
-          if (reloaded === null) {
-            throw tenantRecordNotFound();
-          }
-          return reloaded;
-        })
-      ));
+        const reloaded = await findScope(
+          manager,
+          organizationId,
+          movedScopeNodeId,
+          false,
+        );
+        if (reloaded === null) {
+          throw tenantRecordNotFound();
+        }
+        return reloaded;
+      });
     },
 
     async managerCanManageScope(context, scopeNodeId) {
-      return managerCanManageScope(dataSource.manager, context, scopeNodeId);
+      return runDatabaseOperation(
+        dataSource,
+        () => managerCanManageScope(dataSource.manager, context, scopeNodeId),
+      );
     },
   });
 }

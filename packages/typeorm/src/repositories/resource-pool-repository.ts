@@ -19,6 +19,7 @@ import {
   tenantIdentity,
   tenantRecordNotFound,
 } from "./repository-errors.js";
+import { runDatabaseOperation, runInTransaction } from "./transaction.js";
 
 async function findPool(
   manager: EntityManager,
@@ -81,7 +82,10 @@ export function createResourcePoolRepository(
         organizationId: string;
         resourcePoolId: string;
       };
-      return findPool(dataSource.manager, where);
+      return runDatabaseOperation(
+        dataSource,
+        () => findPool(dataSource.manager, where),
+      );
     },
     async insert(context, input: CreateResourcePoolInput) {
       const identity = tenantIdentity(
@@ -99,7 +103,7 @@ export function createResourcePoolRepository(
         state: input.state,
       } as ResourcePool);
       try {
-        return await dataSource.transaction(async (manager) => {
+        return await runInTransaction(dataSource, async (manager) => {
           await requireTenantRelations(
             manager,
             resourceEntityName,
@@ -128,7 +132,7 @@ export function createResourcePoolRepository(
       );
       const displayName = requireDisplayName(input.displayName);
       try {
-        return await dataSource.transaction(async (manager) => {
+        return await runInTransaction(dataSource, async (manager) => {
           const existing = await findPool(manager, where);
           if (existing === null) {
             throw tenantRecordNotFound();
@@ -164,7 +168,7 @@ export function createResourcePoolRepository(
         organizationId: string;
         resourcePoolId: string;
       };
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const result = await manager.getRepository(resourcePoolEntityName).update(
           where,
           { state: "INACTIVE" },

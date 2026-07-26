@@ -5,6 +5,7 @@ export * from "./catalog/resource-pool.js";
 export * from "./catalog/service.js";
 export * from "./catalog/service-offering.js";
 export * from "./policy/inherited-value.js";
+export * from "./policy/resolve-policy.js";
 export * from "./ports/auth-adapter.js";
 export * from "./ports/organization-context.js";
 export * from "./ports/tenancy-repositories.js";
