@@ -10,6 +10,7 @@ export * from "./ports/organization-context.js";
 export * from "./ports/tenancy-repositories.js";
 export * from "./principal.js";
 export * from "./request-context.js";
+export * from "./scope/scope-hierarchy.js";
 export * from "./tenancy/membership.js";
 export * from "./tenancy/organization.js";
 export * from "./tenancy/scope-node.js";

@@ -2,6 +2,7 @@ import {
   requireOrganizationContext,
   type PolicyOwnerReference,
   type ReserbaseRequestContext,
+  type ScopeHierarchyRepository,
   type ScopeRepository,
   type TrustedOrganizationContext,
 } from "@reserbase/core";
@@ -40,6 +41,7 @@ function compileTimeRepositoryOmissions(
   void repositories.systemOrganizations.findById("organization-one");
   void repositories.currentOrganization.findCurrent(context);
   void repositories.memberships.findById(context, "membership-one");
+  void repositories.scopeHierarchy.managerCanManageScope(context, "scope-one");
 
   // @ts-expect-error Principal persistence is global and not a tenant repository.
   void repositories.principals;
@@ -722,8 +724,28 @@ describe("tenant-scoped TypeORM repositories", () => {
       "findById",
       "updateDetails",
     ]);
-    for (const forbidden of ["insert", "update", "setParent", "move", "moveScope"]) {
+    for (const forbidden of [
+      "createScope",
+      "insert",
+      "update",
+      "setParent",
+      "move",
+      "moveScope",
+    ]) {
       expect(forbidden in repositories.scopes).toBe(false);
+    }
+
+    expect(Object.keys(repositories.scopeHierarchy).sort()).toEqual([
+      "createScope",
+      "managerCanManageScope",
+      "moveScope",
+    ] satisfies (keyof ScopeHierarchyRepository)[]);
+    for (const [name, repository] of Object.entries(repositories)) {
+      if (name === "dataSource" || name === "scopeHierarchy") {
+        continue;
+      }
+      expect("createScope" in repository).toBe(false);
+      expect("moveScope" in repository).toBe(false);
     }
   });
 

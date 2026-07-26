@@ -27,7 +27,11 @@ import type {
   Organization,
   OrganizationState,
 } from "../tenancy/organization.js";
-import type { ScopeNode, ScopeNodeState } from "../tenancy/scope-node.js";
+import type {
+  ScopeNode,
+  ScopeNodeKind,
+  ScopeNodeState,
+} from "../tenancy/scope-node.js";
 import type { TrustedOrganizationContext } from "./organization-context.js";
 
 export interface CreateOrganizationInput {
@@ -91,6 +95,30 @@ export interface ScopeRepository {
       state?: ScopeNodeState;
     }>,
   ): Promise<ScopeNode>;
+}
+
+export interface CreateScopeInput {
+  readonly scopeNodeId: string;
+  readonly kind: ScopeNodeKind;
+  readonly displayName: string;
+  readonly state: ScopeNodeState;
+  readonly parentScopeNodeId: string | null;
+}
+
+export interface ScopeHierarchyRepository {
+  createScope(
+    context: TrustedOrganizationContext,
+    input: CreateScopeInput,
+  ): Promise<ScopeNode>;
+  moveScope(
+    context: TrustedOrganizationContext,
+    scopeNodeId: string,
+    newParentScopeNodeId: string | null,
+  ): Promise<ScopeNode>;
+  managerCanManageScope(
+    context: TrustedOrganizationContext,
+    scopeNodeId: string,
+  ): Promise<boolean>;
 }
 
 export interface CreateOrganizationMembershipInput {

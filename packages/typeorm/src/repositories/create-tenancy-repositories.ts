@@ -4,6 +4,7 @@ import type {
   PolicyAssignmentRepository,
   ResourcePoolRepository,
   ResourceRepository,
+  ScopeHierarchyRepository,
   ScopeRepository,
   ServiceOfferingRepository,
   ServiceRepository,
@@ -20,6 +21,7 @@ import { createPolicyAssignmentRepository } from "./policy-assignment-repository
 import { createResourcePoolRepository } from "./resource-pool-repository.js";
 import { createResourceRepository } from "./resource-repository.js";
 import { createScopeRepository } from "./scope-repository.js";
+import { createScopeHierarchyRepository } from "./scope-hierarchy-repository.js";
 import { createServiceOfferingRepository } from "./service-offering-repository.js";
 import { createServiceRepository } from "./service-repository.js";
 
@@ -28,6 +30,7 @@ export interface TypeOrmTenancyRepositories {
   readonly systemOrganizations: SystemOrganizationRepository;
   readonly currentOrganization: CurrentOrganizationRepository;
   readonly scopes: ScopeRepository;
+  readonly scopeHierarchy: ScopeHierarchyRepository;
   readonly memberships: OrganizationMembershipRepository;
   readonly resources: ResourceRepository;
   readonly resourcePools: ResourcePoolRepository;
@@ -48,6 +51,7 @@ export function createTypeOrmTenancyRepositories(
     systemOrganizations: createSystemOrganizationRepository(dataSource),
     currentOrganization: createCurrentOrganizationRepository(dataSource),
     scopes: createScopeRepository(dataSource),
+    scopeHierarchy: createScopeHierarchyRepository(dataSource),
     memberships: createMembershipRepository(dataSource),
     resources: createResourceRepository(dataSource),
     resourcePools: createResourcePoolRepository(dataSource),

@@ -9,9 +9,11 @@ import {
   requireTrustedOrganizationId,
   type AnonymousPrincipal,
   type CurrentOrganizationRepository,
+  type CreateScopeInput,
   type OrganizationMembershipRepository,
   type Principal,
   type ReserbaseRequestContext,
+  type ScopeHierarchyRepository,
   type ScopeRepository,
   type SystemOrganizationRepository,
   type TrustedOrganizationContext,
@@ -41,6 +43,7 @@ function compileTimeContractFixtures(
   currentOrganizations: CurrentOrganizationRepository,
   memberships: OrganizationMembershipRepository,
   scopes: ScopeRepository,
+  scopeHierarchy: ScopeHierarchyRepository,
   systemOrganizations: SystemOrganizationRepository,
   trusted: TrustedOrganizationContext,
   optional: TrustedOrganizationContext | undefined,
@@ -48,6 +51,16 @@ function compileTimeContractFixtures(
   void currentOrganizations.findCurrent(trusted);
   void memberships.findById(trusted, "membership-one");
   void scopes.updateDetails(trusted, "scope-one", { displayName: "Scope" });
+  const createScopeInput: CreateScopeInput = {
+    scopeNodeId: "scope-two",
+    kind: "LOCATION",
+    displayName: "Scope Two",
+    state: "ACTIVE",
+    parentScopeNodeId: "scope-one",
+  };
+  void scopeHierarchy.createScope(trusted, createScopeInput);
+  void scopeHierarchy.moveScope(trusted, "scope-two", null);
+  void scopeHierarchy.managerCanManageScope(trusted, "scope-two");
   void systemOrganizations.findById("organization-one");
 
   // @ts-expect-error A raw organization identifier is not a trusted context.
@@ -66,6 +79,8 @@ function compileTimeContractFixtures(
     // @ts-expect-error Parent changes are reserved for the hierarchy adapter.
     parentScopeNodeId: "scope-two",
   });
+  // @ts-expect-error Scope creation is reserved for the hierarchy adapter.
+  void scopes.createScope(trusted, createScopeInput);
 }
 
 void compileTimeContractFixtures;
@@ -171,8 +186,13 @@ describe("tenant repository core contracts", () => {
     expectTypeOf<keyof ScopeRepository>().toEqualTypeOf<
       "findById" | "updateDetails"
     >();
+    expectTypeOf<keyof ScopeHierarchyRepository>().toEqualTypeOf<
+      "createScope" | "moveScope" | "managerCanManageScope"
+    >();
+    expectTypeOf<Extract<keyof CreateScopeInput, "organizationId">>()
+      .toEqualTypeOf<never>();
     expectTypeOf<Extract<keyof ScopeRepository,
-      "insert" | "update" | "setParent" | "move" | "moveScope"
+      "createScope" | "insert" | "update" | "setParent" | "move" | "moveScope"
     >>().toEqualTypeOf<never>();
   });
 

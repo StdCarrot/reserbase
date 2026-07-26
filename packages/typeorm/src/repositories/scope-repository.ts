@@ -13,7 +13,7 @@ import {
   tenantRecordNotFound,
 } from "./repository-errors.js";
 
-function scopeFromRow(row: unknown): ScopeNode {
+export function scopeFromRow(row: unknown): ScopeNode {
   return createScopeNode(row as ScopeNode);
 }
 
