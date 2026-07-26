@@ -66,6 +66,12 @@ type BoundaryFunctions = {
 };
 
 type RootVitestConfig = {
+  resolve?: {
+    alias?: Array<{
+      find?: RegExp;
+      replacement?: string;
+    }>;
+  };
   test?: {
     projects?: Array<{
       test?: {
@@ -311,6 +317,14 @@ test("uses an isolated Node 22-compatible root test toolchain", async () => {
       name: "integration",
     },
   ]);
+  expect(configModule.default.resolve?.alias).toEqual(
+    expect.arrayContaining([
+      {
+        find: /^@reserbase\/core$/,
+        replacement: resolve(repositoryRoot, "packages/core/src/index.ts"),
+      },
+    ]),
+  );
 });
 
 test("publishes TypeORM as one required host peer", async () => {
