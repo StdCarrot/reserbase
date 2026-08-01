@@ -1,6 +1,8 @@
 import type { EntitySchema } from "typeorm";
 
+import { createAuditEntryEntity } from "./audit-entry.js";
 import { createCompatibilityProofEntity } from "./compatibility-proof.js";
+import { createIdempotencyRecordEntity } from "./idempotency-record.js";
 import { createMembershipScopeAssignmentEntity } from "./membership-scope-assignment.js";
 import { createMembershipEntity } from "./membership.js";
 import { createOrganizationEntity } from "./organization.js";
@@ -40,6 +42,8 @@ export function createReserbaseEntities(
     createServiceEntity(namespace),
     createServiceOfferingEntity(namespace),
     createPolicyAssignmentEntity(namespace),
+    createAuditEntryEntity(namespace),
+    createIdempotencyRecordEntity(namespace),
   ];
 
   Object.freeze(entities);

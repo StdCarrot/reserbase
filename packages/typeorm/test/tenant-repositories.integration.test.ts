@@ -6,6 +6,7 @@ import {
   type ScopeRepository,
   type TrustedOrganizationContext,
 } from "@reserbase/core";
+import { createTenantIsolationContractCases } from "@reserbase/testing";
 import {
   DataSource,
   type EntityManager,
@@ -258,6 +259,109 @@ async function seedSharedFamilies(
   );
 }
 
+function tenantObservation(
+  value: { readonly organizationId: string } | null,
+  identifier: string,
+) {
+  return value === null
+    ? null
+    : { organizationId: value.organizationId, identifier };
+}
+
+const tenantIsolationCases = createTenantIsolationContractCases({
+  name: "TypeORM SQLite",
+  createFixture,
+  contexts: ({ contextA, contextB }) => ({
+    first: contextA,
+    second: contextB,
+    absent: context("organization-absent"),
+  }),
+  organizations: {
+    organizationIds: ["organization-a", "organization-b"],
+    currentAdapter: ({ repositories }) => repositories.currentOrganization,
+    findCurrent: ({ repositories }, activeContext) => (
+      repositories.currentOrganization.findCurrent(activeContext)
+    ),
+    findSystem: ({ repositories }, organizationId) => (
+      repositories.systemOrganizations.findById(organizationId)
+    ),
+  },
+  childFamilies: [
+    {
+      name: "scope",
+      sharedIdentifier: "scope-shared",
+      prepare: seedSharedFamilies,
+      read: async ({ repositories }, activeContext) => tenantObservation(
+        await repositories.scopes.findById(activeContext, "scope-shared"),
+        "scope-shared",
+      ),
+    },
+    {
+      name: "membership",
+      sharedIdentifier: "membership-shared",
+      prepare: seedSharedFamilies,
+      read: async ({ repositories }, activeContext) => tenantObservation(
+        await repositories.memberships.findById(activeContext, "membership-shared"),
+        "membership-shared",
+      ),
+    },
+    {
+      name: "resource",
+      sharedIdentifier: "resource-shared",
+      prepare: seedSharedFamilies,
+      read: async ({ repositories }, activeContext) => tenantObservation(
+        await repositories.resources.findById(activeContext, "resource-shared"),
+        "resource-shared",
+      ),
+    },
+    {
+      name: "resource pool",
+      sharedIdentifier: "pool-shared",
+      prepare: seedSharedFamilies,
+      read: async ({ repositories }, activeContext) => tenantObservation(
+        await repositories.resourcePools.findById(activeContext, "pool-shared"),
+        "pool-shared",
+      ),
+    },
+    {
+      name: "service",
+      sharedIdentifier: "service-shared",
+      prepare: seedSharedFamilies,
+      read: async ({ repositories }, activeContext) => tenantObservation(
+        await repositories.services.findById(activeContext, "service-shared"),
+        "service-shared",
+      ),
+    },
+    {
+      name: "offering",
+      sharedIdentifier: "offering-shared",
+      prepare: seedSharedFamilies,
+      read: async ({ repositories }, activeContext) => tenantObservation(
+        await repositories.serviceOfferings.findById(activeContext, "offering-shared"),
+        "offering-shared",
+      ),
+    },
+    {
+      name: "policy assignment",
+      sharedIdentifier: "RESOURCE:resource-shared:capacity-policy",
+      prepare: seedSharedFamilies,
+      read: async ({ repositories }, activeContext) => {
+        const assignment = await repositories.policyAssignments.find(
+          activeContext,
+          owner(activeContext.organizationId, "RESOURCE", "resource-shared"),
+          "capacity-policy",
+        );
+        return assignment === null
+          ? null
+          : {
+              organizationId: assignment.owner.organizationId,
+              identifier: "RESOURCE:resource-shared:capacity-policy",
+            };
+      },
+    },
+  ],
+});
+
 async function expectTenantNotFound(operation: Promise<unknown>) {
   await expect(operation).rejects.toMatchObject({
     name: "StableError",
@@ -364,6 +468,10 @@ const lifecycleUpdateCases: readonly LifecycleUpdateCase[] = [
 ];
 
 describe("tenant-scoped TypeORM repositories", () => {
+  test.each(tenantIsolationCases)("$name", async ({ run }) => {
+    await run();
+  });
+
   test("separates system organization persistence from current organization access", async () => {
     const { repositories, contextA } = await createFixture();
 

@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": "../..",
+    "noEmit": true,
+    "paths": {
+      "@reserbase/testing": ["packages/testing/src/index.ts"],
+      "@reserbase/typeorm": ["packages/typeorm/src/index.ts"]
+    },
+    "rootDir": "../..",
+    "types": ["vite/client", "node"]
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts", "../typeorm/src/**/*.ts"]
+}

@@ -8,6 +8,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./tenant-isolation-contract": {
+      "types": "./dist/tenant-isolation-contract.d.ts",
+      "import": "./dist/tenant-isolation-contract.js",
+      "default": "./dist/tenant-isolation-contract.js"
     }
   },
   "files": [

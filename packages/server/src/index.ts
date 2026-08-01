@@ -1,4 +1,6 @@
+export * from "./audit/audit-service.js";
 export * from "./config.js";
+export * from "./idempotency/idempotency-service.js";
 export * from "./instance.js";
 
 export const packageName = "@reserbase/server" as const;

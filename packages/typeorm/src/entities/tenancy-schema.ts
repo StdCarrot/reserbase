@@ -6,12 +6,21 @@ import type { DatabaseNamespace } from "../namespace.js";
 export const safeIntegerDecimalPrecision = 46;
 export const safeIntegerDecimalScale = 30;
 export const maximumSafeIntegerSql = "9007199254740991";
+export const mysqlCaseSensitiveCollation = "utf8mb4_0900_as_cs";
 
 export function tenancySchemaObjectName(
   namespace: DatabaseNamespace,
   token: string,
 ) {
   return `rb_${databaseNamespaceFingerprint(namespace).slice(0, 12)}_${token}`;
+}
+
+export function timestampColumnOptions(namespace: DatabaseNamespace) {
+  return namespace.dialect === "postgres"
+    ? { type: "timestamptz" as const }
+    : namespace.dialect === "mysql"
+      ? { type: "datetime" as const, precision: 3 }
+      : { type: "datetime" as const };
 }
 
 export function quotedColumn(

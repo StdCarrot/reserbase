@@ -163,7 +163,7 @@ describe("framework-neutral server construction", () => {
     let connectionStarts = 0;
     const initializeDataSource = vi.fn(() => {
       if (dataSource.isInitialized) {
-        return Promise.resolve();
+        return Promise.resolve(dataSource);
       }
 
       initializationPromise ??= new Promise<typeof dataSource>((resolve) => {

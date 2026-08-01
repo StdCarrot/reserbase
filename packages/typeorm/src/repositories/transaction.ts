@@ -4,6 +4,25 @@ type TransactionIsolation = "REPEATABLE READ" | "SERIALIZABLE";
 
 const sqliteTransactionTails = new WeakMap<DataSource, Promise<void>>();
 
+export function requireActiveTransactionManager(
+  dataSource: DataSource,
+  manager: EntityManager,
+): EntityManager {
+  const queryRunner = manager.queryRunner;
+  if (
+    manager.connection !== dataSource
+    || queryRunner === undefined
+    || queryRunner.manager !== manager
+    || queryRunner.isReleased
+    || !queryRunner.isTransactionActive
+  ) {
+    throw new TypeError(
+      "The EntityManager must belong to an active transaction on the supplied DataSource.",
+    );
+  }
+  return manager;
+}
+
 export function runDatabaseOperation<T>(
   dataSource: DataSource,
   operation: () => Promise<T>,

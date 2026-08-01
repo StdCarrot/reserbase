@@ -3,6 +3,7 @@ import {
   EntitySchema,
   getMetadataArgsStorage,
   type EntitySchemaOptions,
+  type QueryRunner,
 } from "typeorm";
 import { describe, expect, test } from "vitest";
 
@@ -13,6 +14,13 @@ import {
   createReserbaseMigrations,
   type DatabaseNamespaceConfig,
 } from "../src/index.js";
+import { tenancySchemaObjectName } from "../src/entities/tenancy-schema.js";
+import {
+  createMysqlAuditIdempotencyMigration,
+} from "../src/migrations/mysql/0000000000004-audit-idempotency.js";
+import {
+  createPostgresAuditIdempotencyMigration,
+} from "../src/migrations/postgres/0000000000004-audit-idempotency.js";
 
 type SchemaOptions = EntitySchemaOptions<Record<string, unknown>>;
 
@@ -31,6 +39,8 @@ const stageOneEntities = [
   ["ReserbaseService", "service"],
   ["ReserbaseServiceOffering", "service_offering"],
   ["ReserbasePolicyAssignment", "policy_assignment"],
+  ["ReserbaseAuditEntry", "audit_entry"],
+  ["ReserbaseIdempotencyRecord", "idempotency_record"],
 ] as const;
 
 const tenantKeys = new Map<string, readonly string[]>([
@@ -66,6 +76,14 @@ const tenantKeys = new Map<string, readonly string[]>([
     "ownerKind",
     "ownerId",
     "policyKey",
+  ]],
+  ["ReserbaseAuditEntry", ["organizationId", "auditEntryId"]],
+  ["ReserbaseIdempotencyRecord", [
+    "organizationId",
+    "principalId",
+    "operation",
+    "route",
+    "keyDigest",
   ]],
 ]);
 
@@ -201,7 +219,7 @@ describe("tenancy entity schemas", () => {
       { dialect: "sqlite", tablePrefix: "tenant_" },
       { schema: undefined, database: undefined, prefix: "tenant_" },
     ],
-  ] as const)("applies the %s namespace to all 14 Stage 1 entities", (
+  ] as const)("applies the %s namespace to all 16 Stage 1 entities", (
     _label,
     config,
     expected,
@@ -209,7 +227,7 @@ describe("tenancy entity schemas", () => {
     const { entities, options } = optionsByName(config);
 
     expect(Object.isFrozen(entities)).toBe(true);
-    expect(stageOneEntities).toHaveLength(14);
+    expect(stageOneEntities).toHaveLength(16);
     for (const [entityName, baseTableName] of stageOneEntities) {
       expect(options.get(entityName)).toMatchObject({
         name: entityName,
@@ -243,6 +261,43 @@ describe("tenancy entity schemas", () => {
     expect(primaryOrUniqueColumns(options.get("ReserbasePrincipalSystemRole")!))
       .toContainEqual(["principalId", "role"]);
   });
+
+  test.each([
+    [
+      { dialect: "postgres", schema: "reservation_core" },
+      "timestamptz",
+      undefined,
+    ],
+    [
+      { dialect: "mysql", tablePrefix: "tenant_" },
+      "datetime",
+      3,
+    ],
+    [
+      { dialect: "sqlite", tablePrefix: "tenant_" },
+      "datetime",
+      undefined,
+    ],
+  ] as const)(
+    "matches migration 4 timestamp columns for %j",
+    (config, expectedType, expectedPrecision) => {
+      const { options } = optionsByName(config);
+      const auditColumns = options.get("ReserbaseAuditEntry")?.columns;
+      const idempotencyColumns = options.get(
+        "ReserbaseIdempotencyRecord",
+      )?.columns;
+
+      const timestampColumns = [
+        auditColumns?.timestamp,
+        idempotencyColumns?.createdAt,
+        idempotencyColumns?.expiresAt,
+      ];
+      for (const column of timestampColumns) {
+        expect(column?.type).toBe(expectedType);
+        expect(column?.precision).toBe(expectedPrecision);
+      }
+    },
+  );
 
   test("includes organization_id in every organization-owned relation", () => {
     const { options } = optionsByName({ dialect: "sqlite" });
@@ -292,12 +347,21 @@ describe("tenancy entity schemas", () => {
   });
 
   test.each([
-    [{ dialect: "postgres", schema: "reservation_core" }, ["0000000000001", "0000000000003"]],
-    [{ dialect: "mysql", tablePrefix: "tenant_" }, ["0000000000001", "0000000000003"]],
+    [{ dialect: "postgres", schema: "reservation_core" }, [
+      "0000000000001",
+      "0000000000003",
+      "0000000000004",
+    ]],
+    [{ dialect: "mysql", tablePrefix: "tenant_" }, [
+      "0000000000001",
+      "0000000000003",
+      "0000000000004",
+    ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
       "0000000000002",
       "0000000000003",
+      "0000000000004",
     ]],
   ] as const)("orders the Stage 1 migration for %j", (config, expectedOrder) => {
     const names = createReserbaseMigrations(createDatabaseNamespace(config))
@@ -306,7 +370,122 @@ describe("tenancy entity schemas", () => {
     expect(names).toEqual(expectedOrder);
   });
 
-  test("applies and reverses all 14 SQLite tenancy tables after protocol persistence", async () => {
+  test("names the PostgreSQL idempotency status check deterministically", async () => {
+    const namespace = createDatabaseNamespace({
+      dialect: "postgres",
+      schema: "reservation_core",
+    });
+    if (namespace.dialect !== "postgres") {
+      throw new Error("Expected a PostgreSQL namespace.");
+    }
+    const queries: string[] = [];
+    const queryBuilder = {
+      select() {
+        return this;
+      },
+      from() {
+        return this;
+      },
+      async getRawMany() {
+        return [];
+      },
+    };
+    const queryRunner = {
+      dataSource: {
+        options: {},
+        driver: {
+          schema: undefined,
+          database: undefined,
+          buildTableName: () => "migrations",
+        },
+      },
+      manager: {
+        createQueryBuilder: () => queryBuilder,
+      },
+      async query(query: string) {
+        queries.push(query);
+      },
+    } as unknown as QueryRunner;
+
+    const Migration = createPostgresAuditIdempotencyMigration(namespace);
+    await new Migration().up(queryRunner);
+    const idempotencyTable = queries.find((query) => (
+      query.includes("CREATE TABLE") && query.includes("idempotency_record")
+    ));
+    const constraintName = tenancySchemaObjectName(
+      namespace,
+      "ck_idempotency_status",
+    );
+
+    expect(idempotencyTable).toContain(
+      `CONSTRAINT "${constraintName}" CHECK (`
+        + `"status" IN ('PENDING', 'COMPLETED'))`,
+    );
+  });
+
+  test("marks MySQL idempotency scope metadata as case-sensitive", () => {
+    const { options } = optionsByName({
+      dialect: "mysql",
+      tablePrefix: "tenant_",
+    });
+    const columns = options.get("ReserbaseIdempotencyRecord")?.columns;
+
+    expect(columns?.operation?.collation).toBe("utf8mb4_0900_as_cs");
+    expect(columns?.route?.collation).toBe("utf8mb4_0900_as_cs");
+  });
+
+  test("creates case-sensitive MySQL idempotency scope columns", async () => {
+    const namespace = createDatabaseNamespace({
+      dialect: "mysql",
+      tablePrefix: "tenant_",
+    });
+    if (namespace.dialect !== "mysql") {
+      throw new Error("Expected a MySQL namespace.");
+    }
+    const queries: string[] = [];
+    const queryBuilder = {
+      select() {
+        return this;
+      },
+      from() {
+        return this;
+      },
+      async getRawMany() {
+        return [];
+      },
+    };
+    const queryRunner = {
+      dataSource: {
+        options: {},
+        driver: {
+          schema: undefined,
+          database: undefined,
+          buildTableName: () => "migrations",
+        },
+      },
+      manager: {
+        createQueryBuilder: () => queryBuilder,
+      },
+      async query(query: string) {
+        queries.push(query);
+      },
+    } as unknown as QueryRunner;
+
+    const Migration = createMysqlAuditIdempotencyMigration(namespace);
+    await new Migration().up(queryRunner);
+    const idempotencyTable = queries.find((query) => (
+      query.includes("CREATE TABLE") && query.includes("idempotency_record")
+    ));
+
+    expect(idempotencyTable).toContain(
+      "`operation` varchar(128) COLLATE utf8mb4_0900_as_cs NOT NULL",
+    );
+    expect(idempotencyTable).toContain(
+      "`route` varchar(255) COLLATE utf8mb4_0900_as_cs NOT NULL",
+    );
+  });
+
+  test("applies and reverses all 16 SQLite Stage 1 tables after protocol persistence", async () => {
     const namespace = createDatabaseNamespace({
       dialect: "sqlite",
       tablePrefix: "tenant_",
@@ -325,6 +504,7 @@ describe("tenancy entity schemas", () => {
         "0000000000001",
         "0000000000002",
         "0000000000003",
+        "0000000000004",
       ]);
 
       const expectedTableNames = stageOneEntities
@@ -369,6 +549,8 @@ describe("tenancy entity schemas", () => {
           "owner_id",
           "policy_key",
         ]],
+        ["audit_entry", ["organization_id", "audit_entry_id"]],
+        ["idempotency_record", ["claim_id"]],
       ]);
       for (const [tableName, columns] of expectedPrimaryKeys) {
         await expect(sqlitePrimaryKey(dataSource, `tenant_${tableName}`))
@@ -407,6 +589,12 @@ describe("tenancy entity schemas", () => {
           "owner_kind",
           "owner_id",
         ]]],
+        ["audit_entry", [[
+          "organization_id",
+          "timestamp",
+          "audit_entry_id",
+        ]]],
+        ["idempotency_record", [["organization_id", "expires_at"]]],
       ]);
       for (const [tableName, expectedIndices] of expectedLookupIndices) {
         const actualIndices = await sqliteIndexColumns(
@@ -456,6 +644,8 @@ describe("tenancy entity schemas", () => {
           ["organization_id", "scope_node_id"],
         ]],
         ["policy_assignment", [["organization_id"]]],
+        ["audit_entry", [["organization_id"]]],
+        ["idempotency_record", [["organization_id"]]],
       ]);
       for (const [tableName, expectedForeignKeys] of expectedTenantForeignKeys) {
         const actualForeignKeys = await sqliteForeignKeyColumns(
@@ -494,6 +684,15 @@ describe("tenancy entity schemas", () => {
         `INSERT INTO "tenant_policy_assignment" VALUES (`
           + `'org', 'ORGANIZATION', 'org', 'lead-time', 'INHERIT', '{}')`,
       )).rejects.toThrow();
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterFoundationDown = await sqliteTableNames(dataSource);
+      expect(tablesAfterFoundationDown).not.toContain("tenant_audit_entry");
+      expect(tablesAfterFoundationDown).not.toContain("tenant_idempotency_record");
+      for (const tableName of expectedTableNames.slice(0, -2)) {
+        expect(tablesAfterFoundationDown).toContain(tableName);
+      }
 
       await dataSource.undoLastMigration();
 
