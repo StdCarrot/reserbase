@@ -144,8 +144,14 @@ function fixtureDialect(dialect: MatrixDialect): DatabaseFixtureDialect {
       : "mysql";
 }
 
-function expectedMigrationCount(dialect: MatrixDialect) {
-  return dialect === "sqlite" ? 3 : 2;
+function expectedMigrationOrdinals(dialect: MatrixDialect) {
+  return dialect === "sqlite"
+    ? ["0000000000001", "0000000000002", "0000000000003", "0000000000004"]
+    : ["0000000000001", "0000000000003", "0000000000004"];
+}
+
+function migrationOrdinals(names: readonly string[]) {
+  return names.map((name) => /_([0-9]{13})$/.exec(name)?.[1] ?? name);
 }
 
 async function namespaceMigrationNames(dataSource: DataSource) {
@@ -265,7 +271,9 @@ describe("empty-database migration matrix", () => {
 
       const applied = await dataSource.runMigrations();
 
-      expect(applied).toHaveLength(expectedMigrationCount(dialect));
+      expect(migrationOrdinals(applied.map(({ name }) => name))).toEqual(
+        expectedMigrationOrdinals(dialect),
+      );
       expect(await proofTableExists(dataSource, namespace)).toBe(true);
       expect(await postgresSchemaExists(dataSource, namespace)).not.toBe(false);
 
@@ -447,8 +455,8 @@ describe("empty-database migration matrix", () => {
       dataSource = fixture.createDataSource(changedConfiguration);
       await dataSource.initialize();
 
-      expect(await namespaceMigrationNames(dataSource)).toHaveLength(
-        expectedMigrationCount(dialect),
+      expect(migrationOrdinals(await namespaceMigrationNames(dataSource))).toEqual(
+        expectedMigrationOrdinals(dialect),
       );
       if (
         dialect === "mysql-database"
@@ -487,13 +495,13 @@ describe("empty-database migration matrix", () => {
           .getRepository(appliedConfiguration.entities[0])
           .findOneByOrFail({ id: "preserved-row" }),
       ).resolves.toMatchObject({ value: dialect });
-      expect(await namespaceMigrationNames(dataSource)).toHaveLength(
-        expectedMigrationCount(dialect),
+      expect(migrationOrdinals(await namespaceMigrationNames(dataSource))).toEqual(
+        expectedMigrationOrdinals(dialect),
       );
 
       for (
         let index = 0;
-        index < expectedMigrationCount(dialect);
+        index < expectedMigrationOrdinals(dialect).length;
         index += 1
       ) {
         await dataSource.undoLastMigration();
