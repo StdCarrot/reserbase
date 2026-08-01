@@ -43,6 +43,14 @@ const stageOneEntities = [
   ["ReserbaseIdempotencyRecord", "idempotency_record"],
 ] as const;
 
+const reservationEntities = [
+  ["ReserbaseScheduleRule", "schedule_rule"],
+  ["ReserbaseScheduleException", "schedule_exception"],
+  ["ReserbaseBooking", "booking"],
+  ["ReserbaseBookingAllocation", "booking_allocation"],
+  ["ReserbaseInventoryGuard", "inventory_guard"],
+] as const;
+
 const tenantKeys = new Map<string, readonly string[]>([
   ["ReserbaseOrganization", ["organizationId"]],
   ["ReserbaseScopeNode", ["organizationId", "scopeNodeId"]],
@@ -85,6 +93,24 @@ const tenantKeys = new Map<string, readonly string[]>([
     "route",
     "keyDigest",
   ]],
+  ["ReserbaseScheduleRule", ["organizationId", "ownerKind", "ownerId"]],
+  ["ReserbaseScheduleException", [
+    "organizationId",
+    "ownerKind",
+    "ownerId",
+    "localDate",
+  ]],
+  ["ReserbaseBooking", ["organizationId", "bookingId"]],
+  ["ReserbaseBookingAllocation", [
+    "organizationId",
+    "bookingAllocationId",
+  ]],
+  ["ReserbaseInventoryGuard", [
+    "organizationId",
+    "targetKind",
+    "targetId",
+    "localDate",
+  ]],
 ]);
 
 const tenantRelations = new Map<string, readonly (readonly string[])[]>([
@@ -110,6 +136,16 @@ const tenantRelations = new Map<string, readonly (readonly string[])[]>([
     ["organizationId", "serviceId"],
     ["organizationId", "scopeNodeId"],
   ]],
+  ["ReserbaseScheduleException", [[
+    "organizationId",
+    "ownerKind",
+    "ownerId",
+  ]]],
+  ["ReserbaseBooking", [
+    ["organizationId", "serviceOfferingId"],
+    ["organizationId", "scopeNodeId"],
+  ]],
+  ["ReserbaseBookingAllocation", [["organizationId", "bookingId"]]],
 ]);
 
 function optionsByName(config: DatabaseNamespaceConfig) {
@@ -219,7 +255,7 @@ describe("tenancy entity schemas", () => {
       { dialect: "sqlite", tablePrefix: "tenant_" },
       { schema: undefined, database: undefined, prefix: "tenant_" },
     ],
-  ] as const)("applies the %s namespace to all 16 Stage 1 entities", (
+  ] as const)("applies the %s namespace to every repository entity", (
     _label,
     config,
     expected,
@@ -228,13 +264,16 @@ describe("tenancy entity schemas", () => {
 
     expect(Object.isFrozen(entities)).toBe(true);
     expect(stageOneEntities).toHaveLength(16);
-    for (const [entityName, baseTableName] of stageOneEntities) {
-      expect(options.get(entityName)).toMatchObject({
-        name: entityName,
-        tableName: `${expected.prefix}${baseTableName}`,
-      });
-      expect(options.get(entityName)?.schema).toBe(expected.schema);
-      expect(options.get(entityName)?.database).toBe(expected.database);
+    expect(reservationEntities).toHaveLength(5);
+    for (const entityGroup of [stageOneEntities, reservationEntities]) {
+      for (const [entityName, baseTableName] of entityGroup) {
+        expect(options.get(entityName)).toMatchObject({
+          name: entityName,
+          tableName: `${expected.prefix}${baseTableName}`,
+        });
+        expect(options.get(entityName)?.schema).toBe(expected.schema);
+        expect(options.get(entityName)?.database).toBe(expected.database);
+      }
     }
   });
 
@@ -351,19 +390,22 @@ describe("tenancy entity schemas", () => {
       "0000000000001",
       "0000000000003",
       "0000000000004",
+      "0000000000005",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
       "0000000000003",
       "0000000000004",
+      "0000000000005",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
       "0000000000002",
       "0000000000003",
       "0000000000004",
+      "0000000000005",
     ]],
-  ] as const)("orders the Stage 1 migration for %j", (config, expectedOrder) => {
+  ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const names = createReserbaseMigrations(createDatabaseNamespace(config))
       .map(migrationVersion);
 
@@ -485,7 +527,7 @@ describe("tenancy entity schemas", () => {
     );
   });
 
-  test("applies and reverses all 16 SQLite Stage 1 tables after protocol persistence", async () => {
+  test("applies and reverses the current SQLite schema after protocol persistence", async () => {
     const namespace = createDatabaseNamespace({
       dialect: "sqlite",
       tablePrefix: "tenant_",
@@ -505,10 +547,17 @@ describe("tenancy entity schemas", () => {
         "0000000000002",
         "0000000000003",
         "0000000000004",
+        "0000000000005",
       ]);
 
-      const expectedTableNames = stageOneEntities
+      const expectedStageOneTableNames = stageOneEntities
         .map(([, tableName]) => `tenant_${tableName}`);
+      const expectedReservationTableNames = reservationEntities
+        .map(([, tableName]) => `tenant_${tableName}`);
+      const expectedTableNames = [
+        ...expectedStageOneTableNames,
+        ...expectedReservationTableNames,
+      ];
       expect(await sqliteTableNames(dataSource)).toEqual(
         expect.arrayContaining(expectedTableNames),
       );
@@ -551,6 +600,24 @@ describe("tenancy entity schemas", () => {
         ]],
         ["audit_entry", ["organization_id", "audit_entry_id"]],
         ["idempotency_record", ["claim_id"]],
+        ["schedule_rule", ["organization_id", "owner_kind", "owner_id"]],
+        ["schedule_exception", [
+          "organization_id",
+          "owner_kind",
+          "owner_id",
+          "local_date",
+        ]],
+        ["booking", ["organization_id", "booking_id"]],
+        ["booking_allocation", [
+          "organization_id",
+          "booking_allocation_id",
+        ]],
+        ["inventory_guard", [
+          "organization_id",
+          "target_kind",
+          "target_id",
+          "local_date",
+        ]],
       ]);
       for (const [tableName, columns] of expectedPrimaryKeys) {
         await expect(sqlitePrimaryKey(dataSource, `tenant_${tableName}`))
@@ -595,6 +662,24 @@ describe("tenancy entity schemas", () => {
           "audit_entry_id",
         ]]],
         ["idempotency_record", [["organization_id", "expires_at"]]],
+        ["schedule_exception", [[
+          "organization_id",
+          "owner_kind",
+          "owner_id",
+          "local_date",
+        ]]],
+        ["booking", [[
+          "organization_id",
+          "service_offering_id",
+          "start_at",
+        ]]],
+        ["booking_allocation", [[
+          "organization_id",
+          "target_kind",
+          "target_id",
+          "allocation_start_at",
+          "allocation_end_at",
+        ]]],
       ]);
       for (const [tableName, expectedIndices] of expectedLookupIndices) {
         const actualIndices = await sqliteIndexColumns(
@@ -646,6 +731,21 @@ describe("tenancy entity schemas", () => {
         ["policy_assignment", [["organization_id"]]],
         ["audit_entry", [["organization_id"]]],
         ["idempotency_record", [["organization_id"]]],
+        ["schedule_rule", [["organization_id"]]],
+        ["schedule_exception", [
+          ["organization_id"],
+          ["organization_id", "owner_kind", "owner_id"],
+        ]],
+        ["booking", [
+          ["organization_id"],
+          ["organization_id", "service_offering_id"],
+          ["organization_id", "scope_node_id"],
+        ]],
+        ["booking_allocation", [
+          ["organization_id"],
+          ["organization_id", "booking_id"],
+        ]],
+        ["inventory_guard", [["organization_id"]]],
       ]);
       for (const [tableName, expectedForeignKeys] of expectedTenantForeignKeys) {
         const actualForeignKeys = await sqliteForeignKeyColumns(
@@ -687,20 +787,35 @@ describe("tenancy entity schemas", () => {
 
       await dataSource.undoLastMigration();
 
-      const tablesAfterFoundationDown = await sqliteTableNames(dataSource);
-      expect(tablesAfterFoundationDown).not.toContain("tenant_audit_entry");
-      expect(tablesAfterFoundationDown).not.toContain("tenant_idempotency_record");
-      for (const tableName of expectedTableNames.slice(0, -2)) {
-        expect(tablesAfterFoundationDown).toContain(tableName);
+      const tablesAfterReservationDown = await sqliteTableNames(dataSource);
+      for (const tableName of expectedReservationTableNames) {
+        expect(tablesAfterReservationDown).not.toContain(tableName);
+      }
+      for (const tableName of expectedStageOneTableNames) {
+        expect(tablesAfterReservationDown).toContain(tableName);
       }
 
       await dataSource.undoLastMigration();
 
-      const tablesAfterDown = await sqliteTableNames(dataSource);
-      expect(tablesAfterDown).toContain("tenant_protocol_record");
-      expect(tablesAfterDown).toContain("tenant_protocol_protection_guard");
-      for (const tableName of expectedTableNames) {
-        expect(tablesAfterDown).not.toContain(tableName);
+      const tablesAfterAuditDown = await sqliteTableNames(dataSource);
+      expect(tablesAfterAuditDown).not.toContain("tenant_audit_entry");
+      expect(tablesAfterAuditDown).not.toContain("tenant_idempotency_record");
+      for (const tableName of expectedStageOneTableNames.slice(0, -2)) {
+        expect(tablesAfterAuditDown).toContain(tableName);
+      }
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterFoundationDown = await sqliteTableNames(dataSource);
+      expect(tablesAfterFoundationDown).toContain("tenant_protocol_record");
+      expect(tablesAfterFoundationDown).toContain(
+        "tenant_protocol_protection_guard",
+      );
+      for (const tableName of expectedStageOneTableNames) {
+        expect(tablesAfterFoundationDown).not.toContain(tableName);
+      }
+      for (const tableName of expectedReservationTableNames) {
+        expect(tablesAfterFoundationDown).not.toContain(tableName);
       }
     } finally {
       await dataSource.destroy();

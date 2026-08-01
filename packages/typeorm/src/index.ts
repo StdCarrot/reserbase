@@ -9,6 +9,15 @@ export { createReserbaseMigrations } from "./migrations/index.js";
 export { createTypeOrmAuditRepository } from "./repositories/audit-repository.js";
 export { createTypeOrmIdempotencyRepository } from "./repositories/idempotency-repository.js";
 export {
+  createTypeOrmOnDemandInventoryRepository,
+} from "./repositories/on-demand-inventory-repository.js";
+export {
+  isTransientInventoryError,
+  retryInventoryTransaction,
+  type InventoryRetryOptions,
+} from "./repositories/inventory-retry.js";
+export { createTypeOrmScheduleRepository } from "./repositories/schedule-repository.js";
+export {
   createTypeOrmTenancyRepositories,
   type TypeOrmTenancyRepositories,
 } from "./repositories/create-tenancy-repositories.js";

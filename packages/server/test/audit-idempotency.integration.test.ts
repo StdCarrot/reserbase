@@ -53,11 +53,12 @@ function context(
 async function createDataSource(tablePrefix = "audit_idempotency_") {
   const namespace = createDatabaseNamespace({ dialect: "sqlite", tablePrefix });
   const configuration = createReserbaseDataSourceConfiguration(namespace);
+  const stageOneMigrations = configuration.migrations.slice(0, 4);
   const dataSource = new DataSource({
     type: "better-sqlite3",
     database: ":memory:",
     entities: [...configuration.entities],
-    migrations: [...configuration.migrations],
+    migrations: [...stageOneMigrations],
     synchronize: configuration.synchronize,
   });
   openDataSources.add(dataSource);
@@ -311,7 +312,8 @@ describe("audit and idempotency services", () => {
       tablePrefix: "foundation_schema_",
     });
     const configuration = createReserbaseDataSourceConfiguration(namespace);
-    expect(configuration.migrations.map((Migration) => new Migration().name))
+    const stageOneMigrations = configuration.migrations.slice(0, 4);
+    expect(stageOneMigrations.map((Migration) => new Migration().name))
       .toEqual([
         expect.stringMatching(/0000000000001$/),
         expect.stringMatching(/0000000000002$/),
@@ -322,7 +324,7 @@ describe("audit and idempotency services", () => {
       type: "better-sqlite3",
       database: ":memory:",
       entities: [...configuration.entities],
-      migrations: [...configuration.migrations],
+      migrations: [...stageOneMigrations],
       synchronize: configuration.synchronize,
     });
     openDataSources.add(dataSource);

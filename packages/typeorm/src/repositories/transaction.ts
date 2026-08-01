@@ -55,3 +55,31 @@ export function runInTransaction<T>(
     ? dataSource.transaction(operation)
     : dataSource.transaction(isolation, operation));
 }
+
+export function runSqliteImmediateTransaction<T>(
+  dataSource: DataSource,
+  operation: (manager: EntityManager) => Promise<T>,
+): Promise<T> {
+  if (dataSource.options.type !== "better-sqlite3") {
+    throw new TypeError("BEGIN IMMEDIATE is available only for SQLite.");
+  }
+  return runDatabaseOperation(dataSource, async () => {
+    const queryRunner = dataSource.createQueryRunner();
+    await queryRunner.connect();
+    try {
+      await queryRunner.query("BEGIN IMMEDIATE");
+      const result = await operation(queryRunner.manager);
+      await queryRunner.query("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        await queryRunner.query("ROLLBACK");
+      } catch {
+        // Preserve the operation error when rollback is no longer possible.
+      }
+      throw error;
+    } finally {
+      await queryRunner.release();
+    }
+  });
+}

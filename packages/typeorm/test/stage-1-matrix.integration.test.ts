@@ -362,7 +362,13 @@ async function createStageOneFixture(matrixCase: MatrixCase) {
   );
   const namespace = namespaceFor(matrixCase.mode, databaseFixture);
   const configuration = createReserbaseDataSourceConfiguration(namespace);
-  const dataSource = databaseFixture.createDataSource(configuration);
+  const dataSource = databaseFixture.createDataSource({
+    ...configuration,
+    migrations: configuration.migrations.slice(
+      0,
+      expectedMigrationOrdinals[matrixCase.mode].length,
+    ),
+  });
   try {
     await dataSource.initialize();
     await createHostMarker(dataSource);

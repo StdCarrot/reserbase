@@ -1,0 +1,63 @@
+import type { OnDemandReservationInput, ReservedOnDemandBooking } from "../inventory/inventory.js";
+import { snapshotPlainRecord } from "../internal/plain-data.js";
+import type { Schedule } from "../scheduling/schedule.js";
+import { requireIdentifier } from "../tenancy/write-input.js";
+import type { TrustedOrganizationContext } from "./organization-context.js";
+
+export type ScheduleOwnerKind = "RESOURCE" | "OFFERING";
+
+export interface ScheduleOwnerReference {
+  readonly kind: ScheduleOwnerKind;
+  readonly ownerId: string;
+}
+
+const createdScheduleOwnerReferences = new WeakSet<object>();
+
+export function createScheduleOwnerReference(
+  value: ScheduleOwnerReference,
+): ScheduleOwnerReference {
+  const snapshot = snapshotPlainRecord(value, "Schedule owner reference");
+  if (snapshot.kind !== "RESOURCE" && snapshot.kind !== "OFFERING") {
+    throw new TypeError("Schedule owner kind must be RESOURCE or OFFERING.");
+  }
+  const owner = Object.freeze({
+    kind: snapshot.kind,
+    ownerId: requireIdentifier(snapshot.ownerId),
+  });
+  createdScheduleOwnerReferences.add(owner);
+  return owner;
+}
+
+export function requireCreatedScheduleOwnerReference(
+  value: ScheduleOwnerReference,
+): ScheduleOwnerReference {
+  if (
+    typeof value !== "object"
+    || value === null
+    || !createdScheduleOwnerReferences.has(value)
+  ) {
+    throw new TypeError(
+      "Schedule owner reference must be created by createScheduleOwnerReference.",
+    );
+  }
+  return value;
+}
+
+export interface ScheduleRepository {
+  find(
+    context: TrustedOrganizationContext,
+    owner: ScheduleOwnerReference,
+  ): Promise<Schedule | null>;
+  replace(
+    context: TrustedOrganizationContext,
+    owner: ScheduleOwnerReference,
+    schedule: Schedule,
+  ): Promise<Schedule>;
+}
+
+export interface OnDemandInventoryRepository {
+  reserve(
+    context: TrustedOrganizationContext,
+    input: OnDemandReservationInput,
+  ): Promise<ReservedOnDemandBooking>;
+}

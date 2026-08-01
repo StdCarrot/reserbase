@@ -1,8 +1,11 @@
 import type { EntitySchema } from "typeorm";
 
 import { createAuditEntryEntity } from "./audit-entry.js";
+import { createBookingAllocationEntity } from "./booking-allocation.js";
+import { createBookingEntity } from "./booking.js";
 import { createCompatibilityProofEntity } from "./compatibility-proof.js";
 import { createIdempotencyRecordEntity } from "./idempotency-record.js";
+import { createInventoryGuardEntity } from "./inventory-guard.js";
 import { createMembershipScopeAssignmentEntity } from "./membership-scope-assignment.js";
 import { createMembershipEntity } from "./membership.js";
 import { createOrganizationEntity } from "./organization.js";
@@ -17,6 +20,8 @@ import { createResourceScopeAssignmentEntity } from "./resource-scope-assignment
 import { createResourceEntity } from "./resource.js";
 import { createScopeAncestryEntity } from "./scope-ancestry.js";
 import { createScopeNodeEntity } from "./scope-node.js";
+import { createScheduleExceptionEntity } from "./schedule-exception.js";
+import { createScheduleRuleEntity } from "./schedule-rule.js";
 import { createServiceOfferingEntity } from "./service-offering.js";
 import { createServiceEntity } from "./service.js";
 import type { DatabaseNamespace } from "../namespace.js";
@@ -44,6 +49,11 @@ export function createReserbaseEntities(
     createPolicyAssignmentEntity(namespace),
     createAuditEntryEntity(namespace),
     createIdempotencyRecordEntity(namespace),
+    createScheduleRuleEntity(namespace),
+    createScheduleExceptionEntity(namespace),
+    createBookingEntity(namespace),
+    createBookingAllocationEntity(namespace),
+    createInventoryGuardEntity(namespace),
   ];
 
   Object.freeze(entities);

@@ -146,8 +146,19 @@ function fixtureDialect(dialect: MatrixDialect): DatabaseFixtureDialect {
 
 function expectedMigrationOrdinals(dialect: MatrixDialect) {
   return dialect === "sqlite"
-    ? ["0000000000001", "0000000000002", "0000000000003", "0000000000004"]
-    : ["0000000000001", "0000000000003", "0000000000004"];
+    ? [
+      "0000000000001",
+      "0000000000002",
+      "0000000000003",
+      "0000000000004",
+      "0000000000005",
+    ]
+    : [
+      "0000000000001",
+      "0000000000003",
+      "0000000000004",
+      "0000000000005",
+    ];
 }
 
 function migrationOrdinals(names: readonly string[]) {
