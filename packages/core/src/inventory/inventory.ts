@@ -46,6 +46,17 @@ export interface InventoryAllocationInput {
   readonly timeZone: TimeZone;
 }
 
+export type BookingInventoryAction =
+  | Readonly<{
+      kind: "RESERVE" | "RETAIN" | "RELEASE";
+      allocations: readonly InventoryAllocationInput[];
+    }>
+  | Readonly<{
+      kind: "REPLACE";
+      previousAllocations: readonly InventoryAllocationInput[];
+      replacementAllocations: readonly InventoryAllocationInput[];
+    }>;
+
 export interface OnDemandReservationInput {
   readonly bookingId: string;
   readonly serviceOfferingId: string;

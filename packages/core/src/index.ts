@@ -7,6 +7,40 @@ export * from "./catalog/service-offering.js";
 export * from "./policy/inherited-value.js";
 export * from "./policy/resolve-policy.js";
 export * from "./availability/calculate-schedule-availability.js";
+export {
+  createBooking,
+  createBookingLifecyclePolicySnapshot,
+  requireCreatedBooking,
+  requireCreatedBookingLifecyclePolicySnapshot,
+} from "./booking/booking.js";
+export type {
+  Booking,
+  BookingLifecyclePolicySnapshot,
+  BookingPaymentTiming,
+  BookingRequirementKind,
+  BookingStartInput,
+} from "./booking/booking.js";
+export {
+  approveBooking,
+  cancelBooking,
+  completeBooking,
+  expireBookingHold,
+  markBookingNoShow,
+  rejectBooking,
+  releaseBookingHold,
+  requireCreatedBookingTransition,
+  rescheduleBooking,
+  satisfyBookingRequirement,
+  startBooking,
+} from "./booking/booking-lifecycle.js";
+export type {
+  BookingApprovalInput,
+  BookingCancellationInput,
+  BookingCompletionInput,
+  BookingRequirementSatisfactionInput,
+  BookingRescheduleInput,
+  BookingTransition,
+} from "./booking/booking-lifecycle.js";
 export * from "./inventory/inventory.js";
 export * from "./inventory/occurrence.js";
 export * from "./inventory/resource-requirement.js";

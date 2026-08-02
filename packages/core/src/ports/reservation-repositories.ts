@@ -1,4 +1,6 @@
 import type { OnDemandReservationInput, ReservedOnDemandBooking } from "../inventory/inventory.js";
+import type { Booking } from "../booking/booking.js";
+import type { BookingTransition } from "../booking/booking-lifecycle.js";
 import type {
   OccurrenceReleaseInput,
   OccurrenceReservationInput,
@@ -71,6 +73,17 @@ export interface OnDemandInventoryRepository {
     context: TrustedOrganizationContext,
     input: OnDemandReservationInput,
   ): Promise<ReservedOnDemandBooking>;
+}
+
+export interface BookingTransitionRepository {
+  findById(
+    context: TrustedOrganizationContext,
+    bookingId: string,
+  ): Promise<Booking | null>;
+  apply(
+    context: TrustedOrganizationContext,
+    transition: BookingTransition,
+  ): Promise<Booking>;
 }
 
 export interface OccurrenceInventoryRepository {
