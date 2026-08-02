@@ -8,6 +8,7 @@ import { createIdempotencyRecordEntity } from "./idempotency-record.js";
 import { createInventoryGuardEntity } from "./inventory-guard.js";
 import { createMembershipScopeAssignmentEntity } from "./membership-scope-assignment.js";
 import { createMembershipEntity } from "./membership.js";
+import { createOccurrenceEntity } from "./occurrence.js";
 import { createOrganizationEntity } from "./organization.js";
 import { createPolicyAssignmentEntity } from "./policy-assignment.js";
 import { createPrincipalSystemRoleEntity } from "./principal-system-role.js";
@@ -54,6 +55,7 @@ export function createReserbaseEntities(
     createBookingEntity(namespace),
     createBookingAllocationEntity(namespace),
     createInventoryGuardEntity(namespace),
+    createOccurrenceEntity(namespace),
   ];
 
   Object.freeze(entities);

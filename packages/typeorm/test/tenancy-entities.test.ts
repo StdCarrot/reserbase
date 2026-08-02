@@ -49,6 +49,7 @@ const reservationEntities = [
   ["ReserbaseBooking", "booking"],
   ["ReserbaseBookingAllocation", "booking_allocation"],
   ["ReserbaseInventoryGuard", "inventory_guard"],
+  ["ReserbaseOccurrence", "occurrence"],
 ] as const;
 
 const tenantKeys = new Map<string, readonly string[]>([
@@ -111,6 +112,7 @@ const tenantKeys = new Map<string, readonly string[]>([
     "targetId",
     "localDate",
   ]],
+  ["ReserbaseOccurrence", ["organizationId", "occurrenceId"]],
 ]);
 
 const tenantRelations = new Map<string, readonly (readonly string[])[]>([
@@ -146,6 +148,10 @@ const tenantRelations = new Map<string, readonly (readonly string[])[]>([
     ["organizationId", "scopeNodeId"],
   ]],
   ["ReserbaseBookingAllocation", [["organizationId", "bookingId"]]],
+  ["ReserbaseOccurrence", [
+    ["organizationId", "serviceOfferingId"],
+    ["organizationId", "scopeNodeId"],
+  ]],
 ]);
 
 function optionsByName(config: DatabaseNamespaceConfig) {
@@ -264,7 +270,7 @@ describe("tenancy entity schemas", () => {
 
     expect(Object.isFrozen(entities)).toBe(true);
     expect(stageOneEntities).toHaveLength(16);
-    expect(reservationEntities).toHaveLength(5);
+    expect(reservationEntities).toHaveLength(6);
     for (const entityGroup of [stageOneEntities, reservationEntities]) {
       for (const [entityName, baseTableName] of entityGroup) {
         expect(options.get(entityName)).toMatchObject({
@@ -391,12 +397,14 @@ describe("tenancy entity schemas", () => {
       "0000000000003",
       "0000000000004",
       "0000000000005",
+      "0000000000006",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
       "0000000000003",
       "0000000000004",
       "0000000000005",
+      "0000000000006",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -404,6 +412,7 @@ describe("tenancy entity schemas", () => {
       "0000000000003",
       "0000000000004",
       "0000000000005",
+      "0000000000006",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const names = createReserbaseMigrations(createDatabaseNamespace(config))
@@ -548,6 +557,7 @@ describe("tenancy entity schemas", () => {
         "0000000000003",
         "0000000000004",
         "0000000000005",
+        "0000000000006",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -618,6 +628,7 @@ describe("tenancy entity schemas", () => {
           "target_id",
           "local_date",
         ]],
+        ["occurrence", ["organization_id", "occurrence_id"]],
       ]);
       for (const [tableName, columns] of expectedPrimaryKeys) {
         await expect(sqlitePrimaryKey(dataSource, `tenant_${tableName}`))
@@ -679,6 +690,11 @@ describe("tenancy entity schemas", () => {
           "target_id",
           "allocation_start_at",
           "allocation_end_at",
+        ]]],
+        ["occurrence", [[
+          "organization_id",
+          "service_offering_id",
+          "start_at",
         ]]],
       ]);
       for (const [tableName, expectedIndices] of expectedLookupIndices) {
@@ -746,6 +762,11 @@ describe("tenancy entity schemas", () => {
           ["organization_id", "booking_id"],
         ]],
         ["inventory_guard", [["organization_id"]]],
+        ["occurrence", [
+          ["organization_id"],
+          ["organization_id", "service_offering_id"],
+          ["organization_id", "scope_node_id"],
+        ]],
       ]);
       for (const [tableName, expectedForeignKeys] of expectedTenantForeignKeys) {
         const actualForeignKeys = await sqliteForeignKeyColumns(
@@ -784,6 +805,14 @@ describe("tenancy entity schemas", () => {
         `INSERT INTO "tenant_policy_assignment" VALUES (`
           + `'org', 'ORGANIZATION', 'org', 'lead-time', 'INHERIT', '{}')`,
       )).rejects.toThrow();
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterOccurrenceDown = await sqliteTableNames(dataSource);
+      expect(tablesAfterOccurrenceDown).not.toContain("tenant_occurrence");
+      for (const tableName of expectedReservationTableNames.slice(0, -1)) {
+        expect(tablesAfterOccurrenceDown).toContain(tableName);
+      }
 
       await dataSource.undoLastMigration();
 

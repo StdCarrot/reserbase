@@ -91,11 +91,11 @@ export function resourceCapacityCheckExpression(namespace: DatabaseNamespace) {
     + `OR (${capacityState} = 'UNLIMITED' AND ${capacityValue} IS NULL))`;
 }
 
-function parseSafeIntegerDecimal(value: unknown) {
+function parseSafeIntegerDecimal(value: unknown, minimum: 0 | 1) {
   if (
     typeof value === "number"
     && Number.isSafeInteger(value)
-    && value > 0
+    && value >= minimum
   ) {
     return value;
   }
@@ -104,18 +104,31 @@ function parseSafeIntegerDecimal(value: unknown) {
     && /^[0-9]+(?:\.0+)?$/.test(value)
   ) {
     const parsed = Number(value);
-    if (Number.isSafeInteger(parsed) && parsed > 0) {
+    if (Number.isSafeInteger(parsed) && parsed >= minimum) {
       return parsed;
     }
   }
-  throw new TypeError("Finite resource capacity must be a positive safe integer");
+  throw new TypeError(
+    minimum === 0
+      ? "Value must be a nonnegative safe integer"
+      : "Finite resource capacity must be a positive safe integer",
+  );
 }
 
 export const safeIntegerDecimalTransformer: ValueTransformer = Object.freeze({
   to(value: number | null) {
-    return value === null ? null : parseSafeIntegerDecimal(value).toString();
+    return value === null ? null : parseSafeIntegerDecimal(value, 1).toString();
   },
   from(value: unknown) {
-    return value === null ? null : parseSafeIntegerDecimal(value);
+    return value === null ? null : parseSafeIntegerDecimal(value, 1);
+  },
+});
+
+export const nonnegativeSafeIntegerDecimalTransformer: ValueTransformer = Object.freeze({
+  to(value: number | null) {
+    return value === null ? null : parseSafeIntegerDecimal(value, 0).toString();
+  },
+  from(value: unknown) {
+    return value === null ? null : parseSafeIntegerDecimal(value, 0);
   },
 });

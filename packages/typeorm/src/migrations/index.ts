@@ -7,15 +7,18 @@ import { createMysqlCompatibilityProofMigration } from "./mysql/0000000000001-co
 import { createMysqlTenancyCatalogMigration } from "./mysql/0000000000003-tenancy-catalog.js";
 import { createMysqlAuditIdempotencyMigration } from "./mysql/0000000000004-audit-idempotency.js";
 import { createMysqlReservationInventoryMigration } from "./mysql/0000000000005-reservation-inventory.js";
+import { createMysqlOccurrenceInventoryMigration } from "./mysql/0000000000006-occurrence-inventory.js";
 import { createPostgresCompatibilityProofMigration } from "./postgres/0000000000001-compatibility-proof.js";
 import { createPostgresTenancyCatalogMigration } from "./postgres/0000000000003-tenancy-catalog.js";
 import { createPostgresAuditIdempotencyMigration } from "./postgres/0000000000004-audit-idempotency.js";
 import { createPostgresReservationInventoryMigration } from "./postgres/0000000000005-reservation-inventory.js";
+import { createPostgresOccurrenceInventoryMigration } from "./postgres/0000000000006-occurrence-inventory.js";
 import { createSqliteCompatibilityProofMigration } from "./sqlite/0000000000001-compatibility-proof.js";
 import { createSqliteProtocolRecordMigration } from "./sqlite/0000000000002-protocol-record.js";
 import { createSqliteTenancyCatalogMigration } from "./sqlite/0000000000003-tenancy-catalog.js";
 import { createSqliteAuditIdempotencyMigration } from "./sqlite/0000000000004-audit-idempotency.js";
 import { createSqliteReservationInventoryMigration } from "./sqlite/0000000000005-reservation-inventory.js";
+import { createSqliteOccurrenceInventoryMigration } from "./sqlite/0000000000006-occurrence-inventory.js";
 
 export function createReserbaseMigrations(
   namespace: DatabaseNamespace,
@@ -27,6 +30,7 @@ export function createReserbaseMigrations(
         createPostgresTenancyCatalogMigration(validatedNamespace),
         createPostgresAuditIdempotencyMigration(validatedNamespace),
         createPostgresReservationInventoryMigration(validatedNamespace),
+        createPostgresOccurrenceInventoryMigration(validatedNamespace),
       ]
     : validatedNamespace.dialect === "mysql"
       ? [
@@ -34,6 +38,7 @@ export function createReserbaseMigrations(
           createMysqlTenancyCatalogMigration(validatedNamespace),
           createMysqlAuditIdempotencyMigration(validatedNamespace),
           createMysqlReservationInventoryMigration(validatedNamespace),
+          createMysqlOccurrenceInventoryMigration(validatedNamespace),
         ]
       : [
           createSqliteCompatibilityProofMigration(validatedNamespace),
@@ -41,6 +46,7 @@ export function createReserbaseMigrations(
           createSqliteTenancyCatalogMigration(validatedNamespace),
           createSqliteAuditIdempotencyMigration(validatedNamespace),
           createSqliteReservationInventoryMigration(validatedNamespace),
+          createSqliteOccurrenceInventoryMigration(validatedNamespace),
         ];
 
   Object.freeze(migrations);

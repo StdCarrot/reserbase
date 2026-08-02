@@ -1,4 +1,10 @@
 import type { OnDemandReservationInput, ReservedOnDemandBooking } from "../inventory/inventory.js";
+import type {
+  OccurrenceReleaseInput,
+  OccurrenceReservationInput,
+  ReleasedOccurrenceBooking,
+  ReservedOccurrenceBooking,
+} from "../inventory/occurrence.js";
 import { snapshotPlainRecord } from "../internal/plain-data.js";
 import type { Schedule } from "../scheduling/schedule.js";
 import { requireIdentifier } from "../tenancy/write-input.js";
@@ -60,4 +66,15 @@ export interface OnDemandInventoryRepository {
     context: TrustedOrganizationContext,
     input: OnDemandReservationInput,
   ): Promise<ReservedOnDemandBooking>;
+}
+
+export interface OccurrenceInventoryRepository {
+  reserve(
+    context: TrustedOrganizationContext,
+    input: OccurrenceReservationInput,
+  ): Promise<ReservedOccurrenceBooking>;
+  release(
+    context: TrustedOrganizationContext,
+    input: OccurrenceReleaseInput,
+  ): Promise<ReleasedOccurrenceBooking>;
 }

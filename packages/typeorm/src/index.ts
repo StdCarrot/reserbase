@@ -12,6 +12,9 @@ export {
   createTypeOrmOnDemandInventoryRepository,
 } from "./repositories/on-demand-inventory-repository.js";
 export {
+  createTypeOrmOccurrenceInventoryRepository,
+} from "./repositories/occurrence-inventory-repository.js";
+export {
   isTransientInventoryError,
   retryInventoryTransaction,
   type InventoryRetryOptions,

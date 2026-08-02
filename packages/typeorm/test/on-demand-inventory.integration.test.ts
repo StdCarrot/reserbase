@@ -629,7 +629,7 @@ describe("TypeORM on-demand inventory", () => {
   test("migrates the complete booking projection and inventory constraints", async () => {
     const { configuration, dataSource, namespace } = await createFixture();
 
-    expect(configuration.migrations.at(-1)?.name).toMatch(/0000000000005$/);
+    expect(configuration.migrations.at(-2)?.name).toMatch(/0000000000005$/);
     const bookingTable = namespaceTableName(namespace, "booking");
     await expect(sqliteColumns(dataSource, bookingTable)).resolves.toEqual([
       "organization_id",
