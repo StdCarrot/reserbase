@@ -8,6 +8,17 @@ import { namespaceTableName } from "../src/namespace.js";
 type OccurrenceCapacityState = "FINITE" | "UNLIMITED";
 type OccurrenceState = "PUBLISHED" | "CLOSED";
 
+type AllocationValue = Readonly<{
+  allocationEndInstant: string;
+  allocationStartInstant: string;
+  bookingAllocationId: string;
+  quantity: number;
+  resourceRequirementId: string | null;
+  targetId: string;
+  targetKind: "RESOURCE" | "RESOURCE_POOL";
+  timeZone: string;
+}>;
+
 type OccurrenceValue = Readonly<{
   capacity: number | null;
   capacityState: OccurrenceCapacityState;
@@ -23,6 +34,7 @@ type OccurrenceValue = Readonly<{
 }>;
 
 type ReservationValue = Readonly<{
+  allocations?: readonly AllocationValue[];
   bookingId: string;
   endInstant: string;
   externalIdentifiers: Readonly<Record<string, unknown>>;
@@ -447,6 +459,48 @@ describe("TypeORM fixed-occurrence inventory", () => {
     );
   });
 
+  test("rejects non-empty allocations when a fixed offering has no resource configuration", async () => {
+    const fixture = await createFixture();
+    const occurrence = await insertOccurrence(
+      fixture.dataSource,
+      occurrenceValue("occurrence-unconfigured-allocation"),
+    );
+    const allocation = {
+      bookingAllocationId: "unconfigured-allocation",
+      resourceRequirementId: null,
+      targetKind: "RESOURCE" as const,
+      targetId: "unconfigured-resource",
+      quantity: 1,
+      allocationStartInstant: occurrence.startInstant,
+      allocationEndInstant: occurrence.endInstant,
+      timeZone: occurrence.timeZone,
+    };
+
+    await expect(fixture.inventory.reserve(
+      fixture.contextA,
+      createReservation({
+        ...reservationValue("booking-unconfigured-allocation", occurrence),
+        allocations: [allocation],
+      }),
+    )).rejects.toMatchObject({ code: "RESOURCE_ASSIGNMENT_CONFLICT" });
+    await expect(occurrenceRow(
+      fixture.dataSource,
+      occurrence.occurrenceId,
+    )).resolves.toMatchObject({ reservedQuantity: 0 });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking").countBy({
+      organizationId: "organization-a",
+      bookingId: "booking-unconfigured-allocation",
+    })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository(
+      "ReserbaseBookingAllocation",
+    ).countBy({
+      organizationId: "organization-a",
+      bookingAllocationId: "unconfigured-allocation",
+    })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseInventoryGuard")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(0);
+  });
+
   test("applies and exactly reverses the current occurrence migration", async () => {
     const namespace = typeormAdapter.createDatabaseNamespace({
       dialect: "sqlite",
@@ -455,12 +509,12 @@ describe("TypeORM fixed-occurrence inventory", () => {
     const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(
       namespace,
     );
-    expect(configuration.migrations.at(-1)?.name).toMatch(/0000000000006$/);
+    expect(configuration.migrations.at(-2)?.name).toMatch(/0000000000006$/);
     const dataSource = new DataSource({
       type: "better-sqlite3",
       database: ":memory:",
       entities: [...configuration.entities],
-      migrations: [...configuration.migrations],
+      migrations: [...configuration.migrations.slice(0, -1)],
       synchronize: false,
     });
     openDataSources.add(dataSource);

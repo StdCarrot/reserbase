@@ -149,6 +149,25 @@ function createAllocation(value: unknown): InventoryAllocationInput {
   return allocation;
 }
 
+export function createInventoryAllocationInputs(
+  value: readonly InventoryAllocationInput[],
+): readonly InventoryAllocationInput[] {
+  const allocationInputs = snapshotPlainArray(
+    value,
+    "Inventory allocations",
+    64,
+  );
+  const allocations = Object.freeze(allocationInputs.map(createAllocation));
+  createdInventoryAllocationLists.add(allocations);
+  const allocationIds = allocations.map(({ bookingAllocationId }) => (
+    bookingAllocationId
+  ));
+  if (new Set(allocationIds).size !== allocationIds.length) {
+    throw new TypeError("Inventory allocation identifiers must be distinct.");
+  }
+  return allocations;
+}
+
 export function createOnDemandReservationInput(
   value: OnDemandReservationInput,
 ): OnDemandReservationInput {
@@ -173,22 +192,9 @@ export function createOnDemandReservationInput(
       "Only a HOLD booking must contain a hold expiration instant.",
     );
   }
-  const allocationInputs = snapshotPlainArray(
-    snapshot.allocations,
-    "Inventory allocations",
-    64,
+  const allocations = createInventoryAllocationInputs(
+    snapshot.allocations as readonly InventoryAllocationInput[],
   );
-  if (allocationInputs.length === 0) {
-    throw new TypeError("On-demand reservation must contain an allocation.");
-  }
-  const allocations = Object.freeze(allocationInputs.map(createAllocation));
-  createdInventoryAllocationLists.add(allocations);
-  const allocationIds = allocations.map(({ bookingAllocationId }) => (
-    bookingAllocationId
-  ));
-  if (new Set(allocationIds).size !== allocationIds.length) {
-    throw new TypeError("Inventory allocation identifiers must be distinct.");
-  }
 
   return Object.freeze({
     bookingId: requireIdentifier(snapshot.bookingId),

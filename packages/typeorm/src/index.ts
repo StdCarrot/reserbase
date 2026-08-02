@@ -15,6 +15,9 @@ export {
   createTypeOrmOccurrenceInventoryRepository,
 } from "./repositories/occurrence-inventory-repository.js";
 export {
+  createTypeOrmResourceRequirementRepository,
+} from "./repositories/resource-requirement-repository.js";
+export {
   isTransientInventoryError,
   retryInventoryTransaction,
   type InventoryRetryOptions,

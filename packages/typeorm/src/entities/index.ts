@@ -9,6 +9,7 @@ import { createInventoryGuardEntity } from "./inventory-guard.js";
 import { createMembershipScopeAssignmentEntity } from "./membership-scope-assignment.js";
 import { createMembershipEntity } from "./membership.js";
 import { createOccurrenceEntity } from "./occurrence.js";
+import { createOfferingAssignmentPolicyEntity } from "./offering-assignment-policy.js";
 import { createOrganizationEntity } from "./organization.js";
 import { createPolicyAssignmentEntity } from "./policy-assignment.js";
 import { createPrincipalSystemRoleEntity } from "./principal-system-role.js";
@@ -17,6 +18,8 @@ import { createProtocolProtectionGuardEntity } from "./protocol-protection-guard
 import { createProtocolRecordEntity } from "./protocol-record.js";
 import { createResourcePoolMembershipEntity } from "./resource-pool-membership.js";
 import { createResourcePoolEntity } from "./resource-pool.js";
+import { createResourceRequirementEntity } from "./resource-requirement.js";
+import { createResourceRequirementEligibilityEntity } from "./resource-requirement-eligibility.js";
 import { createResourceScopeAssignmentEntity } from "./resource-scope-assignment.js";
 import { createResourceEntity } from "./resource.js";
 import { createScopeAncestryEntity } from "./scope-ancestry.js";
@@ -56,6 +59,9 @@ export function createReserbaseEntities(
     createBookingAllocationEntity(namespace),
     createInventoryGuardEntity(namespace),
     createOccurrenceEntity(namespace),
+    createResourceRequirementEntity(namespace),
+    createResourceRequirementEligibilityEntity(namespace),
+    createOfferingAssignmentPolicyEntity(namespace),
   ];
 
   Object.freeze(entities);

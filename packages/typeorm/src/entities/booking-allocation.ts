@@ -7,6 +7,7 @@ import {
 } from "../namespace.js";
 import { bookingEntityName } from "./booking.js";
 import { organizationEntityName } from "./organization.js";
+import { resourceRequirementEntityName } from "./resource-requirement.js";
 import {
   enumCheckExpression,
   maximumSafeIntegerSql,
@@ -108,6 +109,12 @@ export function createBookingAllocationEntity(namespace: DatabaseNamespace) {
         columnNames: ["organizationId", "bookingId"],
         referencedColumnNames: ["organizationId", "bookingId"],
         onDelete: "CASCADE",
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "fk_allocation_requirement"),
+        target: resourceRequirementEntityName,
+        columnNames: ["organizationId", "resourceRequirementId"],
+        referencedColumnNames: ["organizationId", "resourceRequirementId"],
       },
     ],
     checks: [

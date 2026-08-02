@@ -1,5 +1,9 @@
 import { StableError } from "../errors.js";
 import {
+  createInventoryAllocationInputs,
+  type InventoryAllocationInput,
+} from "./inventory.js";
+import {
   snapshotPlainArray,
   snapshotPlainRecord,
 } from "../internal/plain-data.js";
@@ -53,6 +57,8 @@ export interface OccurrenceReservationInput {
   readonly unmetRequirements: readonly string[];
   readonly externalIdentifiers: JsonCompatibleValue;
   readonly metadata: JsonCompatibleValue;
+  readonly status?: "PENDING" | "CONFIRMED";
+  readonly allocations?: readonly InventoryAllocationInput[];
 }
 
 export type OccurrenceTerminalOutcome =
@@ -70,7 +76,7 @@ export interface OccurrenceReleaseInput {
 export interface ReservedOccurrenceBooking {
   readonly bookingId: string;
   readonly occurrenceId: string;
-  readonly status: "CONFIRMED";
+  readonly status: "PENDING" | "CONFIRMED";
 }
 
 export interface ReleasedOccurrenceBooking {
@@ -210,11 +216,18 @@ export function createOccurrenceReservationInput(
     snapshot.unmetRequirements,
     "Unmet requirements",
   );
-  if (unmetRequirements.length !== 0) {
+  const status = snapshot.status === undefined ? "CONFIRMED" : snapshot.status;
+  if (status !== "PENDING" && status !== "CONFIRMED") {
+    throw new TypeError("Occurrence reservation status is invalid.");
+  }
+  if (status === "CONFIRMED" && unmetRequirements.length !== 0) {
     throw new TypeError(
       "Confirmed occurrence reservations must not contain unmet requirements.",
     );
   }
+  const allocations = createInventoryAllocationInputs(
+    (snapshot.allocations ?? []) as readonly InventoryAllocationInput[],
+  );
   const input = Object.freeze<OccurrenceReservationInput>({
     bookingId: requireIdentifier(snapshot.bookingId),
     occurrenceId: requireIdentifier(snapshot.occurrenceId),
@@ -236,6 +249,8 @@ export function createOccurrenceReservationInput(
     unmetRequirements,
     externalIdentifiers: cloneJson(snapshot.externalIdentifiers),
     metadata: cloneJson(snapshot.metadata),
+    status,
+    allocations,
   });
   createdOccurrenceReservationInputs.add(input);
   return input;

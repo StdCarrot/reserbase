@@ -9,6 +9,7 @@ export * from "./policy/resolve-policy.js";
 export * from "./availability/calculate-schedule-availability.js";
 export * from "./inventory/inventory.js";
 export * from "./inventory/occurrence.js";
+export * from "./inventory/resource-requirement.js";
 export * from "./ports/auth-adapter.js";
 export * from "./ports/audit-store.js";
 export * from "./ports/idempotency-store.js";

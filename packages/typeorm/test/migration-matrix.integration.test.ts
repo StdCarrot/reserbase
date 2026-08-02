@@ -153,6 +153,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000004",
       "0000000000005",
       "0000000000006",
+      "0000000000007",
     ]
     : [
       "0000000000001",
@@ -160,6 +161,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000004",
       "0000000000005",
       "0000000000006",
+      "0000000000007",
     ];
 }
 
@@ -176,6 +178,100 @@ async function namespaceMigrationNames(dataSource: DataSource) {
     .getRawMany<{ name: string }>();
 
   return rows.map(({ name }) => name);
+}
+
+async function insertLegacyRequirementAllocation(dataSource: DataSource) {
+  const now = new Date("2026-07-16T00:00:00.000Z");
+  await dataSource.getRepository("ReserbaseOrganization").insert({
+    organizationId: "legacy-organization",
+    displayName: "Legacy organization",
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbasePrincipal").insert({
+    principalId: "legacy-principal",
+    kind: "principal",
+  });
+  await dataSource.getRepository("ReserbaseScopeNode").insert({
+    organizationId: "legacy-organization",
+    scopeNodeId: "legacy-location",
+    displayName: "Legacy location",
+    kind: "LOCATION",
+    parentScopeNodeId: null,
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbaseService").insert({
+    organizationId: "legacy-organization",
+    serviceId: "legacy-service",
+    displayName: "Legacy service",
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbaseServiceOffering").insert({
+    organizationId: "legacy-organization",
+    serviceOfferingId: "legacy-offering",
+    serviceId: "legacy-service",
+    scopeNodeId: "legacy-location",
+    displayName: "Legacy offering",
+    inventoryMode: "ON_DEMAND",
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbaseResource").insert({
+    organizationId: "legacy-organization",
+    resourceId: "legacy-resource",
+    primaryScopeNodeId: "legacy-location",
+    displayName: "Legacy resource",
+    capacityState: "VALUE",
+    capacityValue: 1,
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbaseBooking").insert({
+    organizationId: "legacy-organization",
+    bookingId: "legacy-booking",
+    serviceOfferingId: "legacy-offering",
+    scopeNodeId: "legacy-location",
+    createdByPrincipalId: "legacy-principal",
+    occurrenceId: null,
+    bookingSeriesId: null,
+    recurrenceId: null,
+    startAt: new Date("2026-07-20T10:00:00.000Z"),
+    endAt: new Date("2026-07-20T11:00:00.000Z"),
+    timeZone: "UTC",
+    partySize: 1,
+    participantIds: "[]",
+    status: "CONFIRMED",
+    policySnapshot: "{}",
+    priceSnapshot: "{}",
+    unmetRequirements: "[]",
+    holdExpiresAt: null,
+    cancelledAt: null,
+    cancelledByPrincipalId: null,
+    cancellationReason: null,
+    completedAt: null,
+    completedByPrincipalId: null,
+    externalIdentifiers: "{}",
+    metadata: "{}",
+    createdAt: now,
+    updatedAt: now,
+  });
+  await dataSource.getRepository("ReserbaseBookingAllocation").insert({
+    organizationId: "legacy-organization",
+    bookingAllocationId: "legacy-allocation",
+    bookingId: "legacy-booking",
+    resourceRequirementId: "unverifiable-legacy-requirement",
+    targetKind: "RESOURCE",
+    targetId: "legacy-resource",
+    quantity: 1,
+    allocationStartAt: new Date("2026-07-20T10:00:00.000Z"),
+    allocationEndAt: new Date("2026-07-20T11:00:00.000Z"),
+    timeZone: "UTC",
+  });
+}
+
+async function legacyRequirementAllocation(dataSource: DataSource) {
+  return await dataSource.getRepository("ReserbaseBookingAllocation")
+    .findOneByOrFail({
+      organizationId: "legacy-organization",
+      bookingAllocationId: "legacy-allocation",
+    });
 }
 
 async function mysqlDatabaseExists(dataSource: DataSource, database: string) {
@@ -254,6 +350,70 @@ function mysqlMetadataStageOneConstraintNames(
 }
 
 describe("empty-database migration matrix", () => {
+  test.each<"postgres" | "mysql-prefix" | "sqlite">([
+    "postgres",
+    "mysql-prefix",
+    "sqlite",
+  ])("upgrades a %s migration-6 allocation with an unverifiable requirement link", async (dialect) => {
+    const fixture = await createDatabaseFixture(fixtureDialect(dialect));
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    );
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: configuration.migrations.slice(0, -1),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await insertLegacyRequirementAllocation(dataSource);
+      await dataSource.destroy();
+
+      dataSource = fixture.createDataSource(configuration);
+      await dataSource.initialize();
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(legacyRequirementAllocation(dataSource)).resolves
+        .toMatchObject({
+          resourceRequirementId: null,
+          targetKind: "RESOURCE",
+          targetId: "legacy-resource",
+          quantity: 1,
+          allocationStartAt: new Date("2026-07-20T10:00:00.000Z"),
+          allocationEndAt: new Date("2026-07-20T11:00:00.000Z"),
+          timeZone: "UTC",
+        });
+
+      await dataSource.undoLastMigration();
+      await expect(legacyRequirementAllocation(dataSource)).resolves
+        .toMatchObject({
+          resourceRequirementId: null,
+          targetId: "legacy-resource",
+          quantity: 1,
+        });
+
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(legacyRequirementAllocation(dataSource)).resolves
+        .toMatchObject({
+          resourceRequirementId: null,
+          targetId: "legacy-resource",
+          quantity: 1,
+        });
+    } finally {
+      try {
+        if (dataSource?.isInitialized) {
+          await dataSource.destroy();
+        }
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
   test.each<MatrixDialect>([
     "postgres",
     "mysql-database",

@@ -2,6 +2,7 @@ import {
   createInventoryGuardKeys,
   createOnDemandReservationInput,
   inventoryCapacityConflict,
+  resourceAssignmentConflict,
   requireTrustedOrganizationId,
   type InventoryAllocationInput,
   type OnDemandInventoryRepository,
@@ -44,6 +45,12 @@ import {
   tenantRecordNotFound,
 } from "./repository-errors.js";
 import { runSqliteImmediateTransaction } from "./transaction.js";
+import {
+  lockAndCheckAllocationCapacity,
+  planConfiguredResourceAllocations,
+  preflightConfiguredResourceAllocations,
+  type ConfiguredAllocationPreflight,
+} from "./resource-allocation.js";
 
 const minimumReservationPersistenceInstant = "1000-01-01T00:00:00.000Z";
 const maximumReservationPersistenceInstant = "9999-12-31T23:59:59.999Z";
@@ -161,8 +168,8 @@ async function authoritativeResourceTargets(
 ): Promise<readonly AuthoritativeResourceTarget[]> {
   const grouped = new Map<string, InventoryAllocationInput[]>();
   for (const allocation of allocations) {
-    if (allocation.targetKind !== "RESOURCE") {
-      throw tenantRecordNotFound();
+    if (allocation.targetKind === "RESOURCE_POOL") {
+      continue;
     }
     const targetAllocations = grouped.get(allocation.targetId) ?? [];
     targetAllocations.push(allocation);
@@ -366,6 +373,7 @@ async function reserveInManager(
   input: ReturnType<typeof createOnDemandReservationInput>,
   authoritativeTargets: readonly AuthoritativeResourceTarget[],
   guards: ReturnType<typeof createInventoryGuardKeys>,
+  preflight: ConfiguredAllocationPreflight,
 ): Promise<ReservedOnDemandBooking> {
   await requireOffering(
     manager,
@@ -373,82 +381,124 @@ async function reserveInManager(
     input.serviceOfferingId,
     input.scopeNodeId,
   );
-  const targets = new Map<string, {
-    allocations: InventoryAllocationInput[];
-    resource: ResourceRecord;
-  }>();
-  for (const target of authoritativeTargets) {
-    const resource = await lockAndRecheckResourceTarget(
-      manager,
-      actor.organizationId,
-      target,
-    );
-    targets.set(target.targetId, {
-      allocations: [...target.allocations],
-      resource,
-    });
-  }
-  await ensureAndLockGuards(manager, guards);
   const databaseTime = await readDatabaseTime(manager);
-  for (const { allocations, resource } of targets.values()) {
-    if (resource.capacityState === "UNLIMITED") {
-      continue;
-    }
-    const committed = await committedCapacityIntervals(
+  const configuredPlan = await planConfiguredResourceAllocations(
+    manager,
+    actor.organizationId,
+    input.serviceOfferingId,
+    input.scopeNodeId,
+    input.allocations,
+    input.startInstant,
+    input.endInstant,
+    input.timeZone,
+    false,
+    databaseTime,
+    preflight,
+  );
+  if (!configuredPlan.configured && input.allocations.length === 0) {
+    throw resourceAssignmentConflict();
+  }
+  if (!configuredPlan.confirmationAllowed && input.status !== "PENDING") {
+    throw resourceAssignmentConflict();
+  }
+  const effectiveInput = configuredPlan.configured
+    ? createOnDemandReservationInput({
+        ...input,
+        status: configuredPlan.confirmationAllowed ? input.status : "PENDING",
+        unmetRequirements: Object.freeze([
+          ...new Set([
+            ...input.unmetRequirements,
+            ...configuredPlan.unmetRequirementIds,
+          ]),
+        ]),
+        allocations: configuredPlan.allocations,
+      })
+    : input;
+  if (configuredPlan.configured) {
+    await lockAndCheckAllocationCapacity(
       manager,
       actor.organizationId,
-      allocations,
+      effectiveInput.timeZone,
+      effectiveInput.allocations,
       databaseTime,
     );
-    if (
-      !capacityFits(
-        resource.capacityValue as number,
-        allocations.map(requestInterval),
-        committed,
-      )
-    ) {
-      throw inventoryCapacityConflict();
+  } else {
+    const targets = new Map<string, {
+      allocations: InventoryAllocationInput[];
+      resource: ResourceRecord;
+    }>();
+    for (const target of authoritativeTargets) {
+      const resource = await lockAndRecheckResourceTarget(
+        manager,
+        actor.organizationId,
+        target,
+      );
+      targets.set(target.targetId, {
+        allocations: [...target.allocations],
+        resource,
+      });
+    }
+    await ensureAndLockGuards(manager, guards);
+    for (const { allocations, resource } of targets.values()) {
+      if (resource.capacityState === "UNLIMITED") {
+        continue;
+      }
+      const committed = await committedCapacityIntervals(
+        manager,
+        actor.organizationId,
+        allocations,
+        databaseTime,
+      );
+      if (
+        !capacityFits(
+          resource.capacityValue as number,
+          allocations.map(requestInterval),
+          committed,
+        )
+      ) {
+        throw inventoryCapacityConflict();
+      }
     }
   }
 
   const booking: BookingRecord = Object.freeze({
     organizationId: actor.organizationId,
-    bookingId: input.bookingId,
-    serviceOfferingId: input.serviceOfferingId,
-    scopeNodeId: input.scopeNodeId,
+    bookingId: effectiveInput.bookingId,
+    serviceOfferingId: effectiveInput.serviceOfferingId,
+    scopeNodeId: effectiveInput.scopeNodeId,
     createdByPrincipalId: actor.principalId,
     occurrenceId: null,
     bookingSeriesId: null,
     recurrenceId: null,
-    startAt: new Date(input.startInstant),
-    endAt: new Date(input.endInstant),
-    timeZone: input.timeZone,
-    partySize: input.partySize,
-    participantIds: JSON.stringify(input.participantIds),
-    status: input.status,
-    policySnapshot: JSON.stringify(input.policySnapshot),
-    priceSnapshot: JSON.stringify(input.priceSnapshot),
-    unmetRequirements: JSON.stringify(input.unmetRequirements),
-    holdExpiresAt: input.holdExpiresInstant === null
+    startAt: new Date(effectiveInput.startInstant),
+    endAt: new Date(effectiveInput.endInstant),
+    timeZone: effectiveInput.timeZone,
+    partySize: effectiveInput.partySize,
+    participantIds: JSON.stringify(effectiveInput.participantIds),
+    status: effectiveInput.status,
+    policySnapshot: JSON.stringify(effectiveInput.policySnapshot),
+    priceSnapshot: JSON.stringify(effectiveInput.priceSnapshot),
+    unmetRequirements: JSON.stringify(effectiveInput.unmetRequirements),
+    holdExpiresAt: effectiveInput.holdExpiresInstant === null
       ? null
-      : new Date(input.holdExpiresInstant),
+      : new Date(effectiveInput.holdExpiresInstant),
     cancelledAt: null,
     cancelledByPrincipalId: null,
     cancellationReason: null,
     completedAt: null,
     completedByPrincipalId: null,
-    externalIdentifiers: JSON.stringify(input.externalIdentifiers),
-    metadata: JSON.stringify(input.metadata),
+    externalIdentifiers: JSON.stringify(effectiveInput.externalIdentifiers),
+    metadata: JSON.stringify(effectiveInput.metadata),
     createdAt: databaseTime,
     updatedAt: databaseTime,
   });
   await manager.getRepository(bookingEntityName).insert(
     booking as unknown as ObjectLiteral,
   );
-  const allocations = input.allocations.map((allocation) => ({
+  const allocations = effectiveInput.allocations.map((allocation) => ({
     organizationId: actor.organizationId,
     bookingAllocationId: allocation.bookingAllocationId,
-    bookingId: input.bookingId,
+    bookingId: effectiveInput.bookingId,
     resourceRequirementId: allocation.resourceRequirementId,
     targetKind: allocation.targetKind,
     targetId: allocation.targetId,
@@ -461,9 +511,9 @@ async function reserveInManager(
     allocations as unknown as ObjectLiteral[],
   );
   return Object.freeze({
-    bookingId: input.bookingId,
-    status: input.status,
-    allocationIds: Object.freeze(input.allocations.map(
+    bookingId: effectiveInput.bookingId,
+    status: effectiveInput.status,
+    allocationIds: Object.freeze(effectiveInput.allocations.map(
       ({ bookingAllocationId }) => bookingAllocationId,
     )),
   });
@@ -482,6 +532,17 @@ export function createTypeOrmOnDemandInventoryRepository(
       const input = createOnDemandReservationInput(suppliedInput);
       requireReservationPersistenceInstants(input);
       try {
+        const preflight = await preflightConfiguredResourceAllocations(
+          dataSource,
+          actor.organizationId,
+          input.serviceOfferingId,
+          input.scopeNodeId,
+          input.allocations,
+          input.startInstant,
+          input.endInstant,
+          input.timeZone,
+          false,
+        );
         const authoritativeTargets = await authoritativeResourceTargets(
           dataSource,
           actor.organizationId,
@@ -500,6 +561,7 @@ export function createTypeOrmOnDemandInventoryRepository(
               input,
               authoritativeTargets,
               guards,
+              preflight,
             ),
           ),
           retryOptions,

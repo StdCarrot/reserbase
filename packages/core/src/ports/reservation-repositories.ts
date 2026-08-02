@@ -5,6 +5,11 @@ import type {
   ReleasedOccurrenceBooking,
   ReservedOccurrenceBooking,
 } from "../inventory/occurrence.js";
+import type {
+  OfferingAssignmentPolicy,
+  OfferingResourceRequirements,
+  ResourceRequirement,
+} from "../inventory/resource-requirement.js";
 import { snapshotPlainRecord } from "../internal/plain-data.js";
 import type { Schedule } from "../scheduling/schedule.js";
 import { requireIdentifier } from "../tenancy/write-input.js";
@@ -77,4 +82,16 @@ export interface OccurrenceInventoryRepository {
     context: TrustedOrganizationContext,
     input: OccurrenceReleaseInput,
   ): Promise<ReleasedOccurrenceBooking>;
+}
+
+export interface ResourceRequirementRepository {
+  findByOffering(
+    context: TrustedOrganizationContext,
+    serviceOfferingId: string,
+  ): Promise<OfferingResourceRequirements | null>;
+  replace(
+    context: TrustedOrganizationContext,
+    assignmentPolicy: OfferingAssignmentPolicy,
+    requirements: readonly ResourceRequirement[],
+  ): Promise<OfferingResourceRequirements>;
 }

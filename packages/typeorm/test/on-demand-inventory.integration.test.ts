@@ -538,7 +538,9 @@ describe("TypeORM on-demand inventory", () => {
           "service_offering",
         );
         const pause = pauseAfterQuery(fixture.dataSource, (query) => (
-          query.startsWith("SELECT") && query.includes(offeringTable)
+          query.startsWith("SELECT")
+          && query.includes(offeringTable)
+          && query.includes("FOR UPDATE")
         ));
         const reservation = fixture.inventory.reserve(
           fixture.activeContext,
@@ -627,9 +629,23 @@ describe("TypeORM on-demand inventory", () => {
   );
 
   test("migrates the complete booking projection and inventory constraints", async () => {
-    const { configuration, dataSource, namespace } = await createFixture();
+    const namespace = createDatabaseNamespace({
+      dialect: "sqlite",
+      tablePrefix: "on_demand_projection_",
+    });
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
 
-    expect(configuration.migrations.at(-2)?.name).toMatch(/0000000000005$/);
+    expect(configuration.migrations.at(-3)?.name).toMatch(/0000000000005$/);
+    const dataSource = new DataSource({
+      type: "better-sqlite3",
+      database: ":memory:",
+      entities: [...configuration.entities],
+      migrations: [...configuration.migrations.slice(0, -2)],
+      synchronize: false,
+    });
+    openDataSources.add(dataSource);
+    await dataSource.initialize();
+    await dataSource.runMigrations();
     const bookingTable = namespaceTableName(namespace, "booking");
     await expect(sqliteColumns(dataSource, bookingTable)).resolves.toEqual([
       "organization_id",
