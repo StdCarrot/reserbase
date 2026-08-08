@@ -30,6 +30,7 @@ import { createScheduleExceptionEntity } from "./schedule-exception.js";
 import { createScheduleRuleEntity } from "./schedule-rule.js";
 import { createServiceOfferingEntity } from "./service-offering.js";
 import { createServiceEntity } from "./service.js";
+import { createWaitlistEntryEntity } from "./waitlist-entry.js";
 import type { DatabaseNamespace } from "../namespace.js";
 
 export function createReserbaseEntities(
@@ -66,6 +67,7 @@ export function createReserbaseEntities(
     createResourceRequirementEntity(namespace),
     createResourceRequirementEligibilityEntity(namespace),
     createOfferingAssignmentPolicyEntity(namespace),
+    createWaitlistEntryEntity(namespace),
   ];
 
   Object.freeze(entities);

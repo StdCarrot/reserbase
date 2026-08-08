@@ -155,6 +155,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000006",
       "0000000000007",
       "0000000000008",
+      "0000000000009",
     ]
     : [
       "0000000000001",
@@ -164,6 +165,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000006",
       "0000000000007",
       "0000000000008",
+      "0000000000009",
     ];
 }
 
@@ -464,7 +466,7 @@ describe("empty-database migration matrix", () => {
     try {
       dataSource = fixture.createDataSource({
         ...configuration,
-        migrations: configuration.migrations.slice(0, -2),
+        migrations: configuration.migrations.slice(0, -3),
       });
       await dataSource.initialize();
       await dataSource.runMigrations();
@@ -473,7 +475,7 @@ describe("empty-database migration matrix", () => {
 
       dataSource = fixture.createDataSource({
         ...configuration,
-        migrations: configuration.migrations.slice(0, -1),
+        migrations: configuration.migrations.slice(0, -2),
       });
       await dataSource.initialize();
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
@@ -532,14 +534,17 @@ describe("empty-database migration matrix", () => {
     try {
       dataSource = fixture.createDataSource({
         ...configuration,
-        migrations: configuration.migrations.slice(0, -1),
+        migrations: configuration.migrations.slice(0, -2),
       });
       await dataSource.initialize();
       await dataSource.runMigrations();
       await insertLegacySeriesBookings(dataSource);
       await dataSource.destroy();
 
-      dataSource = fixture.createDataSource(configuration);
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: configuration.migrations.slice(0, -1),
+      });
       await dataSource.initialize();
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
       await expect(legacySeriesState(dataSource)).resolves.toMatchObject({

@@ -27,6 +27,12 @@ import {
 } from "../scheduling/local-date-time.js";
 import type { Schedule } from "../scheduling/schedule.js";
 import { requireIdentifier } from "../tenancy/write-input.js";
+import {
+  requireCreatedWaitlistTarget,
+  type WaitlistEntry,
+  type WaitlistPromotionClaimResult,
+  type WaitlistTarget,
+} from "../waitlist/waitlist.js";
 import type { TrustedOrganizationContext } from "./organization-context.js";
 
 export type ScheduleOwnerKind = "RESOURCE" | "OFFERING";
@@ -225,4 +231,109 @@ export interface ResourceRequirementRepository {
     assignmentPolicy: OfferingAssignmentPolicy,
     requirements: readonly ResourceRequirement[],
   ): Promise<OfferingResourceRequirements>;
+}
+
+export interface WaitlistPromotionClaimInput {
+  readonly target: WaitlistTarget;
+  readonly availableQuantity: number;
+  readonly claimId: string;
+}
+
+export interface WaitlistPromotionClaimByIdInput
+  extends WaitlistPromotionClaimInput {
+  readonly waitlistEntryId: string;
+}
+
+const createdWaitlistPromotionClaimInputs = new WeakSet<object>();
+const createdWaitlistPromotionClaimByIdInputs = new WeakSet<object>();
+
+function waitlistPromotionClaimFields(value: unknown) {
+  const snapshot = snapshotPlainRecord(value, "Waitlist promotion claim input");
+  if (
+    !Number.isSafeInteger(snapshot.availableQuantity)
+    || (snapshot.availableQuantity as number) < 1
+  ) {
+    throw new TypeError(
+      "Available waitlist quantity must be a positive safe integer.",
+    );
+  }
+  return Object.freeze({
+    target: requireCreatedWaitlistTarget(snapshot.target as WaitlistTarget),
+    availableQuantity: snapshot.availableQuantity as number,
+    claimId: requireIdentifier(snapshot.claimId),
+  });
+}
+
+export function createWaitlistPromotionClaimInput(
+  value: WaitlistPromotionClaimInput,
+): WaitlistPromotionClaimInput {
+  const input = Object.freeze<WaitlistPromotionClaimInput>({
+    ...waitlistPromotionClaimFields(value),
+  });
+  createdWaitlistPromotionClaimInputs.add(input);
+  return input;
+}
+
+export function requireCreatedWaitlistPromotionClaimInput(
+  value: WaitlistPromotionClaimInput,
+): WaitlistPromotionClaimInput {
+  if (
+    typeof value !== "object"
+    || value === null
+    || !createdWaitlistPromotionClaimInputs.has(value)
+  ) {
+    throw new TypeError(
+      "Waitlist promotion claim input must be created by its factory.",
+    );
+  }
+  return value;
+}
+
+export function createWaitlistPromotionClaimByIdInput(
+  value: WaitlistPromotionClaimByIdInput,
+): WaitlistPromotionClaimByIdInput {
+  const snapshot = snapshotPlainRecord(
+    value,
+    "Waitlist promotion claim-by-id input",
+  );
+  const input = Object.freeze<WaitlistPromotionClaimByIdInput>({
+    ...waitlistPromotionClaimFields(snapshot),
+    waitlistEntryId: requireIdentifier(snapshot.waitlistEntryId),
+  });
+  createdWaitlistPromotionClaimByIdInputs.add(input);
+  return input;
+}
+
+export function requireCreatedWaitlistPromotionClaimByIdInput(
+  value: WaitlistPromotionClaimByIdInput,
+): WaitlistPromotionClaimByIdInput {
+  if (
+    typeof value !== "object"
+    || value === null
+    || !createdWaitlistPromotionClaimByIdInputs.has(value)
+  ) {
+    throw new TypeError(
+      "Waitlist promotion claim-by-id input must be created by its factory.",
+    );
+  }
+  return value;
+}
+
+export interface WaitlistRepository {
+  insert(
+    context: TrustedOrganizationContext,
+    entry: WaitlistEntry,
+  ): Promise<WaitlistEntry>;
+  findById(
+    context: TrustedOrganizationContext,
+    waitlistEntryId: string,
+  ): Promise<WaitlistEntry | null>;
+  claimNext(
+    context: TrustedOrganizationContext,
+    input: WaitlistPromotionClaimInput,
+  ): Promise<WaitlistPromotionClaimResult | null>;
+  claimById(
+    context: TrustedOrganizationContext,
+    input: WaitlistPromotionClaimByIdInput,
+  ): Promise<WaitlistPromotionClaimResult | null>;
 }

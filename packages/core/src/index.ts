@@ -62,3 +62,4 @@ export * from "./tenancy/membership.js";
 export * from "./tenancy/organization.js";
 export * from "./tenancy/scope-node.js";
 export * from "./tenancy/write-input.js";
+export * from "./waitlist/waitlist.js";

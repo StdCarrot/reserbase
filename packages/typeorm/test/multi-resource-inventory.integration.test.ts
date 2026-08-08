@@ -797,12 +797,12 @@ describe("atomic multi-resource inventory", () => {
     const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(
       namespace,
     );
-    expect(configuration.migrations.at(-2)?.name).toMatch(/0000000000007$/);
+    expect(configuration.migrations.at(-3)?.name).toMatch(/0000000000007$/);
     const dataSource = new DataSource({
       type: "better-sqlite3",
       database: ":memory:",
       entities: [...configuration.entities],
-      migrations: [...configuration.migrations.slice(0, -1)],
+      migrations: [...configuration.migrations.slice(0, -2)],
       synchronize: false,
     });
     openDataSources.add(dataSource);

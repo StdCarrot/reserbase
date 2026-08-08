@@ -37,6 +37,9 @@ export {
 } from "./repositories/inventory-retry.js";
 export { createTypeOrmScheduleRepository } from "./repositories/schedule-repository.js";
 export {
+  createTypeOrmWaitlistRepository,
+} from "./repositories/waitlist-repository.js";
+export {
   createTypeOrmTenancyRepositories,
   type TypeOrmTenancyRepositories,
 } from "./repositories/create-tenancy-repositories.js";
