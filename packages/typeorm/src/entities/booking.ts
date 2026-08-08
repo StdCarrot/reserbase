@@ -5,6 +5,7 @@ import {
   namespaceTableName,
   type DatabaseNamespace,
 } from "../namespace.js";
+import { bookingSeriesEntityName } from "./booking-series.js";
 import { organizationEntityName } from "./organization.js";
 import { principalEntityName } from "./principal.js";
 import { scopeNodeEntityName } from "./scope-node.js";
@@ -196,6 +197,12 @@ export function createBookingEntity(namespace: DatabaseNamespace) {
         referencedColumnNames: ["principalId"],
       },
       {
+        name: tenancySchemaObjectName(namespace, "fk_booking_series"),
+        target: bookingSeriesEntityName,
+        columnNames: ["organizationId", "bookingSeriesId"],
+        referencedColumnNames: ["organizationId", "bookingSeriesId"],
+      },
+      {
         name: tenancySchemaObjectName(namespace, "fk_booking_cancel_actor"),
         target: principalEntityName,
         columnNames: ["cancelledByPrincipalId"],
@@ -237,9 +244,15 @@ export function createBookingEntity(namespace: DatabaseNamespace) {
           : '"start_at" < "end_at"',
       },
     ],
-    indices: [{
-      name: tenancySchemaObjectName(namespace, "ix_booking_offering_time"),
-      columns: ["organizationId", "serviceOfferingId", "startAt"],
-    }],
+    indices: [
+      {
+        name: tenancySchemaObjectName(namespace, "ix_booking_offering_time"),
+        columns: ["organizationId", "serviceOfferingId", "startAt"],
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "ix_booking_series_recurrence"),
+        columns: ["organizationId", "bookingSeriesId", "recurrenceId"],
+      },
+    ],
   });
 }

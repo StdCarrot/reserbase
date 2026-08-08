@@ -752,7 +752,7 @@ function requireConfiguredTemplateRanges(
 }
 
 export async function preflightConfiguredResourceAllocations(
-  dataSource: DataSource,
+  source: DataSource | EntityManager,
   organizationId: string,
   serviceOfferingId: string,
   scopeNodeId: string,
@@ -762,14 +762,15 @@ export async function preflightConfiguredResourceAllocations(
   visibleTimeZone: string,
   exactVisibleRange = false,
 ): Promise<ConfiguredAllocationPreflight> {
+  const manager = "manager" in source ? source.manager : source;
   const configuration = await lockedConfiguration(
-    dataSource.manager,
+    manager,
     organizationId,
     serviceOfferingId,
     false,
   );
   const catalog = await loadAllocationCatalog(
-    dataSource.manager,
+    manager,
     organizationId,
     serviceOfferingId,
     configuration,
@@ -796,7 +797,7 @@ export async function preflightConfiguredResourceAllocations(
       guardKeys,
     });
   }
-  const databaseTime = await readDatabaseTime(dataSource.manager);
+  const databaseTime = await readDatabaseTime(manager);
   const scheduleEvaluation = createScheduleEvaluation(catalog, databaseTime);
   const guardKeys = configuredGuardKeys(
     configuration,
@@ -824,7 +825,8 @@ async function allocationCandidates(
   databaseTime: Date,
   guardKeys: readonly InventoryGuardKey[],
   scheduleEvaluation: ScheduleEvaluation,
-  excludedBookingId?: string,
+  excludedBookingIds: readonly string[] = [],
+  priorProposedAllocations: readonly InventoryAllocationInput[] = [],
 ): Promise<readonly ResourceAllocationCandidate[]> {
   const targetPoolIds = new Set(requirements.flatMap((requirement) => (
     requirement.targetKind === "RESOURCE_POOL" ? [requirement.targetId] : []
@@ -978,12 +980,22 @@ async function allocationCandidates(
         organizationId,
         target,
         databaseTime,
-        excludedBookingId,
+        excludedBookingIds,
       );
+      const proposed = priorProposedAllocations.flatMap((allocation) => (
+        allocation.targetKind === "RESOURCE"
+        && allocation.targetId === resource.resourceId
+          ? [Object.freeze({
+              start: new Date(allocation.allocationStartInstant).getTime(),
+              end: new Date(allocation.allocationEndInstant).getTime(),
+              quantity: allocation.quantity,
+            })]
+          : []
+      ));
       capacityConstraints = resourceCapacityConstraints(
         resource.capacityValue as number,
         hypotheticalAllocations,
-        committed,
+        [...committed, ...proposed],
       );
     }
     for (const requirement of requirements) {
@@ -1119,7 +1131,20 @@ export async function planConfiguredResourceAllocations(
   exactVisibleRange: boolean,
   databaseTime: Date,
   preflight: ConfiguredAllocationPreflight,
+  options: Readonly<{
+    priorProposedAllocations?: readonly InventoryAllocationInput[];
+  }> = {},
 ): Promise<ConfiguredAllocationPlan> {
+  const priorProposedAllocations = createInventoryAllocationInputs(
+    options.priorProposedAllocations ?? [],
+  );
+  if (priorProposedAllocations.some(({ targetKind }) => (
+    targetKind !== "RESOURCE"
+  ))) {
+    throw new TypeError(
+      "Prior proposed resource allocations must target concrete resources.",
+    );
+  }
   const configuration = await lockedConfiguration(
     manager,
     organizationId,
@@ -1185,6 +1210,8 @@ export async function planConfiguredResourceAllocations(
         databaseTime,
         preflight.guardKeys,
         scheduleEvaluation,
+        [],
+        priorProposedAllocations,
       )
     : Object.freeze([]);
   let proposal;
@@ -1273,8 +1300,9 @@ export async function planConfiguredTransitionResourceAllocations(
   databaseTime: Date,
   options: Readonly<{
     allowOperationalSelection: boolean;
-    excludedBookingId?: string;
+    excludedBookingIds?: readonly string[];
     phase: "CREATE" | "CONCRETE";
+    priorProposedAllocations?: readonly InventoryAllocationInput[];
   }>,
 ): Promise<ConfiguredTransitionAllocationPlan> {
   const configuration = await lockedConfiguration(
@@ -1362,7 +1390,8 @@ export async function planConfiguredTransitionResourceAllocations(
         databaseTime,
         guardKeys,
         scheduleEvaluation,
-        options.excludedBookingId,
+        options.excludedBookingIds,
+        options.priorProposedAllocations,
       )
     : Object.freeze([]);
   let proposal;
@@ -1657,7 +1686,7 @@ async function committedIntervals(
   organizationId: string,
   target: TargetCapacity,
   databaseTime: Date,
-  excludedBookingId?: string,
+  excludedBookingIds: readonly string[] = [],
 ): Promise<readonly CapacityInterval[]> {
   const starts = target.allocations.map(({ allocationStartInstant }) => (
     new Date(allocationStartInstant).getTime()
@@ -1694,9 +1723,9 @@ async function committedIntervals(
       { resourceRequirementId: target.resourceRequirementId },
     );
   }
-  if (excludedBookingId !== undefined) {
-    query.andWhere("booking.bookingId <> :excludedBookingId", {
-      excludedBookingId,
+  if (excludedBookingIds.length > 0) {
+    query.andWhere("booking.bookingId NOT IN (:...excludedBookingIds)", {
+      excludedBookingIds,
     });
   }
   const rows = await query.getMany() as BookingAllocationRecord[];
@@ -1750,7 +1779,7 @@ export async function lockAndCheckAllocationCapacity(
   bookingTimeZone: string,
   allocations: readonly InventoryAllocationInput[],
   databaseTime: Date,
-  excludedBookingId?: string,
+  excludedBookingIds: readonly string[] = [],
 ) {
   if (allocations.length === 0) {
     return;
@@ -1771,7 +1800,7 @@ export async function lockAndCheckAllocationCapacity(
       organizationId,
       target,
       databaseTime,
-      excludedBookingId,
+      excludedBookingIds,
     );
     const requested = target.allocations.map((allocation) => Object.freeze({
       start: new Date(allocation.allocationStartInstant).getTime(),

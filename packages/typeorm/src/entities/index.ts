@@ -2,6 +2,8 @@ import type { EntitySchema } from "typeorm";
 
 import { createAuditEntryEntity } from "./audit-entry.js";
 import { createBookingAllocationEntity } from "./booking-allocation.js";
+import { createBookingOccurrenceOverrideEntity } from "./booking-occurrence-override.js";
+import { createBookingSeriesEntity } from "./booking-series.js";
 import { createBookingEntity } from "./booking.js";
 import { createCompatibilityProofEntity } from "./compatibility-proof.js";
 import { createIdempotencyRecordEntity } from "./idempotency-record.js";
@@ -55,7 +57,9 @@ export function createReserbaseEntities(
     createIdempotencyRecordEntity(namespace),
     createScheduleRuleEntity(namespace),
     createScheduleExceptionEntity(namespace),
+    createBookingSeriesEntity(namespace),
     createBookingEntity(namespace),
+    createBookingOccurrenceOverrideEntity(namespace),
     createBookingAllocationEntity(namespace),
     createInventoryGuardEntity(namespace),
     createOccurrenceEntity(namespace),

@@ -43,6 +43,7 @@ export type {
   BookingRescheduleInput,
   BookingTransition,
 } from "./booking/booking-lifecycle.js";
+export * from "./booking/booking-series.js";
 export * from "./inventory/inventory.js";
 export * from "./inventory/occurrence.js";
 export * from "./inventory/resource-requirement.js";

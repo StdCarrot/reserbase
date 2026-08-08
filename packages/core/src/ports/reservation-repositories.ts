@@ -1,6 +1,12 @@
-import type { OnDemandReservationInput, ReservedOnDemandBooking } from "../inventory/inventory.js";
-import type { Booking } from "../booking/booking.js";
+import type { Booking, BookingStartInput } from "../booking/booking.js";
+import type { BookingSeriesPlan } from "../booking/booking-series.js";
 import type { BookingTransition } from "../booking/booking-lifecycle.js";
+import {
+  createInventoryAllocationInputs,
+  type InventoryAllocationInput,
+  type OnDemandReservationInput,
+  type ReservedOnDemandBooking,
+} from "../inventory/inventory.js";
 import type {
   OccurrenceReleaseInput,
   OccurrenceReservationInput,
@@ -13,6 +19,12 @@ import type {
   ResourceRequirement,
 } from "../inventory/resource-requirement.js";
 import { snapshotPlainRecord } from "../internal/plain-data.js";
+import {
+  requireTimeZone,
+  requireUtcInstant,
+  type TimeZone,
+  type UtcInstant,
+} from "../scheduling/local-date-time.js";
 import type { Schedule } from "../scheduling/schedule.js";
 import { requireIdentifier } from "../tenancy/write-input.js";
 import type { TrustedOrganizationContext } from "./organization-context.js";
@@ -84,6 +96,112 @@ export interface BookingTransitionRepository {
     context: TrustedOrganizationContext,
     transition: BookingTransition,
   ): Promise<Booking>;
+}
+
+export interface BookingSeriesPersistenceResult {
+  readonly bookingSeriesId: string;
+  readonly bookingIds: readonly string[];
+  readonly recurrenceIds: readonly string[];
+}
+
+export interface BookingSeriesCreatePersistenceInput {
+  readonly series: BookingSeriesPlan;
+  readonly bookings: readonly BookingStartInput[];
+}
+
+export interface BookingSeriesReplacementInput {
+  readonly bookingId: string;
+  readonly occurrenceId: string | null;
+  readonly startInstant: UtcInstant;
+  readonly endInstant: UtcInstant;
+  readonly timeZone: TimeZone;
+  readonly allocations: readonly InventoryAllocationInput[];
+}
+
+const createdBookingSeriesReplacementInputs = new WeakSet<object>();
+
+export function createBookingSeriesReplacementInput(
+  value: BookingSeriesReplacementInput,
+): BookingSeriesReplacementInput {
+  const snapshot = snapshotPlainRecord(
+    value,
+    "Booking series replacement input",
+  );
+  const startInstant = requireUtcInstant(snapshot.startInstant);
+  const endInstant = requireUtcInstant(snapshot.endInstant);
+  if (startInstant >= endInstant) {
+    throw new TypeError("Booking series replacement range must be ordered.");
+  }
+  const replacement = Object.freeze<BookingSeriesReplacementInput>({
+    bookingId: requireIdentifier(snapshot.bookingId),
+    occurrenceId: snapshot.occurrenceId === null
+      ? null
+      : requireIdentifier(snapshot.occurrenceId),
+    startInstant,
+    endInstant,
+    timeZone: requireTimeZone(snapshot.timeZone),
+    allocations: createInventoryAllocationInputs(
+      snapshot.allocations as readonly InventoryAllocationInput[],
+    ),
+  });
+  createdBookingSeriesReplacementInputs.add(replacement);
+  return replacement;
+}
+
+export function requireCreatedBookingSeriesReplacementInput(
+  value: BookingSeriesReplacementInput,
+): BookingSeriesReplacementInput {
+  if (
+    typeof value !== "object"
+    || value === null
+    || !createdBookingSeriesReplacementInputs.has(value)
+  ) {
+    throw new TypeError(
+      "Booking series replacement input must be created by its factory.",
+    );
+  }
+  return value;
+}
+
+export interface BookingSeriesOccurrenceOverridePersistenceInput {
+  readonly bookingSeriesId: string;
+  readonly changedInstant: string;
+  readonly overrideId: string;
+  readonly recurrenceId: string;
+  readonly replacement: BookingSeriesReplacementInput | null;
+}
+
+export interface BookingSeriesForwardSplitPersistenceInput {
+  readonly bookingSeriesId: string;
+  readonly newBookingSeriesId: string;
+  readonly overrideId: string;
+  readonly recurrenceId: string;
+}
+
+export interface BookingSeriesWholeEditPersistenceInput {
+  readonly bookingSeriesId: string;
+  readonly changedInstant: string;
+  readonly durationMinutes: number;
+  readonly replacements: readonly BookingSeriesReplacementInput[];
+}
+
+export interface BookingSeriesRepository {
+  create(
+    context: TrustedOrganizationContext,
+    input: BookingSeriesCreatePersistenceInput,
+  ): Promise<BookingSeriesPersistenceResult>;
+  recordOccurrenceOverride(
+    context: TrustedOrganizationContext,
+    input: BookingSeriesOccurrenceOverridePersistenceInput,
+  ): Promise<BookingSeriesPersistenceResult>;
+  splitForward(
+    context: TrustedOrganizationContext,
+    input: BookingSeriesForwardSplitPersistenceInput,
+  ): Promise<BookingSeriesPersistenceResult>;
+  editWhole(
+    context: TrustedOrganizationContext,
+    input: BookingSeriesWholeEditPersistenceInput,
+  ): Promise<BookingSeriesPersistenceResult>;
 }
 
 export interface OccurrenceInventoryRepository {

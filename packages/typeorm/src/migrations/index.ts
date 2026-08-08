@@ -9,12 +9,14 @@ import { createMysqlAuditIdempotencyMigration } from "./mysql/0000000000004-audi
 import { createMysqlReservationInventoryMigration } from "./mysql/0000000000005-reservation-inventory.js";
 import { createMysqlOccurrenceInventoryMigration } from "./mysql/0000000000006-occurrence-inventory.js";
 import { createMysqlResourceRequirementsMigration } from "./mysql/0000000000007-resource-requirements.js";
+import { createMysqlBookingSeriesMigration } from "./mysql/0000000000008-booking-series.js";
 import { createPostgresCompatibilityProofMigration } from "./postgres/0000000000001-compatibility-proof.js";
 import { createPostgresTenancyCatalogMigration } from "./postgres/0000000000003-tenancy-catalog.js";
 import { createPostgresAuditIdempotencyMigration } from "./postgres/0000000000004-audit-idempotency.js";
 import { createPostgresReservationInventoryMigration } from "./postgres/0000000000005-reservation-inventory.js";
 import { createPostgresOccurrenceInventoryMigration } from "./postgres/0000000000006-occurrence-inventory.js";
 import { createPostgresResourceRequirementsMigration } from "./postgres/0000000000007-resource-requirements.js";
+import { createPostgresBookingSeriesMigration } from "./postgres/0000000000008-booking-series.js";
 import { createSqliteCompatibilityProofMigration } from "./sqlite/0000000000001-compatibility-proof.js";
 import { createSqliteProtocolRecordMigration } from "./sqlite/0000000000002-protocol-record.js";
 import { createSqliteTenancyCatalogMigration } from "./sqlite/0000000000003-tenancy-catalog.js";
@@ -22,6 +24,7 @@ import { createSqliteAuditIdempotencyMigration } from "./sqlite/0000000000004-au
 import { createSqliteReservationInventoryMigration } from "./sqlite/0000000000005-reservation-inventory.js";
 import { createSqliteOccurrenceInventoryMigration } from "./sqlite/0000000000006-occurrence-inventory.js";
 import { createSqliteResourceRequirementsMigration } from "./sqlite/0000000000007-resource-requirements.js";
+import { createSqliteBookingSeriesMigration } from "./sqlite/0000000000008-booking-series.js";
 
 export function createReserbaseMigrations(
   namespace: DatabaseNamespace,
@@ -35,6 +38,7 @@ export function createReserbaseMigrations(
         createPostgresReservationInventoryMigration(validatedNamespace),
         createPostgresOccurrenceInventoryMigration(validatedNamespace),
         createPostgresResourceRequirementsMigration(validatedNamespace),
+        createPostgresBookingSeriesMigration(validatedNamespace),
       ]
     : validatedNamespace.dialect === "mysql"
       ? [
@@ -44,6 +48,7 @@ export function createReserbaseMigrations(
           createMysqlReservationInventoryMigration(validatedNamespace),
           createMysqlOccurrenceInventoryMigration(validatedNamespace),
           createMysqlResourceRequirementsMigration(validatedNamespace),
+          createMysqlBookingSeriesMigration(validatedNamespace),
         ]
       : [
           createSqliteCompatibilityProofMigration(validatedNamespace),
@@ -53,6 +58,7 @@ export function createReserbaseMigrations(
           createSqliteReservationInventoryMigration(validatedNamespace),
           createSqliteOccurrenceInventoryMigration(validatedNamespace),
           createSqliteResourceRequirementsMigration(validatedNamespace),
+          createSqliteBookingSeriesMigration(validatedNamespace),
         ];
 
   Object.freeze(migrations);

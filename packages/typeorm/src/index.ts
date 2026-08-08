@@ -8,6 +8,13 @@ export {
 export { createReserbaseMigrations } from "./migrations/index.js";
 export { createTypeOrmAuditRepository } from "./repositories/audit-repository.js";
 export {
+  createTypeOrmBookingSeriesRepository,
+  prepareTypeOrmBookingSeriesCreate,
+  runTypeOrmBookingSeriesTransaction,
+  type TypeOrmBookingSeriesRepository,
+  type TypeOrmBookingSeriesRepositoryOptions,
+} from "./repositories/booking-series-repository.js";
+export {
   createTypeOrmBookingTransitionRepository,
   runTypeOrmBookingTransitionTransaction,
   type BookingTransitionApplyOptions,

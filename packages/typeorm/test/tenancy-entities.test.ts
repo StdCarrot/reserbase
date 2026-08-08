@@ -56,6 +56,8 @@ const reservationEntities = [
     "resource_requirement_eligibility",
   ],
   ["ReserbaseOfferingAssignmentPolicy", "offering_assignment_policy"],
+  ["ReserbaseBookingSeries", "booking_series"],
+  ["ReserbaseBookingOccurrenceOverride", "booking_occurrence_override"],
 ] as const;
 
 const tenantKeys = new Map<string, readonly string[]>([
@@ -132,6 +134,11 @@ const tenantKeys = new Map<string, readonly string[]>([
     "organizationId",
     "serviceOfferingId",
   ]],
+  ["ReserbaseBookingSeries", ["organizationId", "bookingSeriesId"]],
+  ["ReserbaseBookingOccurrenceOverride", [
+    "organizationId",
+    "overrideId",
+  ]],
 ]);
 
 const tenantRelations = new Map<string, readonly (readonly string[])[]>([
@@ -165,6 +172,7 @@ const tenantRelations = new Map<string, readonly (readonly string[])[]>([
   ["ReserbaseBooking", [
     ["organizationId", "serviceOfferingId"],
     ["organizationId", "scopeNodeId"],
+    ["organizationId", "bookingSeriesId"],
   ]],
   ["ReserbaseBookingAllocation", [
     ["organizationId", "bookingId"],
@@ -186,6 +194,14 @@ const tenantRelations = new Map<string, readonly (readonly string[])[]>([
   ["ReserbaseOfferingAssignmentPolicy", [[
     "organizationId",
     "serviceOfferingId",
+  ]]],
+  ["ReserbaseBookingSeries", [
+    ["organizationId", "serviceOfferingId"],
+    ["organizationId", "scopeNodeId"],
+  ]],
+  ["ReserbaseBookingOccurrenceOverride", [[
+    "organizationId",
+    "bookingSeriesId",
   ]]],
 ]);
 
@@ -305,7 +321,7 @@ describe("tenancy entity schemas", () => {
 
     expect(Object.isFrozen(entities)).toBe(true);
     expect(stageOneEntities).toHaveLength(16);
-    expect(reservationEntities).toHaveLength(9);
+    expect(reservationEntities).toHaveLength(11);
     for (const entityGroup of [stageOneEntities, reservationEntities]) {
       for (const [entityName, baseTableName] of entityGroup) {
         expect(options.get(entityName)).toMatchObject({
@@ -434,6 +450,7 @@ describe("tenancy entity schemas", () => {
       "0000000000005",
       "0000000000006",
       "0000000000007",
+      "0000000000008",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -442,6 +459,7 @@ describe("tenancy entity schemas", () => {
       "0000000000005",
       "0000000000006",
       "0000000000007",
+      "0000000000008",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -451,6 +469,7 @@ describe("tenancy entity schemas", () => {
       "0000000000005",
       "0000000000006",
       "0000000000007",
+      "0000000000008",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const names = createReserbaseMigrations(createDatabaseNamespace(config))
@@ -597,6 +616,7 @@ describe("tenancy entity schemas", () => {
         "0000000000005",
         "0000000000006",
         "0000000000007",
+        "0000000000008",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -681,6 +701,11 @@ describe("tenancy entity schemas", () => {
           "organization_id",
           "service_offering_id",
         ]],
+        ["booking_series", ["organization_id", "booking_series_id"]],
+        ["booking_occurrence_override", [
+          "organization_id",
+          "override_id",
+        ]],
       ]);
       for (const [tableName, columns] of expectedPrimaryKeys) {
         await expect(sqlitePrimaryKey(dataSource, `tenant_${tableName}`))
@@ -735,6 +760,10 @@ describe("tenancy entity schemas", () => {
           "organization_id",
           "service_offering_id",
           "start_at",
+        ], [
+          "organization_id",
+          "booking_series_id",
+          "recurrence_id",
         ]]],
         ["booking_allocation", [[
           "organization_id",
@@ -752,6 +781,16 @@ describe("tenancy entity schemas", () => {
           "organization_id",
           "resource_id",
           "resource_requirement_id",
+        ]]],
+        ["booking_series", [[
+          "organization_id",
+          "service_offering_id",
+          "booking_series_id",
+        ]]],
+        ["booking_occurrence_override", [[
+          "organization_id",
+          "booking_series_id",
+          "recurrence_id",
         ]]],
       ]);
       for (const [tableName, expectedIndices] of expectedLookupIndices) {
@@ -813,6 +852,7 @@ describe("tenancy entity schemas", () => {
           ["organization_id"],
           ["organization_id", "service_offering_id"],
           ["organization_id", "scope_node_id"],
+          ["organization_id", "booking_series_id"],
         ]],
         ["booking_allocation", [
           ["organization_id"],
@@ -839,6 +879,15 @@ describe("tenancy entity schemas", () => {
         ["offering_assignment_policy", [
           ["organization_id"],
           ["organization_id", "service_offering_id"],
+        ]],
+        ["booking_series", [
+          ["organization_id"],
+          ["organization_id", "service_offering_id"],
+          ["organization_id", "scope_node_id"],
+        ]],
+        ["booking_occurrence_override", [
+          ["organization_id"],
+          ["organization_id", "booking_series_id"],
         ]],
       ]);
       for (const [tableName, expectedForeignKeys] of expectedTenantForeignKeys) {
@@ -881,6 +930,18 @@ describe("tenancy entity schemas", () => {
 
       await dataSource.undoLastMigration();
 
+      const tablesAfterSeriesDown = await sqliteTableNames(dataSource);
+      expect(tablesAfterSeriesDown).not.toContain("tenant_booking_series");
+      expect(tablesAfterSeriesDown)
+        .not.toContain("tenant_booking_occurrence_override");
+      expect(tablesAfterSeriesDown).toContain("tenant_resource_requirement");
+      expect(tablesAfterSeriesDown)
+        .toContain("tenant_resource_requirement_eligibility");
+      expect(tablesAfterSeriesDown)
+        .toContain("tenant_offering_assignment_policy");
+
+      await dataSource.undoLastMigration();
+
       const tablesAfterRequirementDown = await sqliteTableNames(dataSource);
       expect(tablesAfterRequirementDown)
         .not.toContain("tenant_resource_requirement");
@@ -888,7 +949,7 @@ describe("tenancy entity schemas", () => {
         .not.toContain("tenant_resource_requirement_eligibility");
       expect(tablesAfterRequirementDown)
         .not.toContain("tenant_offering_assignment_policy");
-      for (const tableName of expectedReservationTableNames.slice(0, -3)) {
+      for (const tableName of expectedReservationTableNames.slice(0, 6)) {
         expect(tablesAfterRequirementDown).toContain(tableName);
       }
 
@@ -896,7 +957,7 @@ describe("tenancy entity schemas", () => {
 
       const tablesAfterOccurrenceDown = await sqliteTableNames(dataSource);
       expect(tablesAfterOccurrenceDown).not.toContain("tenant_occurrence");
-      for (const tableName of expectedReservationTableNames.slice(0, -4)) {
+      for (const tableName of expectedReservationTableNames.slice(0, 5)) {
         expect(tablesAfterOccurrenceDown).toContain(tableName);
       }
 

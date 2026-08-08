@@ -1,0 +1,3082 @@
+import * as core from "@reserbase/core";
+import * as typeormAdapter from "@reserbase/typeorm";
+import { DataSource, In } from "typeorm";
+import { afterEach, describe, expect, test } from "vitest";
+
+import * as server from "../src/index.js";
+
+type SeriesPlan = Readonly<{
+  bookingSeriesId: string;
+  organizationId: string;
+  serviceOfferingId: string;
+  scopeNodeId: string;
+  createdByPrincipalId: string;
+  durationMinutes: number;
+  exclusions: readonly string[];
+  firstLocalDate: string;
+  localStartTime: string;
+  rule: core.WeeklyBookingSeriesRule;
+  timeZone: string;
+  occurrences: readonly Readonly<{
+    recurrenceId: string;
+    startInstant: string;
+    endInstant: string;
+  }>[];
+}>;
+
+type SeriesReplacement = Readonly<{
+  bookingId: string;
+  occurrenceId: string | null;
+  startInstant: string;
+  endInstant: string;
+  timeZone: string;
+  allocations: readonly core.InventoryAllocationInput[];
+}>;
+
+type SeriesService = Readonly<{
+  create(context: core.TrustedOrganizationContext, input: Readonly<{
+    auditEntryId: string;
+    idempotencyKey: string;
+    series: SeriesPlan;
+    bookings: readonly core.BookingStartInput[];
+  }>): Promise<core.StoredIdempotencyOutcome>;
+  editOccurrence(context: core.TrustedOrganizationContext, input: Readonly<{
+    auditEntryId: string;
+    bookingSeriesId: string;
+    changedInstant: string;
+    idempotencyKey: string;
+    occurrenceAuditEntryId: string;
+    overrideId: string;
+    recurrenceId: string;
+    replacement: SeriesReplacement | null;
+  }>): Promise<core.StoredIdempotencyOutcome>;
+  editForward(context: core.TrustedOrganizationContext, input: Readonly<{
+    auditEntryId: string;
+    bookingSeriesId: string;
+    idempotencyKey: string;
+    newBookingSeriesId: string;
+    occurrenceAuditEntryId: string;
+    overrideId: string;
+    recurrenceId: string;
+  }>): Promise<core.StoredIdempotencyOutcome>;
+  editWhole(context: core.TrustedOrganizationContext, input: Readonly<{
+    auditEntryId: string;
+    bookingSeriesId: string;
+    changedInstant: string;
+    durationMinutes: number;
+    idempotencyKey: string;
+    replacements: readonly SeriesReplacement[];
+  }>): Promise<core.StoredIdempotencyOutcome>;
+}>;
+
+const openDataSources = new Set<DataSource>();
+
+afterEach(async () => {
+  for (const dataSource of openDataSources) {
+    if (dataSource.isInitialized) {
+      await dataSource.destroy();
+    }
+  }
+  openDataSources.clear();
+});
+
+function context(
+  principalId = "customer",
+  organizationId = "organization-a",
+) {
+  return core.requireOrganizationContext(Object.freeze({
+    principal: Object.freeze({
+      kind: "principal" as const,
+      principalId,
+    }),
+    organizationId,
+    locale: "en",
+    timeZone: "UTC",
+    permissions: Object.freeze([]),
+    requestId: "request-series",
+  }));
+}
+
+function schedule() {
+  return core.createSchedule({
+    timeZone: "UTC",
+    rules: [{
+      weekdays: [1, 2, 3, 4, 5, 6, 7],
+      intervals: [{ startTime: "00:00", endTime: "23:59" }],
+    }],
+    exceptions: [],
+    startIncrementMinutes: 1,
+    duration: {
+      kind: "RANGE",
+      minimumMinutes: 15,
+      maximumMinutes: 120,
+      incrementMinutes: 15,
+    },
+    setupBufferMinutes: 0,
+    cleanupBufferMinutes: 0,
+    leadTimeMinutes: 0,
+    bookingHorizonMinutes: 525_600,
+  });
+}
+
+function automaticResourceSchedule() {
+  return core.createSchedule({
+    timeZone: "UTC",
+    rules: [{
+      weekdays: [1, 2, 3, 4, 5, 6, 7],
+      intervals: [{ startTime: "00:00", endTime: "23:59" }],
+    }],
+    exceptions: [],
+    startIncrementMinutes: 1,
+    duration: { kind: "FIXED", minutes: 60 },
+    setupBufferMinutes: 720,
+    cleanupBufferMinutes: 720,
+    leadTimeMinutes: 0,
+    bookingHorizonMinutes: 525_600,
+  });
+}
+
+function policy() {
+  return core.createBookingLifecyclePolicySnapshot({
+    approvalRequirementId: null,
+    paymentRequirementId: null,
+    paymentTiming: null,
+    assignmentRequirementIds: [],
+    cancellationCutoffMinutes: null,
+    reschedulingCutoffMinutes: null,
+  });
+}
+
+function createPlan(
+  bookingSeriesId: string,
+  count = 3,
+  firstLocalDate = "2026-07-20",
+): SeriesPlan {
+  const factory = (core as unknown as Record<string, unknown>)
+    .createWeeklyBookingSeriesPlan;
+  if (typeof factory !== "function") {
+    throw new TypeError("createWeeklyBookingSeriesPlan export is missing.");
+  }
+  return (factory as (input: unknown) => SeriesPlan)({
+    organizationId: "organization-a",
+    bookingSeriesId,
+    serviceOfferingId: "offering-fixed",
+    scopeNodeId: "location",
+    createdByPrincipalId: "customer",
+    firstLocalDate,
+    localStartTime: "10:00",
+    durationMinutes: 60,
+    timeZone: "UTC",
+    rule: {
+      frequency: "WEEKLY",
+      intervalWeeks: 1,
+      byWeekday: [1],
+      boundary: { kind: "COUNT", count },
+    },
+  });
+}
+
+function createPlanWithExclusions(bookingSeriesId: string) {
+  const base = createPlan(bookingSeriesId, 5);
+  const exclusions = [
+    base.occurrences[1]!.recurrenceId,
+    base.occurrences[3]!.recurrenceId,
+  ];
+  const factory = (core as unknown as Record<string, unknown>)
+    .createWeeklyBookingSeriesPlan as (input: unknown) => SeriesPlan;
+  const plan = factory({
+    organizationId: "organization-a",
+    bookingSeriesId,
+    serviceOfferingId: "offering-fixed",
+    scopeNodeId: "location",
+    createdByPrincipalId: "customer",
+    firstLocalDate: "2026-07-20",
+    localStartTime: "10:00",
+    durationMinutes: 60,
+    timeZone: "UTC",
+    rule: {
+      frequency: "WEEKLY",
+      intervalWeeks: 1,
+      byWeekday: [1],
+      boundary: { kind: "COUNT", count: 5 },
+    },
+    exclusionRecurrenceIds: exclusions,
+  });
+  return { exclusions, plan } as const;
+}
+
+function createMultiWeekPlan(bookingSeriesId: string) {
+  const factory = (core as unknown as Record<string, unknown>)
+    .createWeeklyBookingSeriesPlan as (input: unknown) => SeriesPlan;
+  const common = {
+    organizationId: "organization-a",
+    bookingSeriesId,
+    serviceOfferingId: "offering-fixed",
+    scopeNodeId: "location",
+    createdByPrincipalId: "customer",
+    firstLocalDate: "2026-07-20",
+    localStartTime: "10:00",
+    durationMinutes: 60,
+    timeZone: "UTC",
+    rule: {
+      frequency: "WEEKLY",
+      intervalWeeks: 2,
+      byWeekday: [1, 3],
+      boundary: { kind: "COUNT", count: 7 },
+    },
+  } as const;
+  const unexcluded = factory(common);
+  const exclusions = [unexcluded.occurrences[4]!.recurrenceId];
+  return Object.freeze({
+    exclusions,
+    plan: factory({ ...common, exclusionRecurrenceIds: exclusions }),
+  });
+}
+
+function createAutomaticPlan(
+  bookingSeriesId: string,
+  count = 2,
+): SeriesPlan {
+  const factory = (core as unknown as Record<string, unknown>)
+    .createWeeklyBookingSeriesPlan as (input: unknown) => SeriesPlan;
+  return factory({
+    organizationId: "organization-a",
+    bookingSeriesId,
+    serviceOfferingId: "offering-auto",
+    scopeNodeId: "location",
+    createdByPrincipalId: "customer",
+    firstLocalDate: "2026-07-20",
+    localStartTime: "10:00",
+    durationMinutes: 60,
+    timeZone: "UTC",
+    rule: {
+      frequency: "WEEKLY",
+      intervalWeeks: 1,
+      byWeekday: [1],
+      boundary: { kind: "COUNT", count },
+    },
+  });
+}
+
+function createOverlappingAutomaticPlan(bookingSeriesId: string): SeriesPlan {
+  const factory = (core as unknown as Record<string, unknown>)
+    .createWeeklyBookingSeriesPlan as (input: unknown) => SeriesPlan;
+  return factory({
+    organizationId: "organization-a",
+    bookingSeriesId,
+    serviceOfferingId: "offering-auto",
+    scopeNodeId: "location",
+    createdByPrincipalId: "customer",
+    firstLocalDate: "2026-07-20",
+    localStartTime: "10:00",
+    durationMinutes: 60,
+    timeZone: "UTC",
+    rule: {
+      frequency: "WEEKLY",
+      intervalWeeks: 1,
+      byWeekday: [1, 2],
+      boundary: { kind: "COUNT", count: 2 },
+    },
+  });
+}
+
+function automaticBooking(
+  plan: SeriesPlan,
+  index: number,
+  occurrenceId = `auto-occurrence-${index + 1}`,
+  assignmentPolicy: core.AssignmentPolicy = "ASSIGN_AT_HOLD",
+): core.BookingStartInput {
+  const input = booking(plan, index, occurrenceId);
+  return {
+    ...input,
+    policySnapshot: core.createBookingLifecyclePolicySnapshot({
+      ...policy(),
+      assignmentPolicy,
+      assignmentRequirementIds: ["auto-resource"],
+    }),
+    unmetRequirements: ["auto-resource"],
+    allocations: core.createInventoryAllocationInputs(
+      assignmentPolicy === "MANUAL_ASSIGNMENT"
+        ? []
+        : [{
+            bookingAllocationId: `${plan.bookingSeriesId}-auto-template-${index + 1}`,
+            resourceRequirementId: "auto-resource",
+            targetKind: "RESOURCE_POOL",
+            targetId: "auto-pool",
+            quantity: 1,
+            allocationStartInstant: plan.occurrences[index]!.startInstant,
+            allocationEndInstant: plan.occurrences[index]!.endInstant,
+            timeZone: "UTC",
+          }],
+    ),
+  };
+}
+
+function booking(
+  plan: SeriesPlan,
+  index: number,
+  occurrenceId: string,
+): core.BookingStartInput {
+  const occurrence = plan.occurrences[index]!;
+  return {
+    organizationId: plan.organizationId,
+    bookingId: `${plan.bookingSeriesId}-booking-${index + 1}`,
+    serviceOfferingId: plan.serviceOfferingId,
+    scopeNodeId: plan.scopeNodeId,
+    createdByPrincipalId: plan.createdByPrincipalId,
+    occurrenceId,
+    bookingSeriesId: plan.bookingSeriesId,
+    recurrenceId: occurrence.recurrenceId,
+    startInstant: occurrence.startInstant,
+    endInstant: occurrence.endInstant,
+    timeZone: plan.timeZone,
+    partySize: 1,
+    participantIds: ["customer", "participant"],
+    policySnapshot: policy(),
+    priceSnapshot: { amountMinor: 1000, currency: "USD" },
+    unmetRequirements: [],
+    holdExpiresInstant: null,
+    externalIdentifiers: {},
+    metadata: {},
+    createdInstant: "2026-07-16T00:00:00.000Z",
+    allocations: core.createInventoryAllocationInputs([{
+      bookingAllocationId: `${plan.bookingSeriesId}-allocation-${index + 1}`,
+      resourceRequirementId: null,
+      targetKind: "RESOURCE",
+      targetId: "classroom",
+      quantity: 1,
+      allocationStartInstant: occurrence.startInstant,
+      allocationEndInstant: occurrence.endInstant,
+      timeZone: "UTC",
+    }]),
+  };
+}
+
+function replacementBooking(
+  plan: SeriesPlan,
+  recurrenceIndex: number,
+  bookingId: string,
+  occurrenceId: string,
+  startInstant: string,
+  durationMinutes = 60,
+): SeriesReplacement {
+  const original = booking(
+    plan,
+    recurrenceIndex,
+    `occurrence-${recurrenceIndex + 1}`,
+  );
+  const endInstant = new Date(
+    new Date(startInstant).getTime() + durationMinutes * 60_000,
+  ).toISOString();
+  return {
+    bookingId,
+    occurrenceId,
+    startInstant,
+    endInstant,
+    timeZone: original.timeZone,
+    allocations: core.createInventoryAllocationInputs([{
+      ...original.allocations[0]!,
+      bookingAllocationId: `${bookingId}-allocation`,
+      allocationStartInstant: startInstant,
+      allocationEndInstant: endInstant,
+    }]),
+  };
+}
+
+function pendingAssignmentReplacement(
+  plan: SeriesPlan,
+  index: number,
+  bookingId: string,
+  occurrenceId: string,
+  assignmentPolicy: core.AssignmentPolicy,
+): SeriesReplacement {
+  const original = automaticBooking(
+    plan,
+    index,
+    occurrenceId,
+    assignmentPolicy,
+  );
+  return {
+    bookingId,
+    occurrenceId,
+    startInstant: original.startInstant,
+    endInstant: original.endInstant,
+    timeZone: original.timeZone,
+    allocations: core.createInventoryAllocationInputs(
+      original.allocations.map((allocation) => ({
+        ...allocation,
+        bookingAllocationId: `${bookingId}-allocation`,
+      })),
+    ),
+  };
+}
+
+function serviceFactory() {
+  const factory = (server as unknown as Record<string, unknown>)
+    .createBookingSeriesService;
+  if (typeof factory !== "function") {
+    throw new TypeError("createBookingSeriesService export is missing.");
+  }
+  return factory as (config: Readonly<{
+    dataSource: DataSource;
+    retryOptions?: typeormAdapter.InventoryRetryOptions;
+    transactionProbe?: (input: Readonly<{
+      attempt: number;
+      phase: "BEFORE_COMMIT";
+    }>) => Promise<void>;
+  }>) => SeriesService;
+}
+
+async function createFixture() {
+  const namespace = typeormAdapter.createDatabaseNamespace({
+    dialect: "sqlite",
+    tablePrefix: "booking_series_",
+  });
+  const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(
+    namespace,
+  );
+  const dataSource = new DataSource({
+    type: "better-sqlite3",
+    database: ":memory:",
+    entities: [...configuration.entities],
+    migrations: [...configuration.migrations],
+    synchronize: false,
+  });
+  openDataSources.add(dataSource);
+  await dataSource.initialize();
+  await dataSource.runMigrations();
+
+  const activeContext = context();
+  const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(dataSource);
+  await tenancy.systemOrganizations.insert({
+    organizationId: "organization-a",
+    displayName: "Organization A",
+    state: "ACTIVE",
+  });
+  await tenancy.systemOrganizations.insert({
+    organizationId: "organization-b",
+    displayName: "Organization B",
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbasePrincipal").insert([
+    { principalId: "customer", kind: "principal" },
+    { principalId: "participant", kind: "principal" },
+    { principalId: "manager", kind: "principal" },
+    { principalId: "organization-admin", kind: "principal" },
+    { principalId: "distant-manager", kind: "principal" },
+    { principalId: "outsider", kind: "principal" },
+  ]);
+  await tenancy.scopeHierarchy.createScope(activeContext, {
+    scopeNodeId: "location",
+    kind: "LOCATION",
+    displayName: "Academy",
+    parentScopeNodeId: null,
+    state: "ACTIVE",
+  });
+  await tenancy.scopeHierarchy.createScope(activeContext, {
+    scopeNodeId: "other-location",
+    kind: "LOCATION",
+    displayName: "Other academy",
+    parentScopeNodeId: null,
+    state: "ACTIVE",
+  });
+  await tenancy.memberships.insert(activeContext, {
+    membershipId: "customer-membership",
+    principalId: "customer",
+    roles: ["CUSTOMER"],
+    assignedScopeNodeIds: [],
+    state: "ACTIVE",
+  });
+  await tenancy.memberships.insert(activeContext, {
+    membershipId: "participant-membership",
+    principalId: "participant",
+    roles: ["CUSTOMER"],
+    assignedScopeNodeIds: [],
+    state: "ACTIVE",
+  });
+  await tenancy.memberships.insert(activeContext, {
+    membershipId: "manager-membership",
+    principalId: "manager",
+    roles: ["MANAGER"],
+    assignedScopeNodeIds: ["location"],
+    state: "ACTIVE",
+  });
+  await tenancy.memberships.insert(activeContext, {
+    membershipId: "organization-admin-membership",
+    principalId: "organization-admin",
+    roles: ["ORG_ADMIN"],
+    assignedScopeNodeIds: [],
+    state: "ACTIVE",
+  });
+  await tenancy.memberships.insert(activeContext, {
+    membershipId: "distant-manager-membership",
+    principalId: "distant-manager",
+    roles: ["MANAGER"],
+    assignedScopeNodeIds: ["other-location"],
+    state: "ACTIVE",
+  });
+  await tenancy.memberships.insert(activeContext, {
+    membershipId: "outsider-membership",
+    principalId: "outsider",
+    roles: ["CUSTOMER"],
+    assignedScopeNodeIds: [],
+    state: "ACTIVE",
+  });
+  await tenancy.services.insert(activeContext, {
+    serviceId: "service-math",
+    displayName: "Mathematics",
+    state: "ACTIVE",
+  });
+  await tenancy.serviceOfferings.insert(activeContext, {
+    serviceOfferingId: "offering-fixed",
+    serviceId: "service-math",
+    scopeNodeId: "location",
+    displayName: "Weekly mathematics",
+    inventoryMode: "FIXED_OCCURRENCE",
+    state: "ACTIVE",
+  });
+  await tenancy.resources.insert(activeContext, {
+    resourceId: "classroom",
+    primaryScopeNodeId: "location",
+    additionalScopeNodeIds: [],
+    displayName: "Classroom",
+    capacity: { state: "VALUE", value: 4 },
+    state: "ACTIVE",
+  });
+  const schedules = typeormAdapter.createTypeOrmScheduleRepository(dataSource);
+  await schedules.replace(
+    activeContext,
+    core.createScheduleOwnerReference({
+      kind: "RESOURCE",
+      ownerId: "classroom",
+    }),
+    schedule(),
+  );
+  await schedules.replace(
+    activeContext,
+    core.createScheduleOwnerReference({
+      kind: "OFFERING",
+      ownerId: "offering-fixed",
+    }),
+    schedule(),
+  );
+
+  const occurrenceRows = [
+    ["occurrence-1", "2026-07-20T10:00:00.000Z", 60],
+    ["occurrence-2", "2026-07-27T10:00:00.000Z", 60],
+    ["occurrence-3", "2026-08-03T10:00:00.000Z", 60],
+    ["occurrence-4", "2026-08-10T10:00:00.000Z", 60],
+    ["occurrence-5", "2026-08-17T10:00:00.000Z", 60],
+    ["occurrence-6", "2026-08-24T10:00:00.000Z", 60],
+    ["occurrence-7", "2026-08-31T10:00:00.000Z", 45],
+    ["occurrence-8", "2026-09-07T10:00:00.000Z", 45],
+  ] as const;
+  await dataSource.getRepository("ReserbaseOccurrence").insert(
+    occurrenceRows.map(([occurrenceId, startInstant, durationMinutes]) => ({
+      organizationId: "organization-a",
+      occurrenceId,
+      serviceOfferingId: "offering-fixed",
+      scopeNodeId: "location",
+      startAt: new Date(startInstant),
+      endAt: new Date(new Date(startInstant).getTime() + durationMinutes * 60_000),
+      timeZone: "UTC",
+      state: "PUBLISHED",
+      capacityState: "FINITE",
+      capacity: 2,
+      reservedQuantity: 0,
+    })),
+  );
+  return { activeContext, dataSource };
+}
+
+async function insertPlanOccurrences(
+  fixture: Awaited<ReturnType<typeof createFixture>>,
+  plan: SeriesPlan,
+  prefix: string,
+) {
+  const occurrenceIds = plan.occurrences.map((_, index) => (
+    `${prefix}-${index + 1}`
+  ));
+  await fixture.dataSource.getRepository("ReserbaseOccurrence").insert(
+    plan.occurrences.map((occurrence, index) => ({
+      organizationId: "organization-a",
+      occurrenceId: occurrenceIds[index],
+      serviceOfferingId: "offering-fixed",
+      scopeNodeId: "location",
+      startAt: new Date(occurrence.startInstant),
+      endAt: new Date(occurrence.endInstant),
+      timeZone: plan.timeZone,
+      state: "PUBLISHED",
+      capacityState: "FINITE",
+      capacity: 2,
+      reservedQuantity: 0,
+    })),
+  );
+  return occurrenceIds;
+}
+
+async function configureAutomaticSeries(
+  fixture: Awaited<ReturnType<typeof createFixture>>,
+  resourceIds: readonly string[] = ["auto-a", "auto-b"],
+  assignmentPolicy: core.AssignmentPolicy = "ASSIGN_AT_HOLD",
+) {
+  const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(
+    fixture.dataSource,
+  );
+  await tenancy.serviceOfferings.insert(fixture.activeContext, {
+    serviceOfferingId: "offering-auto",
+    serviceId: "service-math",
+    scopeNodeId: "location",
+    displayName: "Automatically assigned class",
+    inventoryMode: "FIXED_OCCURRENCE",
+    state: "ACTIVE",
+  });
+  for (const resourceId of resourceIds) {
+    await tenancy.resources.insert(fixture.activeContext, {
+      resourceId,
+      primaryScopeNodeId: "location",
+      additionalScopeNodeIds: [],
+      displayName: resourceId,
+      capacity: { state: "VALUE", value: 1 },
+      state: "ACTIVE",
+    });
+  }
+  await tenancy.resourcePools.insert(fixture.activeContext, {
+    resourcePoolId: "auto-pool",
+    displayName: "Automatic resources",
+    resourceIds: [...resourceIds].reverse(),
+    state: "ACTIVE",
+  });
+  const schedules = typeormAdapter.createTypeOrmScheduleRepository(
+    fixture.dataSource,
+  );
+  for (const resourceId of resourceIds) {
+    await schedules.replace(
+      fixture.activeContext,
+      core.createScheduleOwnerReference({ kind: "RESOURCE", ownerId: resourceId }),
+      automaticResourceSchedule(),
+    );
+  }
+  await schedules.replace(
+    fixture.activeContext,
+    core.createScheduleOwnerReference({
+      kind: "OFFERING",
+      ownerId: "offering-auto",
+    }),
+    schedule(),
+  );
+  const requirements = typeormAdapter
+    .createTypeOrmResourceRequirementRepository(fixture.dataSource);
+  await requirements.replace(
+    fixture.activeContext,
+    core.createOfferingAssignmentPolicy({
+      organizationId: "organization-a",
+      serviceOfferingId: "offering-auto",
+      assignmentPolicy,
+    }),
+    [core.createResourceRequirement({
+      organizationId: "organization-a",
+      resourceRequirementId: "auto-resource",
+      serviceOfferingId: "offering-auto",
+      targetKind: "RESOURCE_POOL",
+      targetId: "auto-pool",
+      resourceCount: 1,
+      capacityUnitsPerResource: 1,
+      customerSelectionAllowed: false,
+      deferredPoolCapacity: 1,
+      eligibleResourceIds: resourceIds,
+    })],
+  );
+  await fixture.dataSource.getRepository("ReserbaseOccurrence").insert([
+    ["auto-occurrence-1", "2026-07-20T10:00:00.000Z"],
+    ["auto-occurrence-overlap-2", "2026-07-21T10:00:00.000Z"],
+    ["auto-occurrence-2", "2026-07-27T10:00:00.000Z"],
+  ].map(([occurrenceId, startInstant]) => ({
+    organizationId: "organization-a",
+    occurrenceId,
+    serviceOfferingId: "offering-auto",
+    scopeNodeId: "location",
+    startAt: new Date(startInstant as string),
+    endAt: new Date(new Date(startInstant as string).getTime() + 60 * 60_000),
+    timeZone: "UTC",
+    state: "PUBLISHED",
+    capacityState: "FINITE",
+    capacity: 2,
+    reservedQuantity: 0,
+  })));
+}
+
+function recordQueries(dataSource: DataSource) {
+  const queries: { parameters: unknown; sql: string }[] = [];
+  const originalCreateQueryRunner = dataSource.createQueryRunner
+    .bind(dataSource);
+  dataSource.createQueryRunner = ((mode) => {
+    const queryRunner = originalCreateQueryRunner(mode);
+    const originalQuery = queryRunner.query.bind(queryRunner);
+    queryRunner.query = (async (...arguments_: Parameters<typeof originalQuery>) => {
+      queries.push({
+        parameters: arguments_[1],
+        sql: String(arguments_[0]),
+      });
+      return originalQuery(...arguments_);
+    }) as typeof queryRunner.query;
+    return queryRunner;
+  }) as typeof dataSource.createQueryRunner;
+  return queries;
+}
+
+function canonicalPreSeriesTrace(
+  queries: readonly { parameters: unknown; sql: string }[],
+) {
+  const seriesInsert = queries.findIndex(({ sql }) => (
+    /INSERT INTO .*booking_series_booking_series/.test(sql)
+  ));
+  expect(seriesInsert).toBeGreaterThan(0);
+  return queries.slice(0, seriesInsert).filter(({ sql }) => (
+    [
+      "booking_series_resource_requirement",
+      "booking_series_resource_requirement_eligibility",
+      "booking_series_resource_pool",
+      "booking_series_resource_pool_membership",
+      "booking_series_resource\"",
+      "booking_series_schedule_rule",
+      "booking_series_schedule_exception",
+      "booking_series_occurrence",
+      "booking_series_inventory_guard",
+    ].some((tableName) => sql.includes(tableName))
+  )).map(({ parameters, sql }) => (
+    `${sql.replaceAll(/\s+/g, " ").trim()}|${JSON.stringify(parameters)}`
+  ));
+}
+
+function createInput(plan: SeriesPlan, occurrenceIds: readonly string[]) {
+  return {
+    auditEntryId: `${plan.bookingSeriesId}-audit`,
+    idempotencyKey: `${plan.bookingSeriesId}-key`,
+    series: plan,
+    bookings: occurrenceIds.map((occurrenceId, index) => (
+      booking(plan, index, occurrenceId)
+    )),
+  } as const;
+}
+
+describe("atomic booking series persistence", () => {
+  test("rolls back every fragment when one member conflicts", async () => {
+    const fixture = await createFixture();
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").update({
+      organizationId: "organization-a",
+      occurrenceId: "occurrence-2",
+    }, { reservedQuantity: 2 });
+    const plan = createPlan("series-conflict");
+    const input = createInput(plan, ["occurrence-1", "occurrence-2", "occurrence-3"]);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+
+    await expect(service.create(fixture.activeContext, input)).rejects
+      .toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
+      .count()).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .count()).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .count()).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ occurrenceId: "occurrence-1", reservedQuantity: 0 }),
+          expect.objectContaining({ occurrenceId: "occurrence-2", reservedQuantity: 2 }),
+          expect.objectContaining({ occurrenceId: "occurrence-3", reservedQuantity: 0 }),
+        ]),
+      );
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .count()).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
+      .count()).resolves.toBe(0);
+  });
+
+  test("replays an equivalent create and rejects conflicting key reuse", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-replay");
+    const input = createInput(plan, ["occurrence-1", "occurrence-2", "occurrence-3"]);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+
+    const created = await service.create(fixture.activeContext, input);
+    await expect(service.create(fixture.activeContext, input)).resolves.toEqual(created);
+    await expect(service.create(fixture.activeContext, {
+      ...input,
+      bookings: input.bookings.map((value, index) => index === 0
+        ? { ...value, partySize: 2 }
+        : value),
+    })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
+      .count()).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .count()).resolves.toBe(3);
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .count()).resolves.toBe(3);
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .count()).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
+      .count()).resolves.toBe(1);
+  });
+
+  test("plans and locks automatic assignments before writing the series", async () => {
+    const fixture = await createFixture();
+    await configureAutomaticSeries(fixture);
+    const queries = recordQueries(fixture.dataSource);
+    const plan = createAutomaticPlan("series-auto-locks");
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    const reversedBookings = [
+      automaticBooking(plan, 1),
+      automaticBooking(plan, 0),
+    ];
+
+    const input = {
+      auditEntryId: "audit-auto-locks",
+      idempotencyKey: "auto-locks",
+      series: plan,
+      bookings: reversedBookings,
+    } as const;
+    const created = await service.create(fixture.activeContext, input);
+    expect(created).toMatchObject({ status: 201 });
+
+    const seriesInsert = queries.findIndex(({ sql }) => (
+      /INSERT INTO .*booking_series_booking_series/.test(sql)
+    ));
+    expect(seriesInsert).toBeGreaterThan(0);
+    const beforeSeriesInsert = queries.slice(0, seriesInsert);
+    expect(beforeSeriesInsert.some(({ sql }) => (
+      sql.includes("booking_series_resource_requirement")
+    ))).toBe(true);
+    expect(beforeSeriesInsert.some(({ sql }) => (
+      sql.includes("booking_series_schedule_rule")
+    ))).toBe(true);
+    expect(beforeSeriesInsert.some(({ parameters, sql }) => (
+      sql.includes("booking_series_inventory_guard")
+      && JSON.stringify(parameters).includes("RESOURCE")
+      && JSON.stringify(parameters).includes("auto-a")
+    ))).toBe(true);
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            bookingId: "series-auto-locks-booking-1",
+            resourceRequirementId: "auto-resource",
+            targetKind: "RESOURCE",
+            targetId: "auto-a",
+          }),
+          expect.objectContaining({
+            bookingId: "series-auto-locks-booking-2",
+            resourceRequirementId: "auto-resource",
+            targetKind: "RESOURCE",
+            targetId: "auto-a",
+          }),
+        ]),
+      );
+    await fixture.dataSource.getRepository(
+      "ReserbaseOfferingAssignmentPolicy",
+    ).delete({
+      organizationId: "organization-a",
+      serviceOfferingId: "offering-auto",
+    });
+    await expect(service.create(fixture.activeContext, input)).resolves
+      .toEqual(created);
+
+    const forwardFixture = await createFixture();
+    await configureAutomaticSeries(forwardFixture);
+    const forwardQueries = recordQueries(forwardFixture.dataSource);
+    const forwardPlan = createAutomaticPlan("series-auto-locks");
+    await serviceFactory()({ dataSource: forwardFixture.dataSource }).create(
+      forwardFixture.activeContext,
+      {
+        auditEntryId: "audit-auto-locks",
+        idempotencyKey: "auto-locks",
+        series: forwardPlan,
+        bookings: [
+          automaticBooking(forwardPlan, 0),
+          automaticBooking(forwardPlan, 1),
+        ],
+      },
+    );
+    expect(canonicalPreSeriesTrace(queries)).toEqual(
+      canonicalPreSeriesTrace(forwardQueries),
+    );
+  });
+
+  test("rejects malformed cross-tenant members before catalog preflight", async () => {
+    const fixture = await createFixture();
+    await configureAutomaticSeries(fixture);
+    const queries = recordQueries(fixture.dataSource);
+    const plan = createAutomaticPlan("series-cross-tenant", 2);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+
+    await expect(service.create(fixture.activeContext, {
+      auditEntryId: "audit-cross-tenant",
+      idempotencyKey: "cross-tenant",
+      series: plan,
+      bookings: [
+        automaticBooking(plan, 0),
+        {
+          ...automaticBooking(plan, 1),
+          organizationId: "organization-b",
+        },
+      ],
+    })).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    expect(queries.some(({ sql }) => (
+      sql.includes("booking_series_resource_requirement")
+    ))).toBe(false);
+    expect(queries.some(({ parameters, sql }) => (
+      sql.includes("booking_series_resource_requirement")
+      && JSON.stringify(parameters).includes("organization-b")
+    ))).toBe(false);
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
+      .count()).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
+      .count()).resolves.toBe(0);
+  });
+
+  test("jointly assigns overlapping series members across available resources", async () => {
+    const fixture = await createFixture();
+    await configureAutomaticSeries(fixture);
+    const plan = createOverlappingAutomaticPlan("series-auto-joint");
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+
+    await expect(service.create(fixture.activeContext, {
+      auditEntryId: "audit-auto-joint",
+      idempotencyKey: "auto-joint",
+      series: plan,
+      bookings: [
+        automaticBooking(plan, 0, "auto-occurrence-1"),
+        automaticBooking(plan, 1, "auto-occurrence-overlap-2"),
+      ],
+    })).resolves.toMatchObject({ status: 201 });
+
+    const allocations = await fixture.dataSource.getRepository(
+      "ReserbaseBookingAllocation",
+    ).find({
+      where: { organizationId: "organization-a" },
+      order: { bookingId: "ASC" },
+    });
+    expect(allocations.map(({ targetId }) => targetId)).toEqual([
+      "auto-a",
+      "auto-b",
+    ]);
+  });
+
+  test("rolls back every member when planned automatic allocations exceed capacity", async () => {
+    const fixture = await createFixture();
+    await configureAutomaticSeries(fixture, ["auto-a"]);
+    const plan = createOverlappingAutomaticPlan("series-auto-aggregate-conflict");
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+
+    await expect(service.create(fixture.activeContext, {
+      auditEntryId: "audit-auto-aggregate-conflict",
+      idempotencyKey: "auto-aggregate-conflict",
+      series: plan,
+      bookings: [
+        automaticBooking(plan, 0, "auto-occurrence-1"),
+        automaticBooking(plan, 1, "auto-occurrence-overlap-2"),
+      ],
+    })).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            occurrenceId: "auto-occurrence-1",
+            reservedQuantity: 0,
+          }),
+          expect.objectContaining({
+            occurrenceId: "auto-occurrence-overlap-2",
+            reservedQuantity: 0,
+          }),
+        ]),
+      );
+  });
+
+  test.each([
+    "ASSIGN_AT_APPROVAL",
+    "MANUAL_ASSIGNMENT",
+  ] as const)(
+    "preserves %s pending assignment in an occurrence replacement",
+    async (assignmentPolicy) => {
+      const fixture = await createFixture();
+      await configureAutomaticSeries(
+        fixture,
+        ["auto-a"],
+        assignmentPolicy,
+      );
+      const plan = createAutomaticPlan(
+        `series-pending-occurrence-${assignmentPolicy.toLowerCase()}`,
+        1,
+      );
+      const service = serviceFactory()({ dataSource: fixture.dataSource });
+      await service.create(fixture.activeContext, {
+        auditEntryId: `audit-create-pending-occurrence-${assignmentPolicy}`,
+        idempotencyKey: `create-pending-occurrence-${assignmentPolicy}`,
+        series: plan,
+        bookings: [automaticBooking(
+          plan,
+          0,
+          "auto-occurrence-1",
+          assignmentPolicy,
+        )],
+      });
+      const replacementId = `pending-occurrence-${assignmentPolicy.toLowerCase()}-new`;
+
+      await expect(service.editOccurrence(fixture.activeContext, {
+        auditEntryId: `audit-pending-occurrence-${assignmentPolicy}`,
+        bookingSeriesId: plan.bookingSeriesId,
+        changedInstant: "2026-07-16T01:00:00.000Z",
+        idempotencyKey: `pending-occurrence-${assignmentPolicy}`,
+        occurrenceAuditEntryId: `audit-pending-occurrence-override-${assignmentPolicy}`,
+        overrideId: `override-pending-occurrence-${assignmentPolicy}`,
+        recurrenceId: plan.occurrences[0]!.recurrenceId,
+        replacement: pendingAssignmentReplacement(
+          plan,
+          0,
+          replacementId,
+          "auto-occurrence-1",
+          assignmentPolicy,
+        ),
+      })).resolves.toMatchObject({ status: 200 });
+
+      await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+        .findOneByOrFail({
+          organizationId: "organization-a",
+          bookingId: replacementId,
+        })).resolves.toMatchObject({
+          status: "PENDING",
+          unmetRequirements: JSON.stringify(["auto-resource"]),
+        });
+      const allocations = await fixture.dataSource.getRepository(
+        "ReserbaseBookingAllocation",
+      ).findBy({
+        organizationId: "organization-a",
+        bookingId: replacementId,
+      });
+      if (assignmentPolicy === "ASSIGN_AT_APPROVAL") {
+        expect(allocations).toEqual([
+          expect.objectContaining({
+            resourceRequirementId: "auto-resource",
+            targetKind: "RESOURCE_POOL",
+            targetId: "auto-pool",
+          }),
+        ]);
+      } else {
+        expect(allocations).toEqual([]);
+      }
+      await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+        .findOneByOrFail({
+          organizationId: "organization-a",
+          occurrenceId: "auto-occurrence-1",
+        })).resolves.toMatchObject({ reservedQuantity: 1 });
+    },
+  );
+
+  test.each([
+    "ASSIGN_AT_APPROVAL",
+    "MANUAL_ASSIGNMENT",
+  ] as const)(
+    "preserves %s pending assignment across a whole-series replacement",
+    async (assignmentPolicy) => {
+      const fixture = await createFixture();
+      await configureAutomaticSeries(
+        fixture,
+        ["auto-a"],
+        assignmentPolicy,
+      );
+      const plan = createAutomaticPlan(
+        `series-pending-whole-${assignmentPolicy.toLowerCase()}`,
+        2,
+      );
+      const service = serviceFactory()({ dataSource: fixture.dataSource });
+      await service.create(fixture.activeContext, {
+        auditEntryId: `audit-create-pending-whole-${assignmentPolicy}`,
+        idempotencyKey: `create-pending-whole-${assignmentPolicy}`,
+        series: plan,
+        bookings: [
+          automaticBooking(
+            plan,
+            0,
+            "auto-occurrence-1",
+            assignmentPolicy,
+          ),
+          automaticBooking(
+            plan,
+            1,
+            "auto-occurrence-2",
+            assignmentPolicy,
+          ),
+        ],
+      });
+      const replacementIds = [
+        `pending-whole-${assignmentPolicy.toLowerCase()}-new-1`,
+        `pending-whole-${assignmentPolicy.toLowerCase()}-new-2`,
+      ];
+
+      await expect(service.editWhole(fixture.activeContext, {
+        auditEntryId: `audit-pending-whole-${assignmentPolicy}`,
+        bookingSeriesId: plan.bookingSeriesId,
+        changedInstant: "2026-07-16T01:00:00.000Z",
+        durationMinutes: 60,
+        idempotencyKey: `pending-whole-${assignmentPolicy}`,
+        replacements: replacementIds.map((bookingId, index) => (
+          pendingAssignmentReplacement(
+            plan,
+            index,
+            bookingId,
+            `auto-occurrence-${index + 1}`,
+            assignmentPolicy,
+          )
+        )),
+      })).resolves.toMatchObject({ status: 200 });
+
+      const replacementRows = await fixture.dataSource.getRepository(
+        "ReserbaseBooking",
+      ).find({
+        where: {
+          organizationId: "organization-a",
+          bookingId: In(replacementIds),
+        },
+        order: { bookingId: "ASC" },
+      });
+      expect(replacementRows).toHaveLength(2);
+      expect(replacementRows).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          status: "PENDING",
+          unmetRequirements: JSON.stringify(["auto-resource"]),
+        }),
+        expect.objectContaining({
+          status: "PENDING",
+          unmetRequirements: JSON.stringify(["auto-resource"]),
+        }),
+      ]));
+      const allocationRows = await fixture.dataSource.getRepository(
+        "ReserbaseBookingAllocation",
+      ).find({
+        where: {
+          organizationId: "organization-a",
+          bookingId: In(replacementIds),
+        },
+      });
+      if (assignmentPolicy === "ASSIGN_AT_APPROVAL") {
+        expect(allocationRows).toHaveLength(2);
+        expect(allocationRows.every(({ targetKind, targetId }) => (
+          targetKind === "RESOURCE_POOL" && targetId === "auto-pool"
+        ))).toBe(true);
+      } else {
+        expect(allocationRows).toEqual([]);
+      }
+    },
+  );
+
+  test("plans pending and concrete whole-series replacements per member", async () => {
+    const fixture = await createFixture();
+    await configureAutomaticSeries(
+      fixture,
+      ["auto-a"],
+      "ASSIGN_AT_APPROVAL",
+    );
+    const plan = createAutomaticPlan("series-mixed-assignment-phase", 2);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(fixture.activeContext, {
+      auditEntryId: "audit-create-mixed-assignment-phase",
+      idempotencyKey: "create-mixed-assignment-phase",
+      series: plan,
+      bookings: [
+        automaticBooking(
+          plan,
+          0,
+          "auto-occurrence-1",
+          "ASSIGN_AT_APPROVAL",
+        ),
+        automaticBooking(
+          plan,
+          1,
+          "auto-occurrence-2",
+          "ASSIGN_AT_APPROVAL",
+        ),
+      ],
+    });
+    await fixture.dataSource.getRepository("ReserbaseBooking").update({
+      organizationId: "organization-a",
+      bookingId: `${plan.bookingSeriesId}-booking-2`,
+    }, {
+      status: "CONFIRMED",
+      unmetRequirements: JSON.stringify([]),
+    });
+    await fixture.dataSource.getRepository("ReserbaseBookingAllocation").update({
+      organizationId: "organization-a",
+      bookingId: `${plan.bookingSeriesId}-booking-2`,
+    }, {
+      targetKind: "RESOURCE",
+      targetId: "auto-a",
+    });
+    const pendingReplacement = pendingAssignmentReplacement(
+      plan,
+      0,
+      "mixed-assignment-pending-new",
+      "auto-occurrence-1",
+      "ASSIGN_AT_APPROVAL",
+    );
+    const concreteTemplate = pendingAssignmentReplacement(
+      plan,
+      1,
+      "mixed-assignment-concrete-new",
+      "auto-occurrence-2",
+      "ASSIGN_AT_APPROVAL",
+    );
+    const concreteReplacement = {
+      ...concreteTemplate,
+      allocations: core.createInventoryAllocationInputs(
+        concreteTemplate.allocations.map((allocation) => ({
+          ...allocation,
+          targetKind: "RESOURCE",
+          targetId: "auto-a",
+        })),
+      ),
+    };
+
+    await expect(service.editWhole(fixture.activeContext, {
+      auditEntryId: "audit-mixed-assignment-phase",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      durationMinutes: 60,
+      idempotencyKey: "mixed-assignment-phase",
+      replacements: [pendingReplacement, concreteReplacement],
+    })).resolves.toMatchObject({ status: 200 });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "mixed-assignment-pending-new",
+      })).resolves.toMatchObject({
+        status: "PENDING",
+        unmetRequirements: JSON.stringify(["auto-resource"]),
+      });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "mixed-assignment-pending-new",
+      })).resolves.toMatchObject({ targetKind: "RESOURCE_POOL" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "mixed-assignment-concrete-new",
+      })).resolves.toMatchObject({
+        status: "CONFIRMED",
+        unmetRequirements: JSON.stringify([]),
+      });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "mixed-assignment-concrete-new",
+      })).resolves.toMatchObject({
+        targetKind: "RESOURCE",
+        targetId: "auto-a",
+      });
+  });
+
+  test("admits exactly one concurrent series for the same limited resource", async () => {
+    const fixture = await createFixture();
+    await configureAutomaticSeries(fixture, ["auto-a"]);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    const planA = createAutomaticPlan("series-concurrent-a", 1);
+    const planB = createAutomaticPlan("series-concurrent-b", 1);
+    const outcomes = await Promise.allSettled([
+      service.create(fixture.activeContext, {
+        auditEntryId: "audit-concurrent-a",
+        idempotencyKey: "concurrent-a",
+        series: planA,
+        bookings: [automaticBooking(planA, 0)],
+      }),
+      service.create(fixture.activeContext, {
+        auditEntryId: "audit-concurrent-b",
+        idempotencyKey: "concurrent-b",
+        series: planB,
+        bookings: [automaticBooking(planB, 0)],
+      }),
+    ]);
+
+    expect(outcomes.map((outcome) => outcome.status === "fulfilled"
+      ? { status: outcome.status }
+      : {
+          status: outcome.status,
+          code: (outcome.reason as { code?: unknown }).code,
+          message: (outcome.reason as { message?: unknown }).message,
+        }).sort((left, right) => left.status.localeCompare(right.status)))
+      .toEqual([
+        { status: "fulfilled" },
+        {
+          status: "rejected",
+          code: "INVENTORY_CAPACITY_CONFLICT",
+          message: "Requested inventory capacity is unavailable.",
+        },
+      ]);
+    expect(outcomes.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    const rejected = outcomes.filter((outcome): outcome is PromiseRejectedResult => (
+      outcome.status === "rejected"
+    ));
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.reason).toMatchObject({
+      code: "INVENTORY_CAPACITY_CONFLICT",
+    });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(1);
+  });
+
+  test("retries the complete operation without duplicate state or audit", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-retry");
+    const input = createInput(plan, ["occurrence-1", "occurrence-2", "occurrence-3"]);
+    let probes = 0;
+    const service = serviceFactory()({
+      dataSource: fixture.dataSource,
+      retryOptions: {
+        baseDelayMilliseconds: 0,
+        delay: async () => undefined,
+        random: () => 0,
+      },
+      async transactionProbe({ attempt }) {
+        probes += 1;
+        if (attempt === 1) {
+          throw Object.assign(new Error("serialization failure"), {
+            code: "40001",
+          });
+        }
+      },
+    });
+
+    await expect(service.create(fixture.activeContext, input)).resolves
+      .toMatchObject({ status: 201 });
+    expect(probes).toBe(2);
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
+      .count()).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .count()).resolves.toBe(3);
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .count()).resolves.toBe(3);
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .count()).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
+      .count()).resolves.toBe(1);
+  });
+
+  test("replaces one occurrence booking and inventory without rewriting neighbors", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-occurrence-replacement");
+    const input = createInput(plan, ["occurrence-1", "occurrence-2", "occurrence-3"]);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(fixture.activeContext, input);
+    const recurrenceId = plan.occurrences[1]!.recurrenceId;
+
+    await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-replace-occurrence",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "replace-occurrence",
+      occurrenceAuditEntryId: "audit-replace-override",
+      overrideId: "override-replacement",
+      recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        1,
+        "series-occurrence-replacement-booking-new",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-occurrence-replacement-booking-2",
+      })).resolves.toMatchObject({
+        occurrenceId: "occurrence-2",
+        recurrenceId,
+        status: "CANCELLED",
+      });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-occurrence-replacement-booking-new",
+      })).resolves.toMatchObject({
+        bookingSeriesId: plan.bookingSeriesId,
+        occurrenceId: "occurrence-4",
+        recurrenceId,
+        status: "CONFIRMED",
+      });
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ occurrenceId: "occurrence-1", reservedQuantity: 1 }),
+          expect.objectContaining({ occurrenceId: "occurrence-2", reservedQuantity: 0 }),
+          expect.objectContaining({ occurrenceId: "occurrence-3", reservedQuantity: 1 }),
+          expect.objectContaining({ occurrenceId: "occurrence-4", reservedQuantity: 1 }),
+        ]),
+      );
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-occurrence-replacement-booking-new",
+      })).resolves.toMatchObject({
+        allocationStartAt: new Date("2026-08-10T10:00:00.000Z"),
+        allocationEndAt: new Date("2026-08-10T11:00:00.000Z"),
+      });
+  });
+
+  test("replaces against the same finite occurrence without self-conflict", async () => {
+    const fixture = await createFixture();
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").update({
+      organizationId: "organization-a",
+      occurrenceId: "occurrence-1",
+    }, { capacity: 1 });
+    await fixture.dataSource.getRepository("ReserbaseResource").update({
+      organizationId: "organization-a",
+      resourceId: "classroom",
+    }, { capacityState: "UNLIMITED", capacityValue: null });
+    const plan = createPlan("series-same-occurrence", 1);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1"]),
+    );
+
+    await expect(service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-same-occurrence",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "same-occurrence",
+      occurrenceAuditEntryId: "audit-same-occurrence-override",
+      overrideId: "override-same-occurrence",
+      recurrenceId: plan.occurrences[0]!.recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        0,
+        "series-same-occurrence-booking-new",
+        "occurrence-1",
+        "2026-07-20T10:00:00.000Z",
+      ),
+    })).resolves.toMatchObject({ status: 200 });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        occurrenceId: "occurrence-1",
+      })).resolves.toMatchObject({ reservedQuantity: 1 });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(2);
+  });
+
+  test("replaces on the same capacity-one resource without self-conflict", async () => {
+    const fixture = await createFixture();
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").update({
+      organizationId: "organization-a",
+      occurrenceId: "occurrence-1",
+    }, { capacityState: "UNLIMITED", capacity: null, reservedQuantity: null });
+    await fixture.dataSource.getRepository("ReserbaseResource").update({
+      organizationId: "organization-a",
+      resourceId: "classroom",
+    }, { capacityValue: 1 });
+    const plan = createPlan("series-same-resource", 1);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1"]),
+    );
+
+    await expect(service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-same-resource",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "same-resource",
+      occurrenceAuditEntryId: "audit-same-resource-override",
+      overrideId: "override-same-resource",
+      recurrenceId: plan.occurrences[0]!.recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        0,
+        "series-same-resource-booking-new",
+        "occurrence-1",
+        "2026-07-20T10:00:00.000Z",
+      ),
+    })).resolves.toMatchObject({ status: 200 });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(2);
+  });
+
+  test("derives protected replacement state and ignores injected fields", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-protected-replacement", 1);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    const input = createInput(plan, ["occurrence-1"]);
+    await service.create(fixture.activeContext, {
+      ...input,
+      bookings: [{
+        ...input.bookings[0]!,
+        partySize: 2,
+        participantIds: ["customer", "participant"],
+        priceSnapshot: { amountMinor: 2_500, currency: "USD" },
+        externalIdentifiers: { order: "order-1" },
+        metadata: { intake: "preserved" },
+      }],
+    });
+    const replacement = {
+      ...replacementBooking(
+        plan,
+        0,
+        "series-protected-replacement-booking-new",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+      organizationId: "organization-b",
+      createdByPrincipalId: "outsider",
+      participantIds: ["outsider"],
+      partySize: 1,
+      serviceOfferingId: "offering-forged",
+      scopeNodeId: "other-location",
+      bookingSeriesId: "series-forged",
+      recurrenceId: "recurrence-forged",
+      policySnapshot: core.createBookingLifecyclePolicySnapshot({
+        ...policy(),
+        cancellationCutoffMinutes: 999,
+      }),
+      priceSnapshot: { amountMinor: 0, currency: "USD" },
+      unmetRequirements: ["forged"],
+      holdExpiresInstant: "2026-07-16T01:05:00.000Z",
+      externalIdentifiers: { order: "forged" },
+      metadata: { intake: "changed" },
+      createdInstant: "2026-07-01T00:00:00.000Z",
+    } as unknown as SeriesReplacement;
+
+    const edited = await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-protected-replacement",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "protected-replacement",
+      occurrenceAuditEntryId: "audit-protected-replacement-override",
+      overrideId: "override-protected-replacement",
+      recurrenceId: plan.occurrences[0]!.recurrenceId,
+      replacement,
+    });
+    await expect(service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-protected-replacement",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "protected-replacement",
+      occurrenceAuditEntryId: "audit-protected-replacement-override",
+      overrideId: "override-protected-replacement",
+      recurrenceId: plan.occurrences[0]!.recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        0,
+        "series-protected-replacement-booking-new",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    })).resolves.toEqual(edited);
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-protected-replacement-booking-new",
+      })).resolves.toMatchObject({
+        createdByPrincipalId: "customer",
+        serviceOfferingId: "offering-fixed",
+        scopeNodeId: "location",
+        bookingSeriesId: plan.bookingSeriesId,
+        recurrenceId: plan.occurrences[0]!.recurrenceId,
+        partySize: 2,
+        participantIds: JSON.stringify(["customer", "participant"]),
+        policySnapshot: JSON.stringify(policy()),
+        priceSnapshot: JSON.stringify({ amountMinor: 2_500, currency: "USD" }),
+        unmetRequirements: JSON.stringify([]),
+        holdExpiresAt: null,
+        externalIdentifiers: JSON.stringify({ order: "order-1" }),
+        metadata: JSON.stringify({ intake: "preserved" }),
+        createdAt: new Date("2026-07-16T01:00:00.000Z"),
+      });
+  });
+
+  test("preserves satisfied lifecycle requirements in replacement history", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-satisfied-requirement", 1);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    const input = createInput(plan, ["occurrence-1"]);
+    const lifecyclePolicy = core.createBookingLifecyclePolicySnapshot({
+      ...policy(),
+      approvalRequirementId: "approval",
+      approvalRule: "MANAGER",
+    });
+    await service.create(fixture.activeContext, {
+      ...input,
+      bookings: [{
+        ...input.bookings[0]!,
+        policySnapshot: lifecyclePolicy,
+        unmetRequirements: ["approval"],
+      }],
+    });
+    await fixture.dataSource.getRepository("ReserbaseBooking").update({
+      organizationId: "organization-a",
+      bookingId: "series-satisfied-requirement-booking-1",
+    }, {
+      status: "CONFIRMED",
+      unmetRequirements: JSON.stringify([]),
+      updatedAt: new Date("2026-07-16T00:30:00.000Z"),
+    });
+
+    await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-satisfied-requirement",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "satisfied-requirement",
+      occurrenceAuditEntryId: "audit-satisfied-requirement-override",
+      overrideId: "override-satisfied-requirement",
+      recurrenceId: plan.occurrences[0]!.recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        0,
+        "series-satisfied-requirement-booking-new",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-satisfied-requirement-booking-new",
+      })).resolves.toMatchObject({
+        status: "CONFIRMED",
+        policySnapshot: JSON.stringify(lifecyclePolicy),
+        unmetRequirements: JSON.stringify([]),
+      });
+  });
+
+  test("uses rescheduling cutoff and never cancellation cutoff for replacement", async () => {
+    const fixture = await createFixture();
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    const allowedPlan = createPlan("series-cancellation-cutoff", 1);
+    const allowed = createInput(allowedPlan, ["occurrence-1"]);
+    await service.create(fixture.activeContext, {
+      ...allowed,
+      bookings: [{
+        ...allowed.bookings[0]!,
+        policySnapshot: core.createBookingLifecyclePolicySnapshot({
+          ...policy(),
+          cancellationCutoffMinutes: 100_000,
+          reschedulingCutoffMinutes: 0,
+        }),
+      }],
+    });
+    await expect(service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-cancellation-cutoff",
+      bookingSeriesId: allowedPlan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "cancellation-cutoff",
+      occurrenceAuditEntryId: "audit-cancellation-cutoff-override",
+      overrideId: "override-cancellation-cutoff",
+      recurrenceId: allowedPlan.occurrences[0]!.recurrenceId,
+      replacement: replacementBooking(
+        allowedPlan,
+        0,
+        "series-cancellation-cutoff-booking-new",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    })).resolves.toMatchObject({ status: 200 });
+
+    const rejectedPlan = createPlan(
+      "series-rescheduling-cutoff",
+      1,
+      "2026-07-27",
+    );
+    const rejected = createInput(rejectedPlan, ["occurrence-2"]);
+    await service.create(fixture.activeContext, {
+      ...rejected,
+      bookings: [{
+        ...rejected.bookings[0]!,
+        policySnapshot: core.createBookingLifecyclePolicySnapshot({
+          ...policy(),
+          cancellationCutoffMinutes: null,
+          reschedulingCutoffMinutes: 100_000,
+        }),
+      }],
+    });
+    await expect(service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-rescheduling-cutoff",
+      bookingSeriesId: rejectedPlan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "rescheduling-cutoff",
+      occurrenceAuditEntryId: "audit-rescheduling-cutoff-override",
+      overrideId: "override-rescheduling-cutoff",
+      recurrenceId: rejectedPlan.occurrences[0]!.recurrenceId,
+      replacement: replacementBooking(
+        rejectedPlan,
+        0,
+        "series-rescheduling-cutoff-booking-new",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    })).rejects.toThrow(/reschedulingCutoffMinutes/);
+  });
+
+  test("rejects a replacement that begins before the operation instant", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-replacement-past", 1);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1"]),
+    );
+
+    await expect(service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-replacement-past",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-21T00:00:00.000Z",
+      idempotencyKey: "replacement-past",
+      occurrenceAuditEntryId: "audit-replacement-past-override",
+      overrideId: "override-replacement-past",
+      recurrenceId: plan.occurrences[0]!.recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        0,
+        "series-replacement-past-booking-new",
+        "occurrence-1",
+        "2026-07-20T10:00:00.000Z",
+      ),
+    })).rejects.toThrow(/must not precede the reschedule instant/);
+  });
+
+  test("excludes one occurrence and releases its inventory", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-occurrence-exclusion");
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1", "occurrence-2", "occurrence-3"]),
+    );
+    const recurrenceId = plan.occurrences[1]!.recurrenceId;
+
+    await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-exclude-occurrence",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "exclude-occurrence",
+      occurrenceAuditEntryId: "audit-exclude-override",
+      overrideId: "override-exclusion",
+      recurrenceId,
+      replacement: null,
+    });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-occurrence-exclusion-booking-2",
+      })).resolves.toMatchObject({ status: "CANCELLED" });
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        occurrenceId: "occurrence-2",
+      })).resolves.toMatchObject({ reservedQuantity: 0 });
+    await expect(fixture.dataSource.getRepository(
+      "ReserbaseBookingOccurrenceOverride",
+    ).findOneByOrFail({
+      organizationId: "organization-a",
+      overrideId: "override-exclusion",
+    })).resolves.toMatchObject({ kind: "EXCLUSION", recurrenceId });
+  });
+
+  test("rolls back an occurrence replacement when target inventory conflicts", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-occurrence-rollback");
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1", "occurrence-2", "occurrence-3"]),
+    );
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").update({
+      organizationId: "organization-a",
+      occurrenceId: "occurrence-4",
+    }, { reservedQuantity: 2 });
+    const recurrenceId = plan.occurrences[1]!.recurrenceId;
+
+    await expect(service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-replace-conflict",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "replace-conflict",
+      occurrenceAuditEntryId: "audit-replace-conflict-override",
+      overrideId: "override-conflict",
+      recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        1,
+        "series-occurrence-rollback-booking-new",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    })).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-occurrence-rollback-booking-2",
+      })).resolves.toMatchObject({ status: "CONFIRMED" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(3);
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ occurrenceId: "occurrence-2", reservedQuantity: 1 }),
+          expect.objectContaining({ occurrenceId: "occurrence-4", reservedQuantity: 2 }),
+        ]),
+      );
+    await expect(fixture.dataSource.getRepository(
+      "ReserbaseBookingOccurrenceOverride",
+    ).countBy({ organizationId: "organization-a" })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(1);
+  });
+
+  test("rolls back replacement when another booking owns target capacity", async () => {
+    const fixture = await createFixture();
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").update({
+      organizationId: "organization-a",
+      occurrenceId: "occurrence-1",
+    }, { capacityState: "UNLIMITED", capacity: null, reservedQuantity: null });
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").update({
+      organizationId: "organization-a",
+      occurrenceId: "occurrence-4",
+    }, { capacityState: "UNLIMITED", capacity: null, reservedQuantity: null });
+    await fixture.dataSource.getRepository("ReserbaseResource").update({
+      organizationId: "organization-a",
+      resourceId: "classroom",
+    }, { capacityValue: 1 });
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    const originalPlan = createPlan("series-external-resource-conflict", 1);
+    await service.create(
+      fixture.activeContext,
+      createInput(originalPlan, ["occurrence-1"]),
+    );
+    const blockerPlan = createPlan(
+      "series-external-resource-blocker",
+      1,
+      "2026-08-10",
+    );
+    await service.create(
+      fixture.activeContext,
+      createInput(blockerPlan, ["occurrence-4"]),
+    );
+
+    await expect(service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-external-resource-conflict",
+      bookingSeriesId: originalPlan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "external-resource-conflict",
+      occurrenceAuditEntryId: "audit-external-resource-conflict-override",
+      overrideId: "override-external-resource-conflict",
+      recurrenceId: originalPlan.occurrences[0]!.recurrenceId,
+      replacement: replacementBooking(
+        originalPlan,
+        0,
+        "series-external-resource-conflict-booking-new",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    })).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            bookingId: "series-external-resource-conflict-booking-1",
+            status: "CONFIRMED",
+          }),
+          expect.objectContaining({
+            bookingId: "series-external-resource-blocker-booking-1",
+            status: "CONFIRMED",
+          }),
+        ]),
+      );
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(2);
+    await expect(fixture.dataSource.getRepository(
+      "ReserbaseBookingOccurrenceOverride",
+    ).countBy({ organizationId: "organization-a" })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(2);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(2);
+  });
+
+  test("replays an occurrence edit and rejects conflicting key reuse without mutation", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-edit-replay", 1);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1"]),
+    );
+    const recurrenceId = plan.occurrences[0]!.recurrenceId;
+    const edit = {
+      auditEntryId: "audit-edit-replay",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "edit-replay",
+      occurrenceAuditEntryId: "audit-edit-replay-override",
+      overrideId: "override-edit-replay",
+      recurrenceId,
+      replacement: null,
+    } as const;
+
+    const edited = await service.editOccurrence(fixture.activeContext, edit);
+    await expect(service.editOccurrence(fixture.activeContext, edit)).resolves
+      .toEqual(edited);
+    await expect(service.editOccurrence(fixture.activeContext, {
+      ...edit,
+      replacement: replacementBooking(
+        plan,
+        0,
+        "series-edit-replay-booking-new",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-edit-replay-booking-1",
+      })).resolves.toMatchObject({ status: "CANCELLED" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository(
+      "ReserbaseBookingOccurrenceOverride",
+    ).countBy({ organizationId: "organization-a" })).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        occurrenceId: "occurrence-1",
+      })).resolves.toMatchObject({ reservedQuantity: 0 });
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(3);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(2);
+  });
+
+  test("replaces the current projection across repeated edits of one recurrence", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-edit-current", 1);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1"]),
+    );
+    const recurrenceId = plan.occurrences[0]!.recurrenceId;
+
+    await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-edit-current-first",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "edit-current-first",
+      occurrenceAuditEntryId: "audit-edit-current-first-override",
+      overrideId: "override-edit-current-first",
+      recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        0,
+        "series-edit-current-booking-first",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    });
+    await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-edit-current-second",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T02:00:00.000Z",
+      idempotencyKey: "edit-current-second",
+      occurrenceAuditEntryId: "audit-edit-current-second-override",
+      overrideId: "override-edit-current-second",
+      recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        0,
+        "series-edit-current-booking-second",
+        "occurrence-5",
+        "2026-08-17T10:00:00.000Z",
+      ),
+    });
+    await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-edit-current-third",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T03:00:00.000Z",
+      idempotencyKey: "edit-current-third",
+      occurrenceAuditEntryId: "audit-edit-current-third-override",
+      overrideId: "override-edit-current-third",
+      recurrenceId,
+      replacement: null,
+    });
+
+    await expect(fixture.dataSource.getRepository(
+      "ReserbaseBookingOccurrenceOverride",
+    ).findBy({
+      organizationId: "organization-a",
+      bookingSeriesId: plan.bookingSeriesId,
+    })).resolves.toEqual([
+      expect.objectContaining({
+        kind: "EXCLUSION",
+        overrideId: "override-edit-current-third",
+        recurrenceId,
+      }),
+    ]);
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking").find({
+      where: {
+        organizationId: "organization-a",
+        bookingSeriesId: plan.bookingSeriesId,
+      },
+      order: { bookingId: "ASC" },
+    })).resolves.toEqual([
+      expect.objectContaining({
+        bookingId: "series-edit-current-booking-1",
+        status: "CANCELLED",
+      }),
+      expect.objectContaining({
+        bookingId: "series-edit-current-booking-first",
+        status: "CANCELLED",
+      }),
+      expect.objectContaining({
+        bookingId: "series-edit-current-booking-second",
+        status: "CANCELLED",
+      }),
+    ]);
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ occurrenceId: "occurrence-1", reservedQuantity: 0 }),
+          expect.objectContaining({ occurrenceId: "occurrence-4", reservedQuantity: 0 }),
+          expect.objectContaining({ occurrenceId: "occurrence-5", reservedQuantity: 0 }),
+        ]),
+      );
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        auditEntryId: "audit-edit-current-third-override",
+      })).resolves.toMatchObject({
+        targetId: "override-edit-current-third",
+        targetType: "booking_occurrence_override",
+      });
+  });
+
+  test("rolls back a conflicting second edit of one recurrence", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-edit-current-rollback", 1);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1"]),
+    );
+    const recurrenceId = plan.occurrences[0]!.recurrenceId;
+    await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-current-rollback-first",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "current-rollback-first",
+      occurrenceAuditEntryId: "audit-current-rollback-first-override",
+      overrideId: "override-current-rollback-first",
+      recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        0,
+        "series-edit-current-rollback-first",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    });
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").update({
+      organizationId: "organization-a",
+      occurrenceId: "occurrence-5",
+    }, { reservedQuantity: 2 });
+
+    await expect(service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-current-rollback-second",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T02:00:00.000Z",
+      idempotencyKey: "current-rollback-second",
+      occurrenceAuditEntryId: "audit-current-rollback-second-override",
+      overrideId: "override-current-rollback-second",
+      recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        0,
+        "series-edit-current-rollback-second",
+        "occurrence-5",
+        "2026-08-17T10:00:00.000Z",
+      ),
+    })).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+
+    await expect(fixture.dataSource.getRepository(
+      "ReserbaseBookingOccurrenceOverride",
+    ).findOneByOrFail({
+      organizationId: "organization-a",
+      bookingSeriesId: plan.bookingSeriesId,
+    })).resolves.toMatchObject({
+      kind: "REPLACEMENT",
+      overrideId: "override-current-rollback-first",
+      recurrenceId,
+    });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-edit-current-rollback-first",
+      })).resolves.toMatchObject({ status: "CONFIRMED" });
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ occurrenceId: "occurrence-4", reservedQuantity: 1 }),
+          expect.objectContaining({ occurrenceId: "occurrence-5", reservedQuantity: 2 }),
+        ]),
+      );
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(3);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(2);
+  });
+
+  test("replaces every active member in one whole-series edit", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-whole-replacement", 2);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1", "occurrence-2"]),
+    );
+    const replacements = [
+      replacementBooking(
+        plan,
+        0,
+        "series-whole-replacement-booking-new-1",
+        "occurrence-7",
+        "2026-08-31T10:00:00.000Z",
+        45,
+      ),
+      replacementBooking(
+        plan,
+        1,
+        "series-whole-replacement-booking-new-2",
+        "occurrence-8",
+        "2026-09-07T10:00:00.000Z",
+        45,
+      ),
+    ];
+
+    await service.editWhole(fixture.activeContext, {
+      auditEntryId: "audit-whole-replacement",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      durationMinutes: 45,
+      idempotencyKey: "whole-replacement",
+      replacements,
+    });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            bookingId: "series-whole-replacement-booking-1",
+            status: "CANCELLED",
+          }),
+          expect.objectContaining({
+            bookingId: "series-whole-replacement-booking-2",
+            status: "CANCELLED",
+          }),
+          expect.objectContaining({
+            bookingId: "series-whole-replacement-booking-new-1",
+            occurrenceId: "occurrence-7",
+            recurrenceId: plan.occurrences[0]!.recurrenceId,
+            status: "CONFIRMED",
+          }),
+          expect.objectContaining({
+            bookingId: "series-whole-replacement-booking-new-2",
+            occurrenceId: "occurrence-8",
+            recurrenceId: plan.occurrences[1]!.recurrenceId,
+            status: "CONFIRMED",
+          }),
+        ]),
+      );
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ occurrenceId: "occurrence-1", reservedQuantity: 0 }),
+          expect.objectContaining({ occurrenceId: "occurrence-2", reservedQuantity: 0 }),
+          expect.objectContaining({ occurrenceId: "occurrence-7", reservedQuantity: 1 }),
+          expect.objectContaining({ occurrenceId: "occurrence-8", reservedQuantity: 1 }),
+        ]),
+      );
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingSeriesId: plan.bookingSeriesId,
+      })).resolves.toMatchObject({ durationMinutes: 45 });
+  });
+
+  test("changes whole-series duration on the same capacity-one resources", async () => {
+    const fixture = await createFixture();
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").update({
+      organizationId: "organization-a",
+      occurrenceId: "occurrence-1",
+    }, { capacity: 1 });
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").update({
+      organizationId: "organization-a",
+      occurrenceId: "occurrence-2",
+    }, { capacity: 1 });
+    await fixture.dataSource.getRepository("ReserbaseResource").update({
+      organizationId: "organization-a",
+      resourceId: "classroom",
+    }, { capacityValue: 1 });
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").insert([
+      {
+        organizationId: "organization-a",
+        occurrenceId: "occurrence-short-1",
+        serviceOfferingId: "offering-fixed",
+        scopeNodeId: "location",
+        startAt: new Date("2026-07-20T10:00:00.000Z"),
+        endAt: new Date("2026-07-20T10:45:00.000Z"),
+        timeZone: "UTC",
+        state: "PUBLISHED",
+        capacityState: "FINITE",
+        capacity: 1,
+        reservedQuantity: 0,
+      },
+      {
+        organizationId: "organization-a",
+        occurrenceId: "occurrence-short-2",
+        serviceOfferingId: "offering-fixed",
+        scopeNodeId: "location",
+        startAt: new Date("2026-07-27T10:00:00.000Z"),
+        endAt: new Date("2026-07-27T10:45:00.000Z"),
+        timeZone: "UTC",
+        state: "PUBLISHED",
+        capacityState: "FINITE",
+        capacity: 1,
+        reservedQuantity: 0,
+      },
+    ]);
+    const plan = createPlan("series-whole-same-resource", 2);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1", "occurrence-2"]),
+    );
+
+    await expect(service.editWhole(fixture.activeContext, {
+      auditEntryId: "audit-whole-same-resource",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      durationMinutes: 45,
+      idempotencyKey: "whole-same-resource",
+      replacements: [
+        replacementBooking(
+          plan,
+          0,
+          "series-whole-same-resource-booking-new-1",
+          "occurrence-short-1",
+          "2026-07-20T10:00:00.000Z",
+          45,
+        ),
+        replacementBooking(
+          plan,
+          1,
+          "series-whole-same-resource-booking-new-2",
+          "occurrence-short-2",
+          "2026-07-27T10:00:00.000Z",
+          45,
+        ),
+      ],
+    })).resolves.toMatchObject({ status: 200 });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(4);
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ occurrenceId: "occurrence-1", reservedQuantity: 0 }),
+          expect.objectContaining({ occurrenceId: "occurrence-2", reservedQuantity: 0 }),
+          expect.objectContaining({
+            occurrenceId: "occurrence-short-1",
+            reservedQuantity: 1,
+          }),
+          expect.objectContaining({
+            occurrenceId: "occurrence-short-2",
+            reservedQuantity: 1,
+          }),
+        ]),
+      );
+  });
+
+  test("keeps replacement pairs when current booking identifiers sort differently", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-reversed-current-ids", 2);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    const input = createInput(plan, ["occurrence-1", "occurrence-2"]);
+    await service.create(fixture.activeContext, {
+      ...input,
+      bookings: [
+        { ...input.bookings[0]!, bookingId: "z-current-booking" },
+        { ...input.bookings[1]!, bookingId: "a-current-booking" },
+      ],
+    });
+
+    await service.editWhole(fixture.activeContext, {
+      auditEntryId: "audit-reversed-current-ids",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      durationMinutes: 45,
+      idempotencyKey: "reversed-current-ids",
+      replacements: [
+        replacementBooking(
+          plan,
+          0,
+          "replacement-for-first-recurrence",
+          "occurrence-7",
+          "2026-08-31T10:00:00.000Z",
+          45,
+        ),
+        replacementBooking(
+          plan,
+          1,
+          "replacement-for-second-recurrence",
+          "occurrence-8",
+          "2026-09-07T10:00:00.000Z",
+          45,
+        ),
+      ],
+    });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "replacement-for-first-recurrence",
+      })).resolves.toMatchObject({
+        recurrenceId: plan.occurrences[0]!.recurrenceId,
+      });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "replacement-for-second-recurrence",
+      })).resolves.toMatchObject({
+        recurrenceId: plan.occurrences[1]!.recurrenceId,
+      });
+  });
+
+  test("rolls back a whole-series edit when any replacement conflicts", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-whole-rollback", 2);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1", "occurrence-2"]),
+    );
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").update({
+      organizationId: "organization-a",
+      occurrenceId: "occurrence-8",
+    }, { reservedQuantity: 2 });
+
+    await expect(service.editWhole(fixture.activeContext, {
+      auditEntryId: "audit-whole-conflict",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      durationMinutes: 45,
+      idempotencyKey: "whole-conflict",
+      replacements: [
+        replacementBooking(
+          plan,
+          0,
+          "series-whole-rollback-booking-new-1",
+          "occurrence-7",
+          "2026-08-31T10:00:00.000Z",
+          45,
+        ),
+        replacementBooking(
+          plan,
+          1,
+          "series-whole-rollback-booking-new-2",
+          "occurrence-8",
+          "2026-09-07T10:00:00.000Z",
+          45,
+        ),
+      ],
+    })).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            bookingId: "series-whole-rollback-booking-1",
+            status: "CONFIRMED",
+          }),
+          expect.objectContaining({
+            bookingId: "series-whole-rollback-booking-2",
+            status: "CONFIRMED",
+          }),
+        ]),
+      );
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(2);
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findBy({ organizationId: "organization-a" })).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ occurrenceId: "occurrence-1", reservedQuantity: 1 }),
+          expect.objectContaining({ occurrenceId: "occurrence-2", reservedQuantity: 1 }),
+          expect.objectContaining({ occurrenceId: "occurrence-7", reservedQuantity: 0 }),
+          expect.objectContaining({ occurrenceId: "occurrence-8", reservedQuantity: 2 }),
+        ]),
+      );
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingSeriesId: plan.bookingSeriesId,
+      })).resolves.toMatchObject({ durationMinutes: 60 });
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
+      .countBy({ organizationId: "organization-a" })).resolves.toBe(1);
+  });
+
+  test("splits at the first recurrence with finite metadata on both segments", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-forward-first");
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1", "occurrence-2", "occurrence-3"]),
+    );
+    const firstRecurrenceId = plan.occurrences[0]!.recurrenceId;
+
+    await service.editForward(fixture.activeContext, {
+      auditEntryId: "audit-forward-first",
+      bookingSeriesId: plan.bookingSeriesId,
+      idempotencyKey: "forward-first",
+      newBookingSeriesId: "series-forward-first-new",
+      occurrenceAuditEntryId: "audit-forward-first-override",
+      overrideId: "override-forward-first",
+      recurrenceId: firstRecurrenceId,
+    });
+
+    const original = await fixture.dataSource.getRepository(
+      "ReserbaseBookingSeries",
+    ).findOneByOrFail({
+      organizationId: "organization-a",
+      bookingSeriesId: plan.bookingSeriesId,
+    });
+    const forward = await fixture.dataSource.getRepository(
+      "ReserbaseBookingSeries",
+    ).findOneByOrFail({
+      organizationId: "organization-a",
+      bookingSeriesId: "series-forward-first-new",
+    });
+    expect(original).toMatchObject({
+      firstLocalDate: "2026-07-20",
+      firstRecurrenceId,
+      lastRecurrenceId: firstRecurrenceId,
+    });
+    expect(JSON.parse(original.recurrenceRule as string)).toMatchObject({
+      boundary: { kind: "COUNT", count: 1 },
+    });
+    expect(JSON.parse(original.exclusions as string)).toEqual([
+      firstRecurrenceId,
+    ]);
+    expect(forward).toMatchObject({
+      firstLocalDate: "2026-07-20",
+      firstRecurrenceId,
+      lastRecurrenceId: plan.occurrences[2]!.recurrenceId,
+    });
+    expect(JSON.parse(forward.recurrenceRule as string)).toMatchObject({
+      boundary: { kind: "COUNT", count: 3 },
+    });
+    expect(JSON.parse(forward.exclusions as string)).toEqual([]);
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking").countBy({
+      organizationId: "organization-a",
+      bookingSeriesId: plan.bookingSeriesId,
+      status: "CONFIRMED",
+    })).resolves.toBe(0);
+    const moved = await fixture.dataSource.getRepository("ReserbaseBooking")
+      .find({
+        where: {
+          organizationId: "organization-a",
+          bookingSeriesId: "series-forward-first-new",
+          status: "CONFIRMED",
+        },
+        order: { recurrenceId: "ASC" },
+      });
+    expect(moved.map(({ recurrenceId }) => recurrenceId)).toEqual(
+      plan.occurrences.map(({ recurrenceId }) => recurrenceId),
+    );
+  });
+
+  test("partitions exclusions and recurrence positions across a forward split", async () => {
+    const fixture = await createFixture();
+    const { exclusions, plan } = createPlanWithExclusions(
+      "series-forward-exclusions",
+    );
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1", "occurrence-3", "occurrence-5"]),
+    );
+    const selectedRecurrenceId = plan.occurrences[1]!.recurrenceId;
+
+    await service.editForward(fixture.activeContext, {
+      auditEntryId: "audit-forward-exclusions",
+      bookingSeriesId: plan.bookingSeriesId,
+      idempotencyKey: "forward-exclusions",
+      newBookingSeriesId: "series-forward-exclusions-new",
+      occurrenceAuditEntryId: "audit-forward-exclusions-override",
+      overrideId: "override-forward-exclusions",
+      recurrenceId: selectedRecurrenceId,
+    });
+
+    const original = await fixture.dataSource.getRepository(
+      "ReserbaseBookingSeries",
+    ).findOneByOrFail({ bookingSeriesId: plan.bookingSeriesId });
+    const forward = await fixture.dataSource.getRepository(
+      "ReserbaseBookingSeries",
+    ).findOneByOrFail({ bookingSeriesId: "series-forward-exclusions-new" });
+    expect(JSON.parse(original.recurrenceRule as string)).toMatchObject({
+      boundary: { kind: "COUNT", count: 3 },
+    });
+    expect(JSON.parse(original.exclusions as string)).toEqual([
+      exclusions[0],
+      selectedRecurrenceId,
+    ]);
+    expect(JSON.parse(forward.recurrenceRule as string)).toMatchObject({
+      boundary: { kind: "COUNT", count: 3 },
+    });
+    expect(JSON.parse(forward.exclusions as string)).toEqual([exclusions[1]]);
+    expect(forward).toMatchObject({
+      firstLocalDate: "2026-08-03",
+      firstRecurrenceId: selectedRecurrenceId,
+      lastRecurrenceId: plan.occurrences[2]!.recurrenceId,
+    });
+  });
+
+  test("round-trips multi-week split metadata with stored projections", async () => {
+    const fixture = await createFixture();
+    const { plan } = createMultiWeekPlan("series-forward-multi-week");
+    const occurrenceIds = await insertPlanOccurrences(
+      fixture,
+      plan,
+      "multi-week-occurrence",
+    );
+    await fixture.dataSource.getRepository("ReserbaseOccurrence").insert({
+      organizationId: "organization-a",
+      occurrenceId: "multi-week-replacement",
+      serviceOfferingId: "offering-fixed",
+      scopeNodeId: "location",
+      startAt: new Date("2026-09-14T10:00:00.000Z"),
+      endAt: new Date("2026-09-14T11:00:00.000Z"),
+      timeZone: "UTC",
+      state: "PUBLISHED",
+      capacityState: "FINITE",
+      capacity: 2,
+      reservedQuantity: 0,
+    });
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    const create = createInput(plan, occurrenceIds);
+    await typeormAdapter.runTypeOrmBookingSeriesTransaction(
+      fixture.dataSource,
+      async (manager) => {
+        const options = await typeormAdapter.prepareTypeOrmBookingSeriesCreate(
+          fixture.dataSource,
+          manager,
+          "organization-a",
+          create.bookings,
+        );
+        return typeormAdapter.createTypeOrmBookingSeriesRepository(
+          fixture.dataSource,
+          manager,
+          options,
+        ).create(fixture.activeContext, {
+          series: plan as core.BookingSeriesPlan,
+          bookings: create.bookings,
+        });
+      },
+    );
+    await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-multi-week-replacement",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "multi-week-replacement",
+      occurrenceAuditEntryId: "audit-multi-week-replacement-override",
+      overrideId: "override-multi-week-replacement",
+      recurrenceId: plan.occurrences[1]!.recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        1,
+        "series-forward-multi-week-replacement",
+        "multi-week-replacement",
+        "2026-09-14T10:00:00.000Z",
+      ),
+    });
+    const bookingServiceFactory = (server as unknown as Record<string, unknown>)
+      .createBookingService as (input: Readonly<{
+        dataSource: DataSource;
+      }>) => Readonly<{
+        cancel(context: core.TrustedOrganizationContext, input: Readonly<{
+          auditEntryId: string;
+          bookingId: string;
+          cancelledInstant: string;
+          idempotencyKey: string;
+          reason: string | null;
+        }>): Promise<core.StoredIdempotencyOutcome>;
+      }>;
+    await bookingServiceFactory({ dataSource: fixture.dataSource }).cancel(
+      fixture.activeContext,
+      {
+        auditEntryId: "audit-multi-week-cancellation",
+        bookingId: "series-forward-multi-week-booking-3",
+        cancelledInstant: "2026-07-16T01:30:00.000Z",
+        idempotencyKey: "multi-week-cancellation",
+        reason: "Cancelled before the forward split.",
+      },
+    );
+    await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-multi-week-exclusion",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T02:00:00.000Z",
+      idempotencyKey: "multi-week-exclusion",
+      occurrenceAuditEntryId: "audit-multi-week-exclusion-override",
+      overrideId: "override-multi-week-exclusion",
+      recurrenceId: plan.occurrences[4]!.recurrenceId,
+      replacement: null,
+    });
+    await service.editForward(fixture.activeContext, {
+      auditEntryId: "audit-multi-week-forward",
+      bookingSeriesId: plan.bookingSeriesId,
+      idempotencyKey: "multi-week-forward",
+      newBookingSeriesId: "series-forward-multi-week-new",
+      occurrenceAuditEntryId: "audit-multi-week-forward-override",
+      overrideId: "override-multi-week-forward",
+      recurrenceId: plan.occurrences[3]!.recurrenceId,
+    });
+
+    const records = await fixture.dataSource.getRepository(
+      "ReserbaseBookingSeries",
+    ).find({
+      where: { organizationId: "organization-a" },
+      order: { bookingSeriesId: "ASC" },
+    });
+    const roundTrip = (record: (typeof records)[number]) => (
+      core.createWeeklyBookingSeriesPlan({
+        organizationId: record.organizationId,
+        bookingSeriesId: record.bookingSeriesId,
+        serviceOfferingId: record.serviceOfferingId,
+        scopeNodeId: record.scopeNodeId,
+        createdByPrincipalId: record.createdByPrincipalId,
+        firstLocalDate: record.firstLocalDate,
+        localStartTime: record.localStartTime,
+        durationMinutes: record.durationMinutes,
+        timeZone: record.timeZone,
+        rule: JSON.parse(record.recurrenceRule as string),
+        limits: JSON.parse(record.limitsSnapshot as string),
+        exclusionRecurrenceIds: JSON.parse(record.exclusions as string),
+      })
+    );
+    const original = roundTrip(records.find(({ bookingSeriesId }) => (
+      bookingSeriesId === plan.bookingSeriesId
+    ))!);
+    const forward = roundTrip(records.find(({ bookingSeriesId }) => (
+      bookingSeriesId === "series-forward-multi-week-new"
+    ))!);
+    expect(original.occurrences.map(({ recurrenceId }) => recurrenceId))
+      .toEqual(plan.occurrences.slice(0, 3).map(({ recurrenceId }) => recurrenceId));
+    expect(forward.firstLocalDate).toBe("2026-08-03");
+    expect(forward.occurrences.map(({ recurrenceId }) => recurrenceId))
+      .toEqual(plan.occurrences.slice(3).map(({ recurrenceId }) => recurrenceId));
+    await expect(fixture.dataSource.getRepository(
+      "ReserbaseBookingOccurrenceOverride",
+    ).find({
+      where: { organizationId: "organization-a" },
+      order: { overrideId: "ASC" },
+    })).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        bookingSeriesId: plan.bookingSeriesId,
+        overrideId: "override-multi-week-replacement",
+      }),
+      expect.objectContaining({
+        bookingSeriesId: "series-forward-multi-week-new",
+        overrideId: "override-multi-week-exclusion",
+      }),
+      expect.objectContaining({
+        bookingSeriesId: plan.bookingSeriesId,
+        overrideId: "override-multi-week-forward",
+      }),
+    ]));
+  });
+
+  test("enforces participant, administrator, and scoped manager edit authority", async () => {
+    const fixture = await createFixture();
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    const participantPlan = createPlan(
+      "series-participant-edit",
+      1,
+      "2026-07-20",
+    );
+    await service.create(
+      fixture.activeContext,
+      createInput(participantPlan, ["occurrence-1"]),
+    );
+    await expect(service.editOccurrence(context("participant"), {
+      auditEntryId: "audit-participant-edit",
+      bookingSeriesId: participantPlan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "participant-edit",
+      occurrenceAuditEntryId: "audit-participant-override",
+      overrideId: "override-participant",
+      recurrenceId: participantPlan.occurrences[0]!.recurrenceId,
+      replacement: null,
+    })).resolves.toMatchObject({ status: 200 });
+
+    const managerPlan = createPlan(
+      "series-manager-edit",
+      1,
+      "2026-07-27",
+    );
+    await service.create(
+      fixture.activeContext,
+      createInput(managerPlan, ["occurrence-2"]),
+    );
+    await expect(service.editOccurrence(context("manager"), {
+      auditEntryId: "audit-manager-edit",
+      bookingSeriesId: managerPlan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "manager-edit",
+      occurrenceAuditEntryId: "audit-manager-override",
+      overrideId: "override-manager",
+      recurrenceId: managerPlan.occurrences[0]!.recurrenceId,
+      replacement: null,
+    })).resolves.toMatchObject({ status: 200 });
+
+    const administratorPlan = createPlan(
+      "series-administrator-edit",
+      1,
+      "2026-08-10",
+    );
+    await service.create(
+      fixture.activeContext,
+      createInput(administratorPlan, ["occurrence-4"]),
+    );
+    await expect(service.editOccurrence(context("organization-admin"), {
+      auditEntryId: "audit-administrator-edit",
+      bookingSeriesId: administratorPlan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "administrator-edit",
+      occurrenceAuditEntryId: "audit-administrator-override",
+      overrideId: "override-administrator",
+      recurrenceId: administratorPlan.occurrences[0]!.recurrenceId,
+      replacement: null,
+    })).resolves.toMatchObject({ status: 200 });
+
+    const distantManagerPlan = createPlan(
+      "series-distant-manager-edit",
+      1,
+      "2026-08-17",
+    );
+    await service.create(
+      fixture.activeContext,
+      createInput(distantManagerPlan, ["occurrence-5"]),
+    );
+    await expect(service.editOccurrence(context("distant-manager"), {
+      auditEntryId: "audit-distant-manager-edit",
+      bookingSeriesId: distantManagerPlan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "distant-manager-edit",
+      occurrenceAuditEntryId: "audit-distant-manager-override",
+      overrideId: "override-distant-manager",
+      recurrenceId: distantManagerPlan.occurrences[0]!.recurrenceId,
+      replacement: null,
+    })).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-distant-manager-edit-booking-1",
+      })).resolves.toMatchObject({ status: "CONFIRMED" });
+
+    const protectedPlan = createPlan(
+      "series-protected-edit",
+      1,
+      "2026-08-03",
+    );
+    await service.create(
+      fixture.activeContext,
+      createInput(protectedPlan, ["occurrence-3"]),
+    );
+    const protectedInput = {
+      auditEntryId: "audit-protected-edit",
+      bookingSeriesId: protectedPlan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "protected-edit",
+      occurrenceAuditEntryId: "audit-protected-override",
+      overrideId: "override-protected",
+      recurrenceId: protectedPlan.occurrences[0]!.recurrenceId,
+      replacement: null,
+    } as const;
+    await expect(service.editOccurrence(
+      context("outsider"),
+      protectedInput,
+    )).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    await expect(service.editOccurrence(
+      context("outsider", "organization-b"),
+      { ...protectedInput, idempotencyKey: "protected-cross-tenant" },
+    )).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-protected-edit-booking-1",
+      })).resolves.toMatchObject({ status: "CONFIRMED" });
+  });
+
+  test("restricts replacement resource changes to scoped management", async () => {
+    const fixture = await createFixture();
+    const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(
+      fixture.dataSource,
+    );
+    await tenancy.resources.insert(fixture.activeContext, {
+      resourceId: "other-classroom",
+      primaryScopeNodeId: "location",
+      additionalScopeNodeIds: [],
+      displayName: "Other classroom",
+      capacity: { state: "VALUE", value: 4 },
+      state: "ACTIVE",
+    });
+    await typeormAdapter.createTypeOrmScheduleRepository(fixture.dataSource)
+      .replace(
+        fixture.activeContext,
+        core.createScheduleOwnerReference({
+          kind: "RESOURCE",
+          ownerId: "other-classroom",
+        }),
+        schedule(),
+      );
+    const plan = createPlan("series-resource-authority", 1);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1"]),
+    );
+    const replacement = replacementBooking(
+      plan,
+      0,
+      "series-resource-authority-booking-new",
+      "occurrence-4",
+      "2026-08-10T10:00:00.000Z",
+    );
+    const changedTarget = {
+      ...replacement,
+      allocations: core.createInventoryAllocationInputs(
+        replacement.allocations.map((allocation) => ({
+          ...allocation,
+          targetId: "other-classroom",
+        })),
+      ),
+    };
+    const edit = {
+      auditEntryId: "audit-resource-authority",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "resource-authority",
+      occurrenceAuditEntryId: "audit-resource-authority-override",
+      overrideId: "override-resource-authority",
+      recurrenceId: plan.occurrences[0]!.recurrenceId,
+      replacement: changedTarget,
+    } as const;
+
+    await expect(service.editOccurrence(fixture.activeContext, edit)).rejects
+      .toMatchObject({ code: "RESOURCE_ASSIGNMENT_CONFLICT" });
+    await expect(service.editOccurrence(context("participant"), {
+      ...edit,
+      idempotencyKey: "resource-authority-participant",
+    })).rejects.toMatchObject({ code: "RESOURCE_ASSIGNMENT_CONFLICT" });
+    await expect(service.editOccurrence(context("manager"), {
+      ...edit,
+      idempotencyKey: "resource-authority-manager",
+    })).resolves.toMatchObject({ status: 200 });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        bookingId: "series-resource-authority-booking-new",
+      })).resolves.toMatchObject({ targetId: "other-classroom" });
+  });
+
+  test("authorizes exhausted whole-series edits from historical scope", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-exhausted-authority", 1);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(
+      fixture.activeContext,
+      createInput(plan, ["occurrence-1"]),
+    );
+    await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-exhaust-series",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "exhaust-series",
+      occurrenceAuditEntryId: "audit-exhaust-series-override",
+      overrideId: "override-exhaust-series",
+      recurrenceId: plan.occurrences[0]!.recurrenceId,
+      replacement: null,
+    });
+    const wholeInput = {
+      auditEntryId: "audit-exhausted-outsider",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T02:00:00.000Z",
+      durationMinutes: 45,
+      idempotencyKey: "exhausted-outsider",
+      replacements: [],
+    } as const;
+
+    await expect(service.editWhole(
+      context("outsider"),
+      wholeInput,
+    )).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    await expect(service.editWhole(context("distant-manager"), {
+      ...wholeInput,
+      auditEntryId: "audit-exhausted-distant-manager",
+      idempotencyKey: "exhausted-distant-manager",
+    })).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    await expect(service.editWhole(context("organization-admin"), {
+      ...wholeInput,
+      auditEntryId: "audit-exhausted-administrator",
+      idempotencyKey: "exhausted-administrator",
+    })).resolves.toMatchObject({ status: 200 });
+    await expect(service.editWhole(fixture.activeContext, {
+      ...wholeInput,
+      auditEntryId: "audit-exhausted-creator",
+      durationMinutes: 30,
+      idempotencyKey: "exhausted-creator",
+    })).resolves.toMatchObject({ status: 200 });
+  });
+
+  test("persists occurrence, forward, and whole-series edits with audit records", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-edits");
+    const input = createInput(plan, ["occurrence-1", "occurrence-2", "occurrence-3"]);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    await service.create(fixture.activeContext, input);
+
+    const second = plan.occurrences[1]!.recurrenceId;
+    await service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-edit-occurrence",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "edit-occurrence",
+      occurrenceAuditEntryId: "audit-override-occurrence",
+      overrideId: "override-occurrence",
+      recurrenceId: second,
+      replacement: replacementBooking(
+        plan,
+        1,
+        "series-edits-booking-replacement",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    });
+    await expect(fixture.dataSource.getRepository(
+      "ReserbaseBookingOccurrenceOverride",
+    ).findOneByOrFail({ overrideId: "override-occurrence" })).resolves
+      .toMatchObject({
+        bookingSeriesId: plan.bookingSeriesId,
+        kind: "REPLACEMENT",
+        recurrenceId: second,
+      });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .countBy({ bookingSeriesId: plan.bookingSeriesId })).resolves.toBe(4);
+
+    await service.editForward(fixture.activeContext, {
+      auditEntryId: "audit-edit-forward",
+      bookingSeriesId: plan.bookingSeriesId,
+      idempotencyKey: "edit-forward",
+      newBookingSeriesId: "series-edits-forward",
+      occurrenceAuditEntryId: "audit-override-forward",
+      overrideId: "override-forward",
+      recurrenceId: second,
+    });
+    const moved = await fixture.dataSource.getRepository("ReserbaseBooking")
+      .find({ where: { bookingSeriesId: "series-edits-forward" } });
+    expect(moved.map(({ recurrenceId }) => recurrenceId).sort()).toEqual(
+      plan.occurrences.slice(1).map(({ recurrenceId }) => recurrenceId).sort(),
+    );
+
+    await service.editWhole(fixture.activeContext, {
+      auditEntryId: "audit-edit-whole",
+      bookingSeriesId: "series-edits-forward",
+      changedInstant: "2026-07-16T02:00:00.000Z",
+      durationMinutes: 45,
+      idempotencyKey: "edit-whole",
+      replacements: [
+        replacementBooking(
+            plan,
+            1,
+            "series-edits-forward-booking-new-1",
+            "occurrence-7",
+            "2026-08-31T10:00:00.000Z",
+            45,
+          ),
+        replacementBooking(
+            plan,
+            2,
+            "series-edits-forward-booking-new-2",
+            "occurrence-8",
+            "2026-09-07T10:00:00.000Z",
+            45,
+          ),
+      ],
+    });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
+      .findOneByOrFail({ bookingSeriesId: "series-edits-forward" })).resolves
+      .toMatchObject({ durationMinutes: 45 });
+    const stable = await fixture.dataSource.getRepository("ReserbaseBooking")
+      .find({
+        where: {
+          bookingSeriesId: "series-edits-forward",
+          status: "CONFIRMED",
+        },
+      });
+    expect(stable.map(({ recurrenceId }) => recurrenceId).sort()).toEqual(
+      plan.occurrences.slice(1).map(({ recurrenceId }) => recurrenceId).sort(),
+    );
+
+    const audits = await fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .find({ order: { auditEntryId: "ASC" } });
+    expect(audits.map(({ action }) => action)).toEqual(expect.arrayContaining([
+      "booking_series.created",
+      "booking_series.occurrence.edited",
+      "booking_series.occurrence.override.recorded",
+      "booking_series.forward.edited",
+      "booking_series.forward.override.recorded",
+      "booking_series.whole.edited",
+    ]));
+    expect(audits).toHaveLength(6);
+  });
+});

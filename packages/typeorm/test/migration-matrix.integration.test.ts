@@ -154,6 +154,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000005",
       "0000000000006",
       "0000000000007",
+      "0000000000008",
     ]
     : [
       "0000000000001",
@@ -162,6 +163,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000005",
       "0000000000006",
       "0000000000007",
+      "0000000000008",
     ];
 }
 
@@ -274,6 +276,101 @@ async function legacyRequirementAllocation(dataSource: DataSource) {
     });
 }
 
+async function insertLegacySeriesBookings(dataSource: DataSource) {
+  const now = new Date("2026-07-16T00:00:00.000Z");
+  await dataSource.getRepository("ReserbaseOrganization").insert({
+    organizationId: "legacy-series-organization",
+    displayName: "Legacy series organization",
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbasePrincipal").insert({
+    principalId: "legacy-series-principal",
+    kind: "principal",
+  });
+  await dataSource.getRepository("ReserbaseScopeNode").insert({
+    organizationId: "legacy-series-organization",
+    scopeNodeId: "legacy-series-location",
+    displayName: "Legacy series location",
+    kind: "LOCATION",
+    parentScopeNodeId: null,
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbaseService").insert({
+    organizationId: "legacy-series-organization",
+    serviceId: "legacy-series-service",
+    displayName: "Legacy series service",
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbaseServiceOffering").insert({
+    organizationId: "legacy-series-organization",
+    serviceOfferingId: "legacy-series-offering",
+    serviceId: "legacy-series-service",
+    scopeNodeId: "legacy-series-location",
+    displayName: "Legacy series offering",
+    inventoryMode: "ON_DEMAND",
+    state: "ACTIVE",
+  });
+  const common = {
+    organizationId: "legacy-series-organization",
+    serviceOfferingId: "legacy-series-offering",
+    scopeNodeId: "legacy-series-location",
+    createdByPrincipalId: "legacy-series-principal",
+    occurrenceId: null,
+    startAt: new Date("2026-07-20T10:00:00.000Z"),
+    endAt: new Date("2026-07-20T11:00:00.000Z"),
+    timeZone: "UTC",
+    partySize: 1,
+    participantIds: "[]",
+    status: "CONFIRMED",
+    policySnapshot: "{}",
+    priceSnapshot: "{}",
+    unmetRequirements: "[]",
+    holdExpiresAt: null,
+    cancelledAt: null,
+    cancelledByPrincipalId: null,
+    cancellationReason: null,
+    completedAt: null,
+    completedByPrincipalId: null,
+    externalIdentifiers: "{}",
+    metadata: "{}",
+    createdAt: now,
+    updatedAt: now,
+  } as const;
+  await dataSource.getRepository("ReserbaseBooking").insert([
+    {
+      ...common,
+      bookingId: "legacy-series-linked-booking",
+      bookingSeriesId: "legacy-series",
+      recurrenceId: "20260720T100000[UTC]/20260720T100000Z",
+    },
+    {
+      ...common,
+      bookingId: "legacy-series-unlinked-booking",
+      bookingSeriesId: null,
+      recurrenceId: null,
+    },
+  ]);
+}
+
+async function legacySeriesState(dataSource: DataSource) {
+  const linked = await dataSource.getRepository("ReserbaseBooking")
+    .findOneByOrFail({
+      organizationId: "legacy-series-organization",
+      bookingId: "legacy-series-linked-booking",
+    });
+  const unlinked = await dataSource.getRepository("ReserbaseBooking")
+    .findOneByOrFail({
+      organizationId: "legacy-series-organization",
+      bookingId: "legacy-series-unlinked-booking",
+    });
+  const series = await dataSource.getRepository("ReserbaseBookingSeries")
+    .findOneByOrFail({
+      organizationId: "legacy-series-organization",
+      bookingSeriesId: "legacy-series",
+    });
+  return { linked, series, unlinked } as const;
+}
+
 async function mysqlDatabaseExists(dataSource: DataSource, database: string) {
   const rows = (await dataSource.query(
     `SELECT COUNT(*) AS database_count
@@ -367,14 +464,17 @@ describe("empty-database migration matrix", () => {
     try {
       dataSource = fixture.createDataSource({
         ...configuration,
-        migrations: configuration.migrations.slice(0, -1),
+        migrations: configuration.migrations.slice(0, -2),
       });
       await dataSource.initialize();
       await dataSource.runMigrations();
       await insertLegacyRequirementAllocation(dataSource);
       await dataSource.destroy();
 
-      dataSource = fixture.createDataSource(configuration);
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: configuration.migrations.slice(0, -1),
+      });
       await dataSource.initialize();
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
       await expect(legacyRequirementAllocation(dataSource)).resolves
@@ -403,6 +503,79 @@ describe("empty-database migration matrix", () => {
           targetId: "legacy-resource",
           quantity: 1,
         });
+    } finally {
+      try {
+        if (dataSource?.isInitialized) {
+          await dataSource.destroy();
+        }
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
+  test.each<MatrixDialect>([
+    "postgres",
+    "mysql-database",
+    "mysql-prefix",
+    "sqlite",
+  ])("upgrades populated %s migration-7 series linkage reversibly", async (dialect) => {
+    const fixture = await createDatabaseFixture(fixtureDialect(dialect));
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    );
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: configuration.migrations.slice(0, -1),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await insertLegacySeriesBookings(dataSource);
+      await dataSource.destroy();
+
+      dataSource = fixture.createDataSource(configuration);
+      await dataSource.initialize();
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(legacySeriesState(dataSource)).resolves.toMatchObject({
+        linked: {
+          bookingSeriesId: "legacy-series",
+          recurrenceId: "20260720T100000[UTC]/20260720T100000Z",
+        },
+        series: {
+          bookingSeriesId: "legacy-series",
+          createdByPrincipalId: "legacy-series-principal",
+          durationMinutes: 60,
+          firstLocalDate: "2026-07-20",
+          localStartTime: "10:00",
+          serviceOfferingId: "legacy-series-offering",
+          scopeNodeId: "legacy-series-location",
+          timeZone: "UTC",
+        },
+        unlinked: { bookingSeriesId: null, recurrenceId: null },
+      });
+
+      await dataSource.undoLastMigration();
+      await expect(dataSource.getRepository("ReserbaseBooking")
+        .findOneByOrFail({
+          organizationId: "legacy-series-organization",
+          bookingId: "legacy-series-linked-booking",
+        })).resolves.toMatchObject({
+          bookingSeriesId: "legacy-series",
+          recurrenceId: "20260720T100000[UTC]/20260720T100000Z",
+        });
+
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(legacySeriesState(dataSource)).resolves.toMatchObject({
+        linked: { bookingSeriesId: "legacy-series" },
+        series: { bookingSeriesId: "legacy-series" },
+        unlinked: { bookingSeriesId: null },
+      });
     } finally {
       try {
         if (dataSource?.isInitialized) {
