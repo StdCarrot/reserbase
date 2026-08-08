@@ -3,6 +3,7 @@ import {
   bookingPolicyCutoffMinutes,
   bookingPolicyRequirementId,
   cancelBookingInternal,
+  changeBookingPartySizeInternal,
   completeBookingInternal,
   createBooking,
   evolveBookingRequirementsInternal,
@@ -59,6 +60,12 @@ export interface BookingRescheduleInput {
   readonly endInstant: UtcInstant;
   readonly timeZone: TimeZone;
   readonly rescheduledInstant: UtcInstant;
+}
+
+export interface BookingPartySizeInput {
+  readonly allocations: readonly InventoryAllocationInput[];
+  readonly changedInstant: UtcInstant;
+  readonly partySize: number;
 }
 
 export interface BookingCompletionInput {
@@ -478,6 +485,40 @@ export function rescheduleBooking(
     replacementAllocations: next.allocations,
   });
   return transition(next, inventoryAction);
+}
+
+export function changeBookingPartySize(
+  bookingValue: Booking,
+  input: BookingPartySizeInput,
+): BookingTransition {
+  const booking = requireActiveBooking(bookingValue);
+  const snapshot = snapshotPlainRecord(input, "Booking party-size input");
+  const changedInstant = requireTransitionInstant(
+    booking,
+    snapshot.changedInstant,
+    "Party-size change instant",
+  );
+  requireUnexpiredHoldAt(booking, changedInstant);
+  if (
+    new Date(changedInstant).getTime()
+    > new Date(booking.startInstant).getTime()
+  ) {
+    throw new TypeError("Booking party size cannot change after booking start.");
+  }
+  const next = changeBookingPartySizeInternal(
+    booking,
+    snapshot.partySize as number,
+    snapshot.allocations as readonly InventoryAllocationInput[],
+    changedInstant,
+  );
+  if (next.partySize === booking.partySize) {
+    throw new TypeError("Booking party size must change.");
+  }
+  return transition(next, Object.freeze({
+    kind: "REPLACE",
+    previousAllocations: booking.allocations,
+    replacementAllocations: next.allocations,
+  }));
 }
 
 function requireBookingEnded(

@@ -524,12 +524,16 @@ function evolveBookingInternal(
 ): Booking {
   const booking = requireCreatedBooking(bookingValue);
   const evolved = createBooking({ ...booking, ...changes });
-  if (Object.hasOwn(changes, "allocations")) {
-    return evolved;
-  }
   const preserved = Object.freeze<Booking>({
     ...evolved,
-    allocations: booking.allocations,
+    allocations: Object.hasOwn(changes, "allocations")
+      ? evolved.allocations
+      : booking.allocations,
+    externalIdentifiers: booking.externalIdentifiers,
+    metadata: booking.metadata,
+    participantIds: booking.participantIds,
+    policySnapshot: booking.policySnapshot,
+    priceSnapshot: booking.priceSnapshot,
   });
   createdBookings.add(preserved);
   return preserved;
@@ -595,6 +599,19 @@ export function rescheduleBookingInternal(
     startInstant,
     endInstant,
     timeZone,
+    allocations,
+    updatedInstant,
+  });
+}
+
+export function changeBookingPartySizeInternal(
+  booking: Booking,
+  partySize: number,
+  allocations: readonly InventoryAllocationInput[],
+  updatedInstant: UtcInstant,
+): Booking {
+  return evolveBookingInternal(booking, {
+    partySize,
     allocations,
     updatedInstant,
   });

@@ -185,13 +185,13 @@ importers:
       '@reserbase/core':
         specifier: workspace:*
         version: link:../core
+      '@reserbase/typeorm':
+        specifier: workspace:*
+        version: link:../typeorm
     devDependencies:
       '@reserbase/testing':
         specifier: workspace:*
         version: link:../testing
-      '@reserbase/typeorm':
-        specifier: workspace:*
-        version: link:../typeorm
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.1

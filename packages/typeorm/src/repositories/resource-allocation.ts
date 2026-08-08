@@ -12,6 +12,7 @@ import {
   resourceAssignmentConflict,
   schedulePermitsDuration,
   type AvailabilitySlot,
+  type AssignmentPolicy,
   type BookingStatus,
   type InventoryAllocationInput,
   type InventoryGuardKey,
@@ -63,6 +64,12 @@ export type ConfiguredAllocationPlan = Readonly<{
   configured: boolean;
   unmetRequirementIds: readonly string[];
 }>;
+
+export type ConfiguredTransitionAllocationPlan = ConfiguredAllocationPlan &
+  Readonly<{
+    assignmentPolicy: AssignmentPolicy | null;
+    assignmentRequirementIds: readonly string[];
+  }>;
 
 export type ConfiguredAllocationPreflight = Readonly<{
   baseFingerprint: string;
@@ -478,10 +485,14 @@ function configuredGuardKeys(
   scopeNodeId: string,
   templates: readonly InventoryAllocationInput[],
   scheduleEvaluation: ScheduleEvaluation,
+  selectConcrete = false,
 ): readonly InventoryGuardKey[] {
   if (
     configuration === null
-    || configuration.assignmentPolicy.assignmentPolicy !== "ASSIGN_AT_HOLD"
+    || (
+      !selectConcrete
+      && configuration.assignmentPolicy.assignmentPolicy !== "ASSIGN_AT_HOLD"
+    )
   ) {
     return Object.freeze([]);
   }
@@ -514,7 +525,10 @@ function configuredGuardKeys(
           record.ownerId === resourceId
         ));
         if (schedule === undefined) {
-          throw tenantRecordNotFound();
+          if (requirement.targetKind === "RESOURCE") {
+            throw tenantRecordNotFound();
+          }
+          continue;
         }
         if (template.timeZone !== schedule.timeZone) {
           throw new TypeError(
@@ -810,6 +824,7 @@ async function allocationCandidates(
   databaseTime: Date,
   guardKeys: readonly InventoryGuardKey[],
   scheduleEvaluation: ScheduleEvaluation,
+  excludedBookingId?: string,
 ): Promise<readonly ResourceAllocationCandidate[]> {
   const targetPoolIds = new Set(requirements.flatMap((requirement) => (
     requirement.targetKind === "RESOURCE_POOL" ? [requirement.targetId] : []
@@ -963,6 +978,7 @@ async function allocationCandidates(
         organizationId,
         target,
         databaseTime,
+        excludedBookingId,
       );
       capacityConstraints = resourceCapacityConstraints(
         resource.capacityValue as number,
@@ -1244,6 +1260,197 @@ export async function planConfiguredResourceAllocations(
   });
 }
 
+export async function planConfiguredTransitionResourceAllocations(
+  manager: EntityManager,
+  organizationId: string,
+  serviceOfferingId: string,
+  scopeNodeId: string,
+  templates: readonly InventoryAllocationInput[],
+  visibleStartInstant: string,
+  visibleEndInstant: string,
+  visibleTimeZone: string,
+  exactVisibleRange: boolean,
+  databaseTime: Date,
+  options: Readonly<{
+    allowOperationalSelection: boolean;
+    excludedBookingId?: string;
+    phase: "CREATE" | "CONCRETE";
+  }>,
+): Promise<ConfiguredTransitionAllocationPlan> {
+  const configuration = await lockedConfiguration(
+    manager,
+    organizationId,
+    serviceOfferingId,
+  );
+  const catalog = await loadAllocationCatalog(
+    manager,
+    organizationId,
+    serviceOfferingId,
+    configuration,
+    true,
+  );
+  requireConfiguredTemplateRanges(
+    configuration,
+    templates,
+    visibleStartInstant,
+    visibleEndInstant,
+    visibleTimeZone,
+    exactVisibleRange,
+  );
+  if (configuration === null) {
+    return Object.freeze({
+      allocations: templates,
+      assignmentPolicy: null,
+      assignmentRequirementIds: Object.freeze([]),
+      confirmationAllowed: true,
+      configured: false,
+      unmetRequirementIds: Object.freeze([]),
+    });
+  }
+  if (
+    options.phase === "CONCRETE"
+    && (
+      templates.some(({ targetKind }) => targetKind !== "RESOURCE")
+      || configuration.requirements.some((configuredRequirement) => (
+        templates.filter(({ resourceRequirementId }) => (
+          resourceRequirementId
+            === configuredRequirement.resourceRequirementId
+        )).length !== configuredRequirement.resourceCount
+      ))
+    )
+  ) {
+    throw resourceAssignmentConflict();
+  }
+  const scheduleEvaluation = createScheduleEvaluation(catalog, databaseTime);
+  const selectsConcrete = options.phase === "CONCRETE"
+    || configuration.assignmentPolicy.assignmentPolicy === "ASSIGN_AT_HOLD";
+  const guardKeys = configuredGuardKeys(
+    configuration,
+    catalog,
+    organizationId,
+    scopeNodeId,
+    templates,
+    scheduleEvaluation,
+    selectsConcrete,
+  );
+  const requests = allocationRequests(configuration.requirements, templates);
+  const planningRequirements = options.allowOperationalSelection
+    ? Object.freeze(configuration.requirements.map((configuredRequirement) => (
+        configuredRequirement.customerSelectionAllowed
+          ? configuredRequirement
+          : createResourceRequirement({
+              ...configuredRequirement,
+              customerSelectionAllowed: true,
+            })
+      )))
+    : configuration.requirements;
+  const planningPolicy = options.phase === "CREATE"
+    ? configuration.assignmentPolicy
+    : createOfferingAssignmentPolicy({
+        ...configuration.assignmentPolicy,
+        assignmentPolicy: "ASSIGN_AT_HOLD",
+      });
+  const candidates = selectsConcrete
+    ? await allocationCandidates(
+        manager,
+        organizationId,
+        scopeNodeId,
+        catalog,
+        planningRequirements,
+        requests,
+        templates,
+        databaseTime,
+        guardKeys,
+        scheduleEvaluation,
+        options.excludedBookingId,
+      )
+    : Object.freeze([]);
+  let proposal;
+  try {
+    proposal = planResourceAllocations({
+      organizationId,
+      serviceOfferingId,
+      scopeNodeId,
+      assignmentPolicy: planningPolicy,
+      requirements: planningRequirements,
+      candidates,
+      requests,
+    });
+  } catch (error) {
+    if (
+      typeof error === "object"
+      && error !== null
+      && "code" in error
+      && error.code === "RESOURCE_ASSIGNMENT_CONFLICT"
+      && candidates.some((candidate) => (
+        (candidate.unavailableResourceRequirementIds ?? []).length > 0
+        || (candidate.unavailableBookingAllocationIds ?? []).length > 0
+        || (candidate.capacityConstraints ?? []).length > 0
+      ))
+    ) {
+      throw inventoryCapacityConflict();
+    }
+    throw error;
+  }
+  const templatesById = new Map(templates.map((template) => [
+    template.bookingAllocationId,
+    template,
+  ]));
+  const allocations = createInventoryAllocationInputs(proposal.allocations.map(
+    (plannedAllocation) => {
+      const template = templatesById.get(
+        plannedAllocation.bookingAllocationId,
+      );
+      if (template === undefined) {
+        throw resourceAssignmentConflict();
+      }
+      if (plannedAllocation.targetKind === "RESOURCE") {
+        const resourceSchedule = scheduleEvaluation.scheduleFor(
+          plannedAllocation.targetId,
+        );
+        if (
+          resourceSchedule === undefined
+          || template.timeZone !== resourceSchedule.timeZone
+        ) {
+          throw inventoryCapacityConflict();
+        }
+        const slot = scheduleEvaluation.slotFor(
+          plannedAllocation.targetId,
+          template.allocationStartInstant,
+          template.allocationEndInstant,
+        );
+        if (slot === null) {
+          throw inventoryCapacityConflict();
+        }
+        return {
+          ...plannedAllocation,
+          allocationStartInstant: slot.allocationStartInstant,
+          allocationEndInstant: slot.allocationEndInstant,
+          timeZone: resourceSchedule.timeZone,
+        };
+      }
+      return {
+        ...plannedAllocation,
+        allocationStartInstant: template.allocationStartInstant,
+        allocationEndInstant: template.allocationEndInstant,
+        timeZone: template.timeZone,
+      };
+    },
+  ));
+  return Object.freeze({
+    allocations,
+    assignmentPolicy: configuration.assignmentPolicy.assignmentPolicy,
+    assignmentRequirementIds: Object.freeze(
+      configuration.requirements.map(({ resourceRequirementId }) => (
+        resourceRequirementId
+      )),
+    ),
+    confirmationAllowed: proposal.confirmationAllowed,
+    configured: true,
+    unmetRequirementIds: proposal.unmetRequirementIds,
+  });
+}
+
 type TargetCapacity = Readonly<{
   capacity: number | null;
   allocations: readonly InventoryAllocationInput[];
@@ -1450,6 +1657,7 @@ async function committedIntervals(
   organizationId: string,
   target: TargetCapacity,
   databaseTime: Date,
+  excludedBookingId?: string,
 ): Promise<readonly CapacityInterval[]> {
   const starts = target.allocations.map(({ allocationStartInstant }) => (
     new Date(allocationStartInstant).getTime()
@@ -1485,6 +1693,11 @@ async function committedIntervals(
       "allocation.resourceRequirementId = :resourceRequirementId",
       { resourceRequirementId: target.resourceRequirementId },
     );
+  }
+  if (excludedBookingId !== undefined) {
+    query.andWhere("booking.bookingId <> :excludedBookingId", {
+      excludedBookingId,
+    });
   }
   const rows = await query.getMany() as BookingAllocationRecord[];
   return rows.map((row) => Object.freeze({
@@ -1537,6 +1750,7 @@ export async function lockAndCheckAllocationCapacity(
   bookingTimeZone: string,
   allocations: readonly InventoryAllocationInput[],
   databaseTime: Date,
+  excludedBookingId?: string,
 ) {
   if (allocations.length === 0) {
     return;
@@ -1557,6 +1771,7 @@ export async function lockAndCheckAllocationCapacity(
       organizationId,
       target,
       databaseTime,
+      excludedBookingId,
     );
     const requested = target.allocations.map((allocation) => Object.freeze({
       start: new Date(allocation.allocationStartInstant).getTime(),

@@ -23,6 +23,7 @@ export type {
 export {
   approveBooking,
   cancelBooking,
+  changeBookingPartySize,
   completeBooking,
   expireBookingHold,
   markBookingNoShow,
@@ -37,6 +38,7 @@ export type {
   BookingApprovalInput,
   BookingCancellationInput,
   BookingCompletionInput,
+  BookingPartySizeInput,
   BookingRequirementSatisfactionInput,
   BookingRescheduleInput,
   BookingTransition,

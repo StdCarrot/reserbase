@@ -56,6 +56,14 @@ type BookingApi = Readonly<{
       reason: string | null;
     }>,
   ) => BookingTransition;
+  changeBookingPartySize: (
+    booking: Booking,
+    input: Readonly<{
+      allocations: readonly Readonly<Record<string, unknown>>[];
+      changedInstant: string;
+      partySize: number;
+    }>,
+  ) => BookingTransition;
   completeBooking: (
     booking: Booking,
     input: Readonly<{
@@ -947,6 +955,53 @@ describe("booking aggregate and lifecycle", () => {
       endInstant,
       timeZone: "UTC",
       rescheduledInstant: "2026-07-20T09:30:00.001Z",
+    })).toThrow(TypeError);
+  });
+
+  test("authenticates party-size replacement and preserves the prior aggregate", () => {
+    const original = api.createBooking(bookingInput("CONFIRMED", {
+      bookingId: "booking-party-size",
+      partySize: 2,
+      allocations: [{ ...allocation(), quantity: 2 }],
+    }));
+    const replacement = [{
+      ...allocation("allocation-party-size-replacement"),
+      quantity: 4,
+    }];
+
+    const changed = api.changeBookingPartySize(original, {
+      allocations: replacement,
+      changedInstant: "2026-07-16T00:01:00.000Z",
+      partySize: 4,
+    });
+
+    expect(api.requireCreatedBookingTransition(changed)).toBe(changed);
+    expect(changed).toMatchObject({
+      booking: { partySize: 4 },
+      inventoryAction: {
+        kind: "REPLACE",
+        previousAllocations: [{
+          bookingAllocationId: "allocation-one",
+          quantity: 2,
+        }],
+        replacementAllocations: [{
+          bookingAllocationId: "allocation-party-size-replacement",
+          quantity: 4,
+        }],
+      },
+    });
+    expect(changed.booking).not.toBe(original);
+    expect(original.partySize).toBe(2);
+    expect(original.allocations[0]).toMatchObject({ quantity: 2 });
+    expect(changed.booking.policySnapshot).toBe(original.policySnapshot);
+    expect(changed.booking.priceSnapshot).toBe(original.priceSnapshot);
+    expect(changed.booking.metadata).toBe(original.metadata);
+    expect(() => api.requireCreatedBookingTransition({ ...changed }))
+      .toThrow(TypeError);
+    expect(() => api.changeBookingPartySize(original, {
+      allocations: replacement,
+      changedInstant: "2026-07-16T00:01:00.000Z",
+      partySize: 0,
     })).toThrow(TypeError);
   });
 

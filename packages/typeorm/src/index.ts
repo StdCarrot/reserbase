@@ -7,6 +7,12 @@ export {
 } from "./namespace.js";
 export { createReserbaseMigrations } from "./migrations/index.js";
 export { createTypeOrmAuditRepository } from "./repositories/audit-repository.js";
+export {
+  createTypeOrmBookingTransitionRepository,
+  runTypeOrmBookingTransitionTransaction,
+  type BookingTransitionApplyOptions,
+  type TypeOrmBookingTransitionRepository,
+} from "./repositories/booking-transition-repository.js";
 export { createTypeOrmIdempotencyRepository } from "./repositories/idempotency-repository.js";
 export {
   createTypeOrmOnDemandInventoryRepository,
