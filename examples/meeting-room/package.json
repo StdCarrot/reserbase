@@ -1,0 +1,26 @@
+{
+  "name": "@reserbase/example-meeting-room",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build-dependencies": "pnpm --filter @reserbase/core build && pnpm --filter @reserbase/typeorm build && pnpm --filter @reserbase/server build",
+    "test": "pnpm run build-dependencies && vitest run --root . --config package.json test/reservation.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": "^22.13.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@reserbase/core": "workspace:*",
+    "@reserbase/server": "workspace:*",
+    "@reserbase/typeorm": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "better-sqlite3": "catalog:",
+    "typeorm": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

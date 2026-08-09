@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packagePrefix = "@reserbase/";
+const examplePackagePrefix = "@reserbase/example-";
 const runtimeManifestDependencyFields = [
   "dependencies",
   "optionalDependencies",
@@ -28,6 +29,12 @@ export const expectedWorkspacePackages = new Map([
   ["@reserbase/cli", "packages/cli"],
   ["@reserbase/reference-next", "apps/reference-next"],
 ]);
+
+const publicReserbasePackageNames = new Set(
+  [...expectedWorkspacePackages]
+    .filter(([, directory]) => directory.startsWith("packages/"))
+    .map(([packageName]) => packageName),
+);
 
 export const allowedWorkspaceDependencies = new Map([
   ["@reserbase/core", []],
@@ -306,6 +313,53 @@ export async function readWorkspacePackages(
     }
   }
 
+  const examplesPath = resolve(workspaceRoot, "examples");
+  let exampleEntries;
+  try {
+    exampleEntries = await fileSystem.readdir(examplesPath, {
+      withFileTypes: true,
+    });
+  } catch (error) {
+    if (hasErrorCode(error, "ENOENT")) {
+      exampleEntries = [];
+    } else {
+      throw error;
+    }
+  }
+  for (const entry of exampleEntries) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    const directory = `examples/${entry.name}`;
+    const relativePath = `${directory}/package.json`;
+    const manifest = await readManifest(
+      fileSystem,
+      resolve(workspaceRoot, relativePath),
+      { relativePath },
+    );
+    if (manifest === undefined) {
+      continue;
+    }
+    const expectedPackageName = `${examplePackagePrefix}${entry.name}`;
+    if (manifest.name !== expectedPackageName) {
+      throw new Error(
+        `Expected ${expectedPackageName} at ${relativePath}, found ${String(manifest.name)}`,
+      );
+    }
+    const {
+      validationErrors,
+      workspaceDependencies,
+      workspaceDevDependencies,
+    } = collectWorkspaceDependencies(manifest);
+    workspacePackages.push({
+      name: expectedPackageName,
+      directory,
+      validationErrors,
+      workspaceDependencies,
+      workspaceDevDependencies,
+    });
+  }
+
   return workspacePackages;
 }
 
@@ -325,12 +379,15 @@ export function validatePackageGraph(workspacePackages) {
   for (const workspacePackage of workspacePackages) {
     errors.push(...(workspacePackage.validationErrors ?? []));
 
-    const allowedDependencies = allowedWorkspaceDependencies.get(
-      workspacePackage.name,
+    const examplePackage = workspacePackage.name.startsWith(
+      examplePackagePrefix,
     );
-    const allowedDevDependencies = allowedWorkspaceDevDependencies.get(
-      workspacePackage.name,
-    );
+    const allowedDependencies = examplePackage
+      ? [...publicReserbasePackageNames]
+      : allowedWorkspaceDependencies.get(workspacePackage.name);
+    const allowedDevDependencies = examplePackage
+      ? [...publicReserbasePackageNames]
+      : allowedWorkspaceDevDependencies.get(workspacePackage.name);
 
     if (!allowedDependencies || !allowedDevDependencies) {
       errors.push(
