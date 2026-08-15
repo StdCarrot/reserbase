@@ -449,6 +449,63 @@ function mysqlMetadataStageOneConstraintNames(
 }
 
 describe("empty-database migration matrix", () => {
+  test.each<"mysql-database" | "mysql-prefix">([
+    "mysql-database",
+    "mysql-prefix",
+  ])("removes the migration-7 allocation support index from %s", async (dialect) => {
+    const fixture = await createDatabaseFixture("mysql");
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    );
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: configuration.migrations.slice(0, -2),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await dataSource.undoLastMigration();
+
+      const database = namespace.strategy === "database"
+        ? namespace.database
+        : String(dataSource.options.database);
+      const tableName = namespaceTableName(namespace, "booking_allocation");
+      const objectName = tenancySchemaObjectName(
+        namespace,
+        "fk_allocation_requirement",
+      );
+      const foreignKeys = await dataSource.query(
+        `SELECT constraint_name AS name
+         FROM information_schema.table_constraints
+         WHERE constraint_schema = ? AND table_name = ?
+         AND constraint_type = 'FOREIGN KEY' AND constraint_name = ?`,
+        [database, tableName, objectName],
+      ) as Array<{ name: string }>;
+      const indexes = await dataSource.query(
+        `SELECT DISTINCT index_name AS name
+         FROM information_schema.statistics
+         WHERE table_schema = ? AND table_name = ? AND index_name = ?`,
+        [database, tableName, objectName],
+      ) as Array<{ name: string }>;
+
+      expect(foreignKeys).toEqual([]);
+      expect(indexes).toEqual([]);
+    } finally {
+      try {
+        if (dataSource?.isInitialized) {
+          await dataSource.destroy();
+        }
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
   test.each<"postgres" | "mysql-prefix" | "sqlite">([
     "postgres",
     "mysql-prefix",

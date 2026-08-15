@@ -178,6 +178,10 @@ export function createMysqlResourceRequirementsMigration(
         path(bookingAllocationBaseTableName),
         allocationForeignKeyName,
       );
+      await queryRunner.query(
+        `DROP INDEX \`${allocationForeignKeyName}\` `
+          + `ON ${table(bookingAllocationBaseTableName)}`,
+      );
       await queryRunner.query(`DROP TABLE ${policy}`);
       await queryRunner.query(`DROP TABLE ${eligibility}`);
       await queryRunner.query(`DROP TABLE ${requirement}`);
