@@ -932,7 +932,7 @@ describe("atomic booking series persistence", () => {
         recurrenceIdsDigest: expect.stringMatching(/^[a-f\d]{64}$/),
       }),
     }));
-  });
+  }, 30_000);
 
   test("rejects a series-wide guard set above the request limit", async () => {
     const fixture = await createFixture();

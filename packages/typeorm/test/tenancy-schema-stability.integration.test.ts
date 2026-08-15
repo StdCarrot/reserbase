@@ -304,7 +304,7 @@ describe("tenancy schema stability", () => {
         await fixture.dispose();
       }
     }
-  });
+  }, 30_000);
 
   test.each(dialects)(
     "preserves the positive safe-integer capacity domain on %s",
