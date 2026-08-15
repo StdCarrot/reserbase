@@ -1135,9 +1135,20 @@ export async function planConfiguredResourceAllocations(
     priorProposedAllocations?: readonly InventoryAllocationInput[];
   }> = {},
 ): Promise<ConfiguredAllocationPlan> {
-  const priorProposedAllocations = createInventoryAllocationInputs(
-    options.priorProposedAllocations ?? [],
+  const priorProposedAllocations = Object.freeze(
+    (options.priorProposedAllocations ?? []).flatMap((allocation) => (
+      createInventoryAllocationInputs([allocation])
+    )),
   );
+  if (
+    new Set(priorProposedAllocations.map(({ bookingAllocationId }) => (
+      bookingAllocationId
+    ))).size !== priorProposedAllocations.length
+  ) {
+    throw new TypeError(
+      "Prior proposed allocation identifiers must be distinct.",
+    );
+  }
   if (priorProposedAllocations.some(({ targetKind }) => (
     targetKind !== "RESOURCE"
   ))) {
@@ -1780,6 +1791,7 @@ export async function lockAndCheckAllocationCapacity(
   allocations: readonly InventoryAllocationInput[],
   databaseTime: Date,
   excludedBookingIds: readonly string[] = [],
+  suppliedGuardKeys?: readonly InventoryGuardKey[],
 ) {
   if (allocations.length === 0) {
     return;
@@ -1790,7 +1802,11 @@ export async function lockAndCheckAllocationCapacity(
     bookingTimeZone,
     allocations,
   );
-  await ensureAndLockGuards(manager, allocations, organizationId);
+  if (suppliedGuardKeys === undefined) {
+    await ensureAndLockGuards(manager, allocations, organizationId);
+  } else {
+    await ensureAndLockGuardKeys(manager, suppliedGuardKeys);
+  }
   for (const target of targets) {
     if (target.capacity === null) {
       continue;

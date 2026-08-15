@@ -14,6 +14,7 @@ type SeriesPlan = Readonly<{
   durationMinutes: number;
   exclusions: readonly string[];
   firstLocalDate: string;
+  limits: Readonly<{ maxMonths: number; maxOccurrences: number }>;
   localStartTime: string;
   rule: core.WeeklyBookingSeriesRule;
   timeZone: string;
@@ -97,7 +98,7 @@ function context(
   }));
 }
 
-function schedule() {
+function schedule(bookingHorizonMinutes = 525_600) {
   return core.createSchedule({
     timeZone: "UTC",
     rules: [{
@@ -115,7 +116,7 @@ function schedule() {
     setupBufferMinutes: 0,
     cleanupBufferMinutes: 0,
     leadTimeMinutes: 0,
-    bookingHorizonMinutes: 525_600,
+    bookingHorizonMinutes,
   });
 }
 
@@ -173,6 +174,29 @@ function createPlan(
       byWeekday: [1],
       boundary: { kind: "COUNT", count },
     },
+  });
+}
+
+function createMaximumPlan(bookingSeriesId: string): SeriesPlan {
+  const factory = (core as unknown as Record<string, unknown>)
+    .createWeeklyBookingSeriesPlan as (input: unknown) => SeriesPlan;
+  return factory({
+    organizationId: "organization-a",
+    bookingSeriesId,
+    serviceOfferingId: "offering-fixed",
+    scopeNodeId: "location",
+    createdByPrincipalId: "customer",
+    firstLocalDate: "2026-07-20",
+    localStartTime: "10:00",
+    durationMinutes: 60,
+    timeZone: "UTC",
+    rule: {
+      frequency: "WEEKLY",
+      intervalWeeks: 1,
+      byWeekday: [1],
+      boundary: { kind: "COUNT", count: 366 },
+    },
+    limits: { maxOccurrences: 366, maxMonths: 120 },
   });
 }
 
@@ -793,6 +817,286 @@ describe("atomic booking series persistence", () => {
       .count()).resolves.toBe(0);
   });
 
+  test("persists the configured maximum with per-member allocations", async () => {
+    const fixture = await createFixture();
+    const longHorizon = 10 * 366 * 24 * 60;
+    const schedules = typeormAdapter.createTypeOrmScheduleRepository(
+      fixture.dataSource,
+    );
+    for (const owner of [
+      core.createScheduleOwnerReference({
+        kind: "OFFERING",
+        ownerId: "offering-fixed",
+      }),
+      core.createScheduleOwnerReference({
+        kind: "RESOURCE",
+        ownerId: "classroom",
+      }),
+    ]) {
+      await schedules.replace(
+        fixture.activeContext,
+        owner,
+        schedule(longHorizon),
+      );
+    }
+    const plan = createMaximumPlan("series-maximum");
+    const occurrenceIds = await insertPlanOccurrences(
+      fixture,
+      plan,
+      "maximum-occurrence",
+    );
+    const input = createInput(plan, occurrenceIds);
+
+    const service = serviceFactory()({
+      dataSource: fixture.dataSource,
+    });
+    const maximumOutcome = await service.create(
+      fixture.activeContext,
+      input,
+    );
+    expect(maximumOutcome).toEqual(expect.objectContaining({
+      status: 201,
+      body: {
+        bookingSeriesId: plan.bookingSeriesId,
+        bookingIds: input.bookings.map(({ bookingId }) => bookingId),
+        recurrenceIds: plan.occurrences.map(({ recurrenceId }) => recurrenceId),
+      },
+    }));
+    await expect(service.create(fixture.activeContext, input))
+      .resolves.toEqual(maximumOutcome);
+
+    const bookings = await fixture.dataSource
+      .getRepository("ReserbaseBooking")
+      .findBy({
+        organizationId: "organization-a",
+        bookingSeriesId: plan.bookingSeriesId,
+      });
+    const occurrences = await fixture.dataSource
+      .getRepository("ReserbaseOccurrence")
+      .findBy({ organizationId: "organization-a" });
+    expect(bookings).toHaveLength(366);
+    expect(new Set(bookings.map(({ recurrenceId }) => recurrenceId)).size)
+      .toBe(366);
+    const occurrenceByRecurrence = new Map(plan.occurrences.map(
+      ({ recurrenceId }, index) => [recurrenceId, occurrenceIds[index]],
+    ));
+    expect(bookings.every(({ occurrenceId, recurrenceId }) => (
+      recurrenceId !== null
+      && occurrenceId === occurrenceByRecurrence.get(recurrenceId)
+    ))).toBe(true);
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
+      .countBy({
+        organizationId: "organization-a",
+        bookingSeriesId: plan.bookingSeriesId,
+      })).resolves.toBe(1);
+    const allocations = await fixture.dataSource
+      .getRepository("ReserbaseBookingAllocation")
+      .findBy({ organizationId: "organization-a" });
+    expect(allocations).toHaveLength(366);
+    expect(new Set(allocations.map(({ bookingAllocationId }) => (
+      bookingAllocationId
+    ))).size).toBe(366);
+    expect(new Map(bookings.map(({ bookingId }) => [
+      bookingId,
+      allocations.filter((allocation) => (
+        allocation.bookingId === bookingId
+      )).length,
+    ]))).toEqual(new Map(bookings.map(({ bookingId }) => [bookingId, 1])));
+    expect(occurrences.filter(({ occurrenceId }) => (
+      occurrenceIds.includes(occurrenceId)
+    )).reduce((sum, { reservedQuantity }) => (
+      sum + Number(reservedQuantity)
+    ), 0)).toBe(366);
+    const audit = await fixture.dataSource.getRepository("ReserbaseAuditEntry")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        auditEntryId: input.auditEntryId,
+      });
+    expect(JSON.parse(audit.changeSummary)).toEqual(expect.objectContaining({
+      resultingBookingSeriesId: plan.bookingSeriesId,
+      bookingCount: 366,
+      bookingIdsDigest: expect.stringMatching(/^[a-f\d]{64}$/),
+      recurrenceCount: 366,
+      recurrenceIdsDigest: expect.stringMatching(/^[a-f\d]{64}$/),
+    }));
+    const idempotency = await fixture.dataSource
+      .getRepository("ReserbaseIdempotencyRecord")
+      .findOneByOrFail({ organizationId: "organization-a" });
+    expect(idempotency.status).toBe("COMPLETED");
+    expect(JSON.parse(idempotency.outcome)).toEqual(expect.objectContaining({
+      body: expect.objectContaining({
+        bookingSeriesId: plan.bookingSeriesId,
+        bookingCount: 366,
+        bookingIdsDigest: expect.stringMatching(/^[a-f\d]{64}$/),
+        recurrenceCount: 366,
+        recurrenceIdsDigest: expect.stringMatching(/^[a-f\d]{64}$/),
+      }),
+    }));
+  });
+
+  test("rejects a series-wide guard set above the request limit", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-guard-limit");
+    const input = createInput(
+      plan,
+      ["occurrence-1", "occurrence-2", "occurrence-3"],
+    );
+    let sentinelReads = 0;
+
+    await expect(typeormAdapter.runTypeOrmBookingSeriesTransaction(
+      fixture.dataSource,
+      async (manager) => {
+        const prepared = await typeormAdapter.prepareTypeOrmBookingSeriesCreate(
+          fixture.dataSource,
+          manager,
+          "organization-a",
+          input.bookings,
+        );
+        const createPreflights = prepared.createPreflights?.map(
+          (entry, memberIndex) => {
+            const guardKeys = Array.from(
+              { length: 1_366 },
+              (_, guardIndex) => Object.freeze({
+                organizationId: "organization-a",
+                targetKind: "RESOURCE" as const,
+                targetId: `guard-${memberIndex}-${guardIndex}`,
+                localDate: "2026-07-20",
+              }),
+            );
+            if (memberIndex === 2) {
+              Object.defineProperty(guardKeys, "1362", {
+                configurable: true,
+                enumerable: true,
+                get() {
+                  sentinelReads += 1;
+                  throw new Error("Guard sentinel was read.");
+                },
+              });
+            }
+            return Object.freeze({
+              ...entry,
+              preflight: Object.freeze({
+                ...entry.preflight,
+                guardKeys: Object.freeze(guardKeys),
+              }),
+            });
+          },
+        );
+        return typeormAdapter.createTypeOrmBookingSeriesRepository(
+          fixture.dataSource,
+          manager,
+          { createPreflights },
+        ).create(
+          fixture.activeContext,
+          input as unknown as core.BookingSeriesCreatePersistenceInput,
+        );
+      },
+    )).rejects.toThrow(
+      "Inventory request may create at most 4096 guard keys.",
+    );
+    expect(sentinelReads).toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
+      .count()).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseInventoryGuard")
+      .count()).resolves.toBe(0);
+  });
+
+  test("snapshots the series member array before asynchronous persistence", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-snapshot");
+    const original = createInput(
+      plan,
+      ["occurrence-1", "occurrence-2", "occurrence-3"],
+    );
+    const bookings = [...original.bookings];
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+
+    const pending = service.create(fixture.activeContext, {
+      ...original,
+      bookings,
+    });
+    bookings[0] = Object.freeze({
+      ...bookings[0]!,
+      bookingId: "mutated-booking",
+    });
+
+    await expect(pending).resolves.toMatchObject({ status: 201 });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findBy({
+        organizationId: "organization-a",
+        bookingSeriesId: plan.bookingSeriesId,
+      })).resolves.toEqual(expect.arrayContaining([
+        expect.objectContaining({ bookingId: original.bookings[0]!.bookingId }),
+      ]));
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .countBy({
+        organizationId: "organization-a",
+        bookingId: "mutated-booking",
+      })).resolves.toBe(0);
+  });
+
+  test("rejects executable series member containers without reading them", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-container");
+    const input = createInput(
+      plan,
+      ["occurrence-1", "occurrence-2", "occurrence-3"],
+    );
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    let proxyReads = 0;
+    const proxyBookings = new Proxy([...input.bookings], {
+      get(target, property, receiver) {
+        proxyReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    let accessorReads = 0;
+    const accessorBookings = [...input.bookings];
+    Object.defineProperty(accessorBookings, "0", {
+      configurable: true,
+      enumerable: true,
+      get() {
+        accessorReads += 1;
+        return input.bookings[0];
+      },
+    });
+
+    expect(() => service.create(fixture.activeContext, {
+      ...input,
+      bookings: proxyBookings,
+    })).toThrow("Booking series members must be a plain data array.");
+    expect(proxyReads).toBe(0);
+    expect(() => service.create(fixture.activeContext, {
+      ...input,
+      bookings: accessorBookings,
+    })).toThrow("Booking series members must contain data properties only.");
+    expect(accessorReads).toBe(0);
+
+    let inputProxyReads = 0;
+    const inputProxy = new Proxy(input, {
+      get(target, property, receiver) {
+        inputProxyReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    let inputAccessorReads = 0;
+    const inputAccessor = { ...input };
+    Object.defineProperty(inputAccessor, "bookings", {
+      configurable: true,
+      enumerable: true,
+      get() {
+        inputAccessorReads += 1;
+        return input.bookings;
+      },
+    });
+    expect(() => service.create(fixture.activeContext, inputProxy))
+      .toThrow("Booking series create input must be a plain data record.");
+    expect(inputProxyReads).toBe(0);
+    expect(() => service.create(fixture.activeContext, inputAccessor))
+      .toThrow("Booking series create input must contain data properties only.");
+    expect(inputAccessorReads).toBe(0);
+  });
+
   test("replays an equivalent create and rejects conflicting key reuse", async () => {
     const fixture = await createFixture();
     const plan = createPlan("series-replay");
@@ -801,6 +1105,10 @@ describe("atomic booking series persistence", () => {
 
     const created = await service.create(fixture.activeContext, input);
     await expect(service.create(fixture.activeContext, input)).resolves.toEqual(created);
+    await expect(service.create(fixture.activeContext, {
+      ...input,
+      bookings: [...input.bookings].reverse(),
+    })).resolves.toEqual(created);
     await expect(service.create(fixture.activeContext, {
       ...input,
       bookings: input.bookings.map((value, index) => index === 0

@@ -4,6 +4,7 @@ import {
   createInventoryGuardKeys,
   createWeeklyBookingSeriesForwardSplitMetadata,
   inventoryCapacityConflict,
+  maximumInventoryGuardKeysPerRequest,
   requireCreatedBookingSeriesPlan,
   requireIdentifier,
   requireTrustedOrganizationId,
@@ -400,23 +401,61 @@ async function lockAllocationCatalog(
 
 function completeGuardSet(
   organizationId: string,
-  allocations: readonly ReturnType<typeof createInventoryAllocationInputs>[number][],
+  allocationGroups: readonly (
+    readonly ReturnType<typeof createInventoryAllocationInputs>[number][]
+  )[],
   preflights: readonly ConfiguredAllocationPreflight[],
 ) {
   const byKey = new Map<string, InventoryGuardKey>();
-  for (const guard of [
-    ...createInventoryGuardKeys(organizationId, allocations),
-    ...preflights.flatMap(({ guardKeys }) => guardKeys),
-  ]) {
-    byKey.set(
-      `${guard.targetKind}\u0000${guard.targetId}\u0000${guard.localDate}`,
-      guard,
-    );
+  const addGuard = (guard: InventoryGuardKey) => {
+    const key = `${guard.targetKind}\u0000${guard.targetId}\u0000${guard.localDate}`;
+    if (byKey.has(key)) {
+      return;
+    }
+    if (byKey.size === maximumInventoryGuardKeysPerRequest) {
+      throw new TypeError(
+        "Inventory request may create at most 4096 guard keys.",
+      );
+    }
+    byKey.set(key, guard);
+  };
+  for (const allocations of allocationGroups) {
+    for (const guard of createInventoryGuardKeys(
+      organizationId,
+      allocations,
+    )) {
+      addGuard(guard);
+    }
+  }
+  for (const { guardKeys } of preflights) {
+    for (const guard of guardKeys) {
+      addGuard(guard);
+    }
   }
   return [...byKey.values()].sort((left, right) => compareCodeUnits(
     `${left.targetKind}\u0000${left.targetId}\u0000${left.localDate}`,
     `${right.targetKind}\u0000${right.targetId}\u0000${right.localDate}`,
   ));
+}
+
+function createSeriesInventoryAllocationSet(
+  bookings: readonly Readonly<{
+    allocations: readonly InventoryAllocationInput[];
+  }>[],
+) {
+  const groups = Object.freeze(bookings.map(({ allocations }) => (
+    createInventoryAllocationInputs(allocations)
+  )));
+  const allocations = Object.freeze(groups.flat());
+  const allocationIds = allocations.map(({ bookingAllocationId }) => (
+    bookingAllocationId
+  ));
+  if (new Set(allocationIds).size !== allocationIds.length) {
+    throw new TypeError(
+      "Booking series allocation identifiers must be distinct.",
+    );
+  }
+  return Object.freeze({ allocations, groups });
 }
 
 function requireOccurrencePlans(
@@ -755,12 +794,10 @@ export function createTypeOrmBookingSeriesRepository(
           occurrenceId === null ? [] : [occurrenceId]
         )),
       );
-      const allocations = createInventoryAllocationInputs(
-        bookings.flatMap((booking) => booking.allocations),
-      );
+      const allocationSet = createSeriesInventoryAllocationSet(bookings);
       await lockGuardKeys(
         activeManager,
-        completeGuardSet(identity.organizationId, allocations, preflights),
+        completeGuardSet(identity.organizationId, allocationSet.groups, preflights),
       );
       const databaseTime = await readDatabaseTime(activeManager);
       requireOccurrencePlans(occurrences, bookings);
@@ -813,14 +850,21 @@ export function createTypeOrmBookingSeriesRepository(
           ),
         }));
       }
+      const plannedAllocationSet = createSeriesInventoryAllocationSet(
+        plannedBookings,
+      );
       await lockAndCheckAllocationCapacity(
         activeManager,
         identity.organizationId,
         series.timeZone,
-        createInventoryAllocationInputs(
-          plannedBookings.flatMap(({ allocations: values }) => values),
-        ),
+        plannedAllocationSet.allocations,
         databaseTime,
+        [],
+        completeGuardSet(
+          identity.organizationId,
+          plannedAllocationSet.groups,
+          preflights,
+        ),
       );
       await activeManager.getRepository(bookingSeriesEntityName).insert(
         seriesRecord(series, databaseTime) as unknown as ObjectLiteral,
