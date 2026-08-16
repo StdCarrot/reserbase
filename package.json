@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build": "pnpm --recursive --if-present run build",
+    "compatibility:stage-2-1": "node scripts/run-stage-2-1-compatibility.mjs",
     "test": "pnpm exec vitest run",
     "test:unit": "pnpm exec vitest run --project unit",
     "test:integration": "pnpm exec vitest run --project integration --passWithNoTests",

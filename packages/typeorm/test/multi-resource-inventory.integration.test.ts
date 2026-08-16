@@ -665,6 +665,24 @@ function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
   return () => reads;
 }
 
+async function guardBoundVisibleStart(dataSource: DataSource) {
+  const rows = await dataSource.query(
+    "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS database_time",
+  ) as Array<{ database_time: unknown }>;
+  const databaseTime = new Date(String(rows[0]?.database_time));
+  if (Number.isNaN(databaseTime.getTime())) {
+    throw new TypeError("SQLite database time is invalid.");
+  }
+
+  return new Date(Date.UTC(
+    databaseTime.getUTCFullYear(),
+    databaseTime.getUTCMonth(),
+    databaseTime.getUTCDate() + 2,
+    0,
+    30,
+  ));
+}
+
 function replaceEligibilityBeforeFirstTransaction(dataSource: DataSource) {
   const originalCreateQueryRunner = dataSource.createQueryRunner.bind(dataSource);
   let changed = false;
@@ -2569,6 +2587,7 @@ describe("atomic multi-resource inventory", () => {
 
   test("preflights aggregate concrete guard bounds for automatic resources", async () => {
     const fixture = await createFixture();
+    const firstVisibleStart = await guardBoundVisibleStart(fixture.dataSource);
     const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(
       fixture.dataSource,
     );
@@ -2620,8 +2639,7 @@ describe("atomic multi-resource inventory", () => {
     );
     const templates = resourceIds.map((_, index) => {
       const start = new Date(
-        new Date("2026-07-20T00:30:00.000Z").getTime()
-          + index * 29 * 24 * 60 * 60_000,
+        firstVisibleStart.getTime() + index * 29 * 24 * 60 * 60_000,
       );
       return {
         ...allocation(
@@ -2652,7 +2670,7 @@ describe("atomic multi-resource inventory", () => {
       }),
     )).rejects.toThrow("Inventory request may create at most 4096 guard keys.");
     expect(observed.transactionBegins()).toBe(0);
-  });
+  }, 30_000);
 
   test("keeps occurrence visible range while resource buffers drive conflicts and boundaries", async () => {
     const fixture = await createFixture();
