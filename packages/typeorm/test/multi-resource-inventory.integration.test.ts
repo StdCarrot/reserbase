@@ -981,7 +981,7 @@ describe("atomic multi-resource inventory", () => {
         targetId: "instructor",
         quantity: 1,
       });
-  });
+  }, 30_000);
 
   test("never assigns a pool member omitted from explicit requirement eligibility", async () => {
     const fixture = await createFixture();

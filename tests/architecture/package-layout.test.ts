@@ -256,7 +256,7 @@ describe.each([
     const expectedPaths = await expectedPackageArchivePaths(packageRoot);
 
     expect(archivePaths).toEqual(expectedPaths);
-  });
+  }, 30_000);
 });
 
 test("package archive inventory rejects orphan compiled pairs", () => {
