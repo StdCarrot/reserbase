@@ -6,9 +6,11 @@ import {
   type DatabaseNamespace,
 } from "../namespace.js";
 import { organizationEntityName } from "./organization.js";
+import { principalEntityName } from "./principal.js";
 import { scopeNodeEntityName } from "./scope-node.js";
 import {
   enumCheckExpression,
+  catalogOwnershipCheckExpression,
   resourceCapacityCheckExpression,
   safeIntegerDecimalPrecision,
   safeIntegerDecimalScale,
@@ -23,6 +25,8 @@ export type ResourceRecord = Readonly<{
   displayName: string;
   capacityState: "VALUE" | "UNLIMITED";
   capacityValue: number | null;
+  ownerKind: "ORGANIZATION" | "PRINCIPAL";
+  ownerPrincipalId: string | null;
   state: ResourceState;
 }>;
 
@@ -73,6 +77,17 @@ export function createResourceEntity(namespace: DatabaseNamespace) {
         nullable: true,
         transformer: safeIntegerDecimalTransformer,
       },
+      ownerKind: {
+        name: "owner_kind",
+        type: String,
+        length: 16,
+      },
+      ownerPrincipalId: {
+        name: "owner_principal_id",
+        type: String,
+        length: 64,
+        nullable: true,
+      },
       state: {
         type: String,
         length: 16,
@@ -92,6 +107,12 @@ export function createResourceEntity(namespace: DatabaseNamespace) {
         columnNames: ["organizationId", "primaryScopeNodeId"],
         referencedColumnNames: ["organizationId", "scopeNodeId"],
       },
+      {
+        name: tenancySchemaObjectName(namespace, "fk_resource_owner_principal"),
+        target: principalEntityName,
+        columnNames: ["ownerPrincipalId"],
+        referencedColumnNames: ["principalId"],
+      },
     ],
     indices: [{
       name: tenancySchemaObjectName(namespace, "ix_resource_primary_scope"),
@@ -109,6 +130,10 @@ export function createResourceEntity(namespace: DatabaseNamespace) {
           "state",
           ["ACTIVE", "INACTIVE"],
         ),
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "ck_resource_owner"),
+        expression: catalogOwnershipCheckExpression(namespace),
       },
     ],
   });

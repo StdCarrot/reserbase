@@ -91,6 +91,13 @@ export function resourceCapacityCheckExpression(namespace: DatabaseNamespace) {
     + `OR (${capacityState} = 'UNLIMITED' AND ${capacityValue} IS NULL))`;
 }
 
+export function catalogOwnershipCheckExpression(namespace: DatabaseNamespace) {
+  const ownerKind = quotedColumn(namespace, "owner_kind");
+  const ownerPrincipalId = quotedColumn(namespace, "owner_principal_id");
+  return `((${ownerKind} = 'ORGANIZATION' AND ${ownerPrincipalId} IS NULL) `
+    + `OR (${ownerKind} = 'PRINCIPAL' AND ${ownerPrincipalId} IS NOT NULL))`;
+}
+
 function parseSafeIntegerDecimal(value: unknown, minimum: 0 | 1) {
   if (
     typeof value === "number"

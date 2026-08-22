@@ -294,6 +294,7 @@ async function createFixture() {
     principalId: "manager",
     roles: ["MANAGER"],
     assignedScopeNodeIds: ["location"],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(customer, {
@@ -301,6 +302,7 @@ async function createFixture() {
     principalId: "customer",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(employee, {
@@ -308,6 +310,7 @@ async function createFixture() {
     principalId: "employee",
     roles: ["EMPLOYEE"],
     assignedScopeNodeIds: ["location"],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(outsider, {
@@ -315,6 +318,7 @@ async function createFixture() {
     principalId: "outsider",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   for (const [activeContext, serviceId] of [
@@ -332,6 +336,9 @@ async function createFixture() {
       scopeNodeId: "location",
       displayName: "Offering",
       inventoryMode: "ON_DEMAND",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
     await tenancy.serviceOfferings.insert(activeContext, {
@@ -340,6 +347,9 @@ async function createFixture() {
       scopeNodeId: "location",
       displayName: "Fixed Offering",
       inventoryMode: "FIXED_OCCURRENCE",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
   }
@@ -350,6 +360,7 @@ async function createFixture() {
       additionalScopeNodeIds: [],
       displayName: resourceId,
       capacity: { state: "VALUE", value: 4 },
+      ownership: { kind: "ORGANIZATION" },
       state: "ACTIVE",
     });
   }
@@ -359,6 +370,7 @@ async function createFixture() {
     additionalScopeNodeIds: [],
     displayName: "Outside resource",
     capacity: { state: "VALUE", value: 4 },
+    ownership: { kind: "ORGANIZATION" },
     state: "ACTIVE",
   });
   await tenancy.resourcePools.insert(customer, {

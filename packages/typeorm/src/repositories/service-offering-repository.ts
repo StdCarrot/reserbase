@@ -10,7 +10,11 @@ import {
 import type { DataSource, EntityManager } from "typeorm";
 
 import { scopeNodeEntityName } from "../entities/scope-node.js";
-import { serviceOfferingEntityName } from "../entities/service-offering.js";
+import { membershipEntityName } from "../entities/membership.js";
+import {
+  serviceOfferingEntityName,
+  type ServiceOfferingRecord,
+} from "../entities/service-offering.js";
 import { serviceEntityName } from "../entities/service.js";
 import {
   normalizeForeignKeyFailure,
@@ -20,8 +24,39 @@ import {
 } from "./repository-errors.js";
 import { runDatabaseOperation, runInTransaction } from "./transaction.js";
 
-function offeringFromRow(row: unknown): ServiceOffering {
-  return createServiceOffering(row as ServiceOffering);
+function offeringFromRow(row: ServiceOfferingRecord): ServiceOffering {
+  return createServiceOffering({
+    organizationId: row.organizationId,
+    serviceOfferingId: row.serviceOfferingId,
+    serviceId: row.serviceId,
+    scopeNodeId: row.scopeNodeId,
+    displayName: row.displayName,
+    inventoryMode: row.inventoryMode,
+    ownership: row.ownerKind === "PRINCIPAL"
+      ? { kind: "PRINCIPAL", principalId: row.ownerPrincipalId as string }
+      : { kind: "ORGANIZATION" },
+    visibility: row.visibility,
+    priceDefinition: row.priceDefinition,
+    state: row.state,
+  });
+}
+
+function offeringRecord(offering: ServiceOffering): ServiceOfferingRecord {
+  return Object.freeze({
+    organizationId: offering.organizationId,
+    serviceOfferingId: offering.serviceOfferingId,
+    serviceId: offering.serviceId,
+    scopeNodeId: offering.scopeNodeId,
+    displayName: offering.displayName,
+    inventoryMode: offering.inventoryMode,
+    ownerKind: offering.ownership.kind,
+    ownerPrincipalId: offering.ownership.kind === "PRINCIPAL"
+      ? offering.ownership.principalId
+      : null,
+    visibility: offering.visibility,
+    priceDefinition: offering.priceDefinition,
+    state: offering.state,
+  });
 }
 
 async function validateRelations(
@@ -35,6 +70,15 @@ async function validateRelations(
     "serviceId",
     [offering.serviceId],
   );
+  if (offering.ownership.kind === "PRINCIPAL") {
+    await requireTenantRelations(
+      manager,
+      membershipEntityName,
+      offering.organizationId,
+      "principalId",
+      [offering.ownership.principalId],
+    );
+  }
   await requireTenantRelations(
     manager,
     scopeNodeEntityName,
@@ -54,7 +98,9 @@ export function createServiceOfferingRepository(
       const where = tenantIdentity(context, id, "serviceOfferingId");
       return runDatabaseOperation(dataSource, async () => {
         const row = await repository.findOneBy(where);
-        return row === null ? null : offeringFromRow(row);
+        return row === null
+          ? null
+          : offeringFromRow(row as ServiceOfferingRecord);
       });
     },
     async insert(context, input: CreateServiceOfferingInput) {
@@ -69,12 +115,17 @@ export function createServiceOfferingRepository(
         scopeNodeId: requireIdentifier(input.scopeNodeId),
         displayName: requireDisplayName(input.displayName),
         inventoryMode: input.inventoryMode,
+        ownership: input.ownership,
+        visibility: input.visibility,
+        priceDefinition: input.priceDefinition,
         state: input.state,
       } as ServiceOffering);
       try {
         return await runInTransaction(dataSource, async (manager) => {
           await validateRelations(manager, offering);
-          await manager.getRepository(serviceOfferingEntityName).insert(offering);
+          await manager.getRepository(serviceOfferingEntityName).insert(
+            offeringRecord(offering),
+          );
           return offering;
         });
       } catch (error) {
@@ -97,6 +148,9 @@ export function createServiceOfferingRepository(
             scopeNodeId: requireIdentifier(input.scopeNodeId),
             displayName: requireDisplayName(input.displayName),
             inventoryMode: input.inventoryMode,
+            ownership: input.ownership,
+            visibility: input.visibility,
+            priceDefinition: input.priceDefinition,
           } as ServiceOffering);
           await validateRelations(manager, offering);
           const result = await manager
@@ -106,6 +160,12 @@ export function createServiceOfferingRepository(
               scopeNodeId: offering.scopeNodeId,
               displayName: offering.displayName,
               inventoryMode: offering.inventoryMode,
+              ownerKind: offering.ownership.kind,
+              ownerPrincipalId: offering.ownership.kind === "PRINCIPAL"
+                ? offering.ownership.principalId
+                : null,
+              visibility: offering.visibility,
+              priceDefinition: offering.priceDefinition,
             });
           if (result.affected !== 1) {
             throw tenantRecordNotFound();
@@ -116,7 +176,7 @@ export function createServiceOfferingRepository(
           if (row === null) {
             throw tenantRecordNotFound();
           }
-          return offeringFromRow(row);
+          return offeringFromRow(row as ServiceOfferingRecord);
         });
       } catch (error) {
         return normalizeForeignKeyFailure(error);
@@ -139,7 +199,7 @@ export function createServiceOfferingRepository(
         if (row === null) {
           throw tenantRecordNotFound();
         }
-        return offeringFromRow(row);
+        return offeringFromRow(row as ServiceOfferingRecord);
       });
     },
   });

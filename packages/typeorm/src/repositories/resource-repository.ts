@@ -11,6 +11,7 @@ import {
 import type { DataSource, EntityManager, ObjectLiteral } from "typeorm";
 
 import { resourceScopeAssignmentEntityName } from "../entities/resource-scope-assignment.js";
+import { membershipEntityName } from "../entities/membership.js";
 import {
   resourceEntityName,
   type ResourceRecord,
@@ -34,6 +35,10 @@ function resourceRecord(resource: Resource): ResourceRecord {
     capacityState: resource.capacity.state,
     capacityValue: resource.capacity.state === "VALUE"
       ? resource.capacity.value
+      : null,
+    ownerKind: resource.ownership.kind,
+    ownerPrincipalId: resource.ownership.kind === "PRINCIPAL"
+      ? resource.ownership.principalId
       : null,
     state: resource.state,
   });
@@ -69,6 +74,9 @@ async function findResource(
     capacity: row.capacityState === "VALUE"
       ? { state: "VALUE", value: row.capacityValue as number }
       : { state: "UNLIMITED" },
+    ownership: row.ownerKind === "PRINCIPAL"
+      ? { kind: "PRINCIPAL", principalId: row.ownerPrincipalId as string }
+      : { kind: "ORGANIZATION" },
     state: row.state as Resource["state"],
   });
   return Object.freeze({
@@ -93,6 +101,21 @@ async function validateScopes(
     "scopeNodeId",
     [resource.primaryScopeNodeId, ...additionalScopeNodeIds],
   );
+}
+
+async function validateOwner(
+  manager: EntityManager,
+  resource: Resource,
+): Promise<void> {
+  if (resource.ownership.kind === "PRINCIPAL") {
+    await requireTenantRelations(
+      manager,
+      membershipEntityName,
+      resource.organizationId,
+      "principalId",
+      [resource.ownership.principalId],
+    );
+  }
 }
 
 async function replaceScopeAssignments(
@@ -139,11 +162,13 @@ export function createResourceRepository(
         primaryScopeNodeId: requireIdentifier(input.primaryScopeNodeId),
         displayName: requireDisplayName(input.displayName),
         capacity: input.capacity,
+        ownership: input.ownership,
         state: input.state,
       } as Resource);
       try {
         return await runInTransaction(dataSource, async (manager) => {
           await validateScopes(manager, resource, additionalScopeNodeIds);
+          await validateOwner(manager, resource);
           await manager.getRepository(resourceEntityName).insert(
             resourceRecord(resource) as ObjectLiteral,
           );
@@ -174,8 +199,10 @@ export function createResourceRepository(
             primaryScopeNodeId: requireIdentifier(input.primaryScopeNodeId),
             displayName: requireDisplayName(input.displayName),
             capacity: input.capacity,
+            ownership: input.ownership,
           });
           await validateScopes(manager, resource, additionalScopeNodeIds);
+          await validateOwner(manager, resource);
           const result = await manager.getRepository(resourceEntityName).update(
             where,
             {
@@ -184,6 +211,10 @@ export function createResourceRepository(
               capacityState: resource.capacity.state,
               capacityValue: resource.capacity.state === "VALUE"
                 ? resource.capacity.value
+                : null,
+              ownerKind: resource.ownership.kind,
+              ownerPrincipalId: resource.ownership.kind === "PRINCIPAL"
+                ? resource.ownership.principalId
                 : null,
             },
           );

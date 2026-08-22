@@ -202,6 +202,7 @@ export async function createClinicFixture(): Promise<ClinicFixture> {
     principalId: "customer",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
 
@@ -244,6 +245,7 @@ export async function createClinicFixture(): Promise<ClinicFixture> {
       additionalScopeNodeIds: [],
       displayName: practitioner.practitionerId,
       capacity: { state: "VALUE", value: 1 },
+      ownership: { kind: "ORGANIZATION" },
       state: "ACTIVE",
     });
   }
@@ -267,6 +269,9 @@ export async function createClinicFixture(): Promise<ClinicFixture> {
     scopeNodeId: locationId,
     displayName: "Clinic Consultation",
     inventoryMode: "ON_DEMAND",
+    ownership: { kind: "ORGANIZATION" },
+    visibility: "ORGANIZATION",
+    priceDefinition: null,
     state: "ACTIVE",
   });
 

@@ -84,14 +84,21 @@ const stageOneBaseTableNames = [
 ] as const;
 
 const expectedMigrationOrdinals = {
-  "mysql-database": ["0000000000001", "0000000000003", "0000000000004"],
-  "mysql-prefix": ["0000000000001", "0000000000003", "0000000000004"],
-  "postgres-schema": ["0000000000001", "0000000000003", "0000000000004"],
+  "mysql-database": [
+    "0000000000001", "0000000000003", "0000000000004", "0000000000010",
+  ],
+  "mysql-prefix": [
+    "0000000000001", "0000000000003", "0000000000004", "0000000000010",
+  ],
+  "postgres-schema": [
+    "0000000000001", "0000000000003", "0000000000004", "0000000000010",
+  ],
   "sqlite-prefix": [
     "0000000000001",
     "0000000000002",
     "0000000000003",
     "0000000000004",
+    "0000000000010",
   ],
 } as const satisfies Record<MatrixMode, readonly string[]>;
 
@@ -338,6 +345,7 @@ function resourceInput(resourceId: string, displayName: string) {
     additionalScopeNodeIds: [] as string[],
     displayName,
     capacity: { state: "VALUE" as const, value: 1 },
+    ownership: { kind: "ORGANIZATION" as const },
     state: "ACTIVE" as const,
   };
 }
@@ -362,12 +370,18 @@ async function createStageOneFixture(matrixCase: MatrixCase) {
   );
   const namespace = namespaceFor(matrixCase.mode, databaseFixture);
   const configuration = createReserbaseDataSourceConfiguration(namespace);
+  const selectedOrdinals: ReadonlySet<string> = new Set(
+    expectedMigrationOrdinals[matrixCase.mode],
+  );
   const dataSource = databaseFixture.createDataSource({
     ...configuration,
-    migrations: configuration.migrations.slice(
-      0,
-      expectedMigrationOrdinals[matrixCase.mode].length,
-    ),
+    migrations: configuration.migrations.filter((Migration) => {
+      const name = new Migration().name;
+      const ordinal = name === undefined
+        ? undefined
+        : /_([0-9]{13})$/.exec(name)?.[1];
+      return ordinal !== undefined && selectedOrdinals.has(ordinal);
+    }),
   });
   try {
     await dataSource.initialize();
@@ -474,6 +488,7 @@ async function seedSharedFamilies(fixture: StageOneFixture) {
       principalId: "principal-shared",
       roles: marker === "a" ? ["MANAGER"] : ["EMPLOYEE"],
       assignedScopeNodeIds: marker === "a" ? ["scope-shared"] : [],
+      permissionIds: [],
       state: "ACTIVE",
     });
     await repositories.resources.insert(
@@ -497,6 +512,9 @@ async function seedSharedFamilies(fixture: StageOneFixture) {
       scopeNodeId: "scope-shared",
       displayName: `Offering ${marker.toUpperCase()}`,
       inventoryMode: "ON_DEMAND",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
     await repositories.policyAssignments.put(activeContext, {
@@ -789,6 +807,7 @@ async function verifyHierarchy(fixture: StageOneFixture) {
     principalId: "principal-customer",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: ["scope-shared"],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await expect(repositories.scopeHierarchy.managerCanManageScope(
@@ -1199,9 +1218,17 @@ async function verifyRollback(
   matrixCase: MatrixCase,
 ) {
   const { dataSource, namespace } = fixture;
+  const stageOneOrdinals = expectedMigrationOrdinals[matrixCase.mode]
+    .filter((ordinal) => ordinal !== "0000000000010");
+  await dataSource.undoLastMigration();
+  expect(migrationOrdinals(await migrationNames(dataSource)))
+    .toEqual(stageOneOrdinals);
+  expect(await namespaceTables(dataSource, namespace))
+    .toEqual(expectedConfiguredTables(namespace));
+
   await dataSource.undoLastMigration();
   expect(migrationOrdinals(await migrationNames(dataSource))).toEqual(
-    expectedMigrationOrdinals[matrixCase.mode].slice(0, -1),
+    stageOneOrdinals.slice(0, -1),
   );
   const afterOperationalRollback = await namespaceTables(dataSource, namespace);
   expect(afterOperationalRollback).toEqual([

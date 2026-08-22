@@ -8,6 +8,7 @@ export function createReserbaseDataSourceConfiguration(
   return Object.freeze({
     entities: createReserbaseEntities(namespace),
     migrations: createReserbaseMigrations(namespace),
+    migrationsTransactionMode: "all" as const,
     synchronize: false as const,
   });
 }

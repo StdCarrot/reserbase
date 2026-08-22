@@ -311,6 +311,7 @@ export async function createAutoServiceFixture(): Promise<AutoServiceFixture> {
     principalId: "customer",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(manager, {
@@ -318,6 +319,7 @@ export async function createAutoServiceFixture(): Promise<AutoServiceFixture> {
     principalId: "manager",
     roles: ["MANAGER"],
     assignedScopeNodeIds: [locationId],
+    permissionIds: [],
     state: "ACTIVE",
   });
 
@@ -334,6 +336,7 @@ export async function createAutoServiceFixture(): Promise<AutoServiceFixture> {
       additionalScopeNodeIds: [],
       displayName: resourceId,
       capacity: { state: "VALUE", value: 1 },
+      ownership: { kind: "ORGANIZATION" },
       state: "ACTIVE",
     });
   }
@@ -360,6 +363,9 @@ export async function createAutoServiceFixture(): Promise<AutoServiceFixture> {
     scopeNodeId: locationId,
     displayName: "Auto Service Appointment",
     inventoryMode: "ON_DEMAND",
+    ownership: { kind: "ORGANIZATION" },
+    visibility: "ORGANIZATION",
+    priceDefinition: null,
     state: "ACTIVE",
   });
 

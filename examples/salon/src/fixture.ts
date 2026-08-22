@@ -202,6 +202,7 @@ export async function createSalonFixture(): Promise<SalonFixture> {
     principalId: "customer",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(employee, {
@@ -209,6 +210,7 @@ export async function createSalonFixture(): Promise<SalonFixture> {
     principalId: "employee",
     roles: ["EMPLOYEE"],
     assignedScopeNodeIds: [scopeNodeId],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(manager, {
@@ -216,6 +218,7 @@ export async function createSalonFixture(): Promise<SalonFixture> {
     principalId: "manager",
     roles: ["MANAGER"],
     assignedScopeNodeIds: [scopeNodeId],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.services.insert(customer, {
@@ -230,6 +233,7 @@ export async function createSalonFixture(): Promise<SalonFixture> {
       additionalScopeNodeIds: [],
       displayName: resourceId,
       capacity: { state: "VALUE", value: 1 },
+      ownership: { kind: "ORGANIZATION" },
       state: "ACTIVE",
     });
   }
@@ -257,6 +261,9 @@ export async function createSalonFixture(): Promise<SalonFixture> {
       scopeNodeId,
       displayName: `${mode} stylist`,
       inventoryMode: "ON_DEMAND",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
     await requirements.replace(

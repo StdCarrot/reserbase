@@ -134,6 +134,8 @@ function resourceInsert(
   resourceId: string,
   capacityState: "UNLIMITED" | "VALUE",
   capacityValue: number | null,
+  ownerKind: "ORGANIZATION" | "PRINCIPAL" = "ORGANIZATION",
+  ownerPrincipalId: string | null = null,
 ) {
   const tablePath = quotedTablePath(
     dialect,
@@ -146,6 +148,8 @@ function resourceInsert(
     resourceId,
     capacityState,
     capacityValue,
+    ownerKind,
+    ownerPrincipalId,
     "ACTIVE",
   ];
   const placeholders = dialect === "postgres"
@@ -163,6 +167,8 @@ function resourceInsert(
           "display_name",
           "capacity_state",
           "capacity_value",
+          "owner_kind",
+          "owner_principal_id",
           "state",
         ].map(quote).join(", ")
       + `) VALUES (${placeholders})`,
@@ -182,6 +188,16 @@ async function seedScope(dataSource: DataSource) {
     displayName: "Scope",
     kind: "LOCATION",
     parentScopeNodeId: null,
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbasePrincipal").insert({
+    principalId: "principal",
+    kind: "principal",
+  });
+  await dataSource.getRepository("ReserbaseService").insert({
+    organizationId: "organization",
+    serviceId: "service",
+    displayName: "Service",
     state: "ACTIVE",
   });
 }
@@ -334,6 +350,65 @@ describe("tenancy schema stability", () => {
           "VALUE",
           Number.MAX_SAFE_INTEGER,
         )).resolves.toBeDefined();
+        await expect(resourceInsert(
+          dataSource,
+          dialect,
+          "organization-owner-with-principal",
+          "VALUE",
+          1,
+          "ORGANIZATION",
+          "principal",
+        )).rejects.toThrow();
+        await expect(resourceInsert(
+          dataSource,
+          dialect,
+          "principal-owner-without-principal",
+          "VALUE",
+          1,
+          "PRINCIPAL",
+          null,
+        )).rejects.toThrow();
+        await expect(resourceInsert(
+          dataSource,
+          dialect,
+          "principal-owner",
+          "VALUE",
+          1,
+          "PRINCIPAL",
+          "principal",
+        )).resolves.toBeDefined();
+
+        const offerings = dataSource.getRepository("ReserbaseServiceOffering");
+        const offering = {
+          organizationId: "organization",
+          serviceId: "service",
+          scopeNodeId: "scope",
+          displayName: "Offering",
+          inventoryMode: "ON_DEMAND",
+          priceDefinition: null,
+          state: "ACTIVE",
+        };
+        await expect(offerings.insert({
+          ...offering,
+          serviceOfferingId: "invalid-owner-offering",
+          ownerKind: "ORGANIZATION",
+          ownerPrincipalId: "principal",
+          visibility: "PUBLIC",
+        })).rejects.toThrow();
+        await expect(offerings.insert({
+          ...offering,
+          serviceOfferingId: "invalid-visibility-offering",
+          ownerKind: "ORGANIZATION",
+          ownerPrincipalId: null,
+          visibility: "UNKNOWN",
+        })).rejects.toThrow();
+        await expect(offerings.insert({
+          ...offering,
+          serviceOfferingId: "valid-offering",
+          ownerKind: "ORGANIZATION",
+          ownerPrincipalId: null,
+          visibility: "INVITE_ONLY",
+        })).resolves.toBeDefined();
         await expect(resourceInsert(
           dataSource,
           dialect,

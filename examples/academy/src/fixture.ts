@@ -393,6 +393,7 @@ export async function createAcademyFixture(): Promise<AcademyFixture> {
       principalId: customerId,
       roles: ["CUSTOMER"],
       assignedScopeNodeIds: [],
+      permissionIds: [],
       state: "ACTIVE",
     });
   }
@@ -408,6 +409,9 @@ export async function createAcademyFixture(): Promise<AcademyFixture> {
       scopeNodeId,
       displayName: `${subject} class`,
       inventoryMode: "FIXED_OCCURRENCE",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
   }
@@ -422,6 +426,9 @@ export async function createAcademyFixture(): Promise<AcademyFixture> {
     scopeNodeId,
     displayName: "Other class",
     inventoryMode: "FIXED_OCCURRENCE",
+    ownership: { kind: "ORGANIZATION" },
+    visibility: "ORGANIZATION",
+    priceDefinition: null,
     state: "ACTIVE",
   });
   for (const resourceId of [classroomId, instructorId]) {
@@ -431,6 +438,7 @@ export async function createAcademyFixture(): Promise<AcademyFixture> {
       additionalScopeNodeIds: [],
       displayName: resourceId,
       capacity: { state: "VALUE", value: 1 },
+      ownership: { kind: "ORGANIZATION" },
       state: "ACTIVE",
     });
   }

@@ -3,6 +3,7 @@ import type {
   ResourcePoolState,
 } from "../catalog/resource-pool.js";
 import type {
+  CatalogOwnership,
   Resource,
   ResourceCapacity,
   ResourceState,
@@ -11,7 +12,9 @@ import type {
   InventoryMode,
   ServiceOffering,
   ServiceOfferingState,
+  ServiceOfferingVisibility,
 } from "../catalog/service-offering.js";
+import type { JsonCompatibleValue } from "../policy/inherited-value.js";
 import type { Service, ServiceState } from "../catalog/service.js";
 import type {
   PolicyAssignment,
@@ -126,12 +129,14 @@ export interface CreateOrganizationMembershipInput {
   readonly principalId: string;
   readonly roles: readonly OrganizationRole[];
   readonly assignedScopeNodeIds: readonly string[];
+  readonly permissionIds: readonly string[];
   readonly state: OrganizationMembershipState;
 }
 
 export interface UpdateOrganizationMembershipInput {
   readonly roles: readonly OrganizationRole[];
   readonly assignedScopeNodeIds: readonly string[];
+  readonly permissionIds: readonly string[];
 }
 
 export interface OrganizationMembershipRepository extends TenantMutableRecordRepository<
@@ -150,6 +155,7 @@ export interface CreateResourceInput {
   readonly additionalScopeNodeIds: readonly string[];
   readonly displayName: string;
   readonly capacity: ResourceCapacity;
+  readonly ownership: CatalogOwnership;
   readonly state: ResourceState;
 }
 
@@ -158,6 +164,7 @@ export interface UpdateResourceInput {
   readonly additionalScopeNodeIds: readonly string[];
   readonly displayName: string;
   readonly capacity: ResourceCapacity;
+  readonly ownership: CatalogOwnership;
 }
 
 export interface ResourceRepository extends TenantMutableRecordRepository<
@@ -210,6 +217,9 @@ export interface CreateServiceOfferingInput {
   readonly scopeNodeId: string;
   readonly displayName: string;
   readonly inventoryMode: InventoryMode;
+  readonly ownership: CatalogOwnership;
+  readonly visibility: ServiceOfferingVisibility;
+  readonly priceDefinition: JsonCompatibleValue;
   readonly state: ServiceOfferingState;
 }
 
@@ -218,6 +228,9 @@ export interface UpdateServiceOfferingInput {
   readonly scopeNodeId: string;
   readonly displayName: string;
   readonly inventoryMode: InventoryMode;
+  readonly ownership: CatalogOwnership;
+  readonly visibility: ServiceOfferingVisibility;
+  readonly priceDefinition: JsonCompatibleValue;
 }
 
 export interface ServiceOfferingRepository extends TenantMutableRecordRepository<

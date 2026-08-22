@@ -1,7 +1,20 @@
 import { snapshotPlainRecord } from "../internal/plain-data.js";
+import { rejectSensitiveJsonKeys } from "../internal/sensitive-json.js";
+import {
+  createInheritedValue,
+  type JsonCompatibleValue,
+} from "../policy/inherited-value.js";
+import {
+  createCatalogOwnership,
+  type CatalogOwnership,
+} from "./resource.js";
 
 export type InventoryMode = "ON_DEMAND" | "FIXED_OCCURRENCE";
 export type ServiceOfferingState = "ACTIVE" | "INACTIVE";
+export type ServiceOfferingVisibility =
+  | "PUBLIC"
+  | "ORGANIZATION"
+  | "INVITE_ONLY";
 
 export interface ServiceOffering {
   readonly serviceOfferingId: string;
@@ -10,6 +23,9 @@ export interface ServiceOffering {
   readonly scopeNodeId: string;
   readonly displayName: string;
   readonly inventoryMode: InventoryMode;
+  readonly ownership: CatalogOwnership;
+  readonly visibility: ServiceOfferingVisibility;
+  readonly priceDefinition: JsonCompatibleValue;
   readonly state: ServiceOfferingState;
 }
 
@@ -28,6 +44,7 @@ export function createServiceOffering(input: ServiceOffering): ServiceOffering {
     scopeNodeId,
     displayName,
     inventoryMode,
+    visibility,
     state,
   } = snapshot;
   requireText(serviceOfferingId, "serviceOfferingId");
@@ -41,6 +58,27 @@ export function createServiceOffering(input: ServiceOffering): ServiceOffering {
   if (state !== "ACTIVE" && state !== "INACTIVE") {
     throw new TypeError("state must be ACTIVE or INACTIVE.");
   }
+  if (
+    visibility !== "PUBLIC"
+    && visibility !== "ORGANIZATION"
+    && visibility !== "INVITE_ONLY"
+  ) {
+    throw new TypeError(
+      "visibility must be PUBLIC, ORGANIZATION, or INVITE_ONLY.",
+    );
+  }
+  const ownership = createCatalogOwnership(
+    snapshot.ownership as CatalogOwnership,
+  );
+  const priceValue = createInheritedValue({
+    state: "VALUE",
+    value: snapshot.priceDefinition as JsonCompatibleValue,
+  });
+  if (priceValue.state !== "VALUE") {
+    throw new TypeError("priceDefinition must be explicit JSON data.");
+  }
+  const priceDefinition = priceValue.value;
+  rejectSensitiveJsonKeys(priceDefinition, "priceDefinition");
 
   return Object.freeze({
     serviceOfferingId,
@@ -49,6 +87,9 @@ export function createServiceOffering(input: ServiceOffering): ServiceOffering {
     scopeNodeId,
     displayName,
     inventoryMode,
+    ownership,
+    visibility,
+    priceDefinition,
     state,
   });
 }

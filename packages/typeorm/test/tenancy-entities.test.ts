@@ -463,6 +463,7 @@ describe("tenancy entity schemas", () => {
       "0000000000007",
       "0000000000008",
       "0000000000009",
+      "0000000000010",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -473,6 +474,7 @@ describe("tenancy entity schemas", () => {
       "0000000000007",
       "0000000000008",
       "0000000000009",
+      "0000000000010",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -484,6 +486,7 @@ describe("tenancy entity schemas", () => {
       "0000000000007",
       "0000000000008",
       "0000000000009",
+      "0000000000010",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const names = createReserbaseMigrations(createDatabaseNamespace(config))
@@ -632,6 +635,7 @@ describe("tenancy entity schemas", () => {
         "0000000000007",
         "0000000000008",
         "0000000000009",
+        "0000000000010",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -950,16 +954,28 @@ describe("tenancy entity schemas", () => {
           + `'org', 'scope', 'Scope', 'LOCATION', NULL, 'ACTIVE')`,
       );
       await expect(dataSource.query(
-        `INSERT INTO "tenant_resource" VALUES (`
-          + `'org', 'invalid-finite', 'scope', 'Resource', 'VALUE', 0, 'ACTIVE')`,
+        `INSERT INTO "tenant_resource" (`
+          + `"organization_id", "resource_id", "primary_scope_node_id", `
+          + `"display_name", "capacity_state", "capacity_value", "state", `
+          + `"owner_kind", "owner_principal_id") VALUES (`
+          + `'org', 'invalid-finite', 'scope', 'Resource', 'VALUE', 0, `
+          + `'ACTIVE', 'ORGANIZATION', NULL)`,
       )).rejects.toThrow();
       await expect(dataSource.query(
-        `INSERT INTO "tenant_resource" VALUES (`
-          + `'org', 'invalid-fraction', 'scope', 'Resource', 'VALUE', 1.5, 'ACTIVE')`,
+        `INSERT INTO "tenant_resource" (`
+          + `"organization_id", "resource_id", "primary_scope_node_id", `
+          + `"display_name", "capacity_state", "capacity_value", "state", `
+          + `"owner_kind", "owner_principal_id") VALUES (`
+          + `'org', 'invalid-fraction', 'scope', 'Resource', 'VALUE', 1.5, `
+          + `'ACTIVE', 'ORGANIZATION', NULL)`,
       )).rejects.toThrow();
       await expect(dataSource.query(
-        `INSERT INTO "tenant_resource" VALUES (`
-          + `'org', 'invalid-unlimited', 'scope', 'Resource', 'UNLIMITED', 1, 'ACTIVE')`,
+        `INSERT INTO "tenant_resource" (`
+          + `"organization_id", "resource_id", "primary_scope_node_id", `
+          + `"display_name", "capacity_state", "capacity_value", "state", `
+          + `"owner_kind", "owner_principal_id") VALUES (`
+          + `'org', 'invalid-unlimited', 'scope', 'Resource', 'UNLIMITED', 1, `
+          + `'ACTIVE', 'ORGANIZATION', NULL)`,
       )).rejects.toThrow();
       await expect(dataSource.query(
         `INSERT INTO "tenant_policy_assignment" VALUES (`
@@ -969,6 +985,15 @@ describe("tenancy entity schemas", () => {
         `INSERT INTO "tenant_policy_assignment" VALUES (`
           + `'org', 'ORGANIZATION', 'org', 'lead-time', 'INHERIT', '{}')`,
       )).rejects.toThrow();
+
+      await dataSource.undoLastMigration();
+
+      const resourceColumnsAfterCatalogAuthorizationDown = await dataSource.query(
+        `PRAGMA table_info("tenant_resource")`,
+      ) as Array<{ name: string }>;
+      expect(resourceColumnsAfterCatalogAuthorizationDown.map(({ name }) => name))
+        .not.toContain("owner_kind");
+      expect(await sqliteTableNames(dataSource)).toContain("tenant_waitlist_entry");
 
       await dataSource.undoLastMigration();
 

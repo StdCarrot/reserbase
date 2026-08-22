@@ -1,5 +1,9 @@
 export { createReserbaseDataSourceConfiguration } from "./data-source.js";
 export { createReserbaseEntities } from "./entities/index.js";
+export type {
+  ResourceRecord,
+  ServiceOfferingRecord,
+} from "./entities/index.js";
 export {
   createDatabaseNamespace,
   type DatabaseNamespace,

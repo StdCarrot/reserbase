@@ -165,7 +165,9 @@ describe("database namespace contract", () => {
     );
 
     expectTypeOf(configuration.synchronize).toEqualTypeOf<false>();
+    expectTypeOf(configuration.migrationsTransactionMode).toEqualTypeOf<"all">();
     expect(configuration.synchronize).toBe(false);
+    expect(configuration.migrationsTransactionMode).toBe("all");
     expect(Object.isFrozen(configuration)).toBe(true);
     expect(Object.isFrozen(configuration.entities)).toBe(true);
     expect(Object.isFrozen(configuration.migrations)).toBe(true);

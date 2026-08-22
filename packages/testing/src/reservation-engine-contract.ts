@@ -482,6 +482,15 @@ const migrationObjects: Readonly<Record<string, MigrationObjects>> = {
       "ck_waitlist_state", "ck_waitlist_target", "ck_waitlist_target_kind",
     ],
   },
+  "0000000000010": {
+    tables: [],
+    foreignKeys: [
+      "fk_offering_owner_principal", "fk_resource_owner_principal",
+    ],
+    checks: [
+      "ck_offering_owner", "ck_offering_visibility", "ck_resource_owner",
+    ],
+  },
 };
 
 function migrationOrdinals(dialect: ReservationDatabaseDialect) {
@@ -490,11 +499,12 @@ function migrationOrdinals(dialect: ReservationDatabaseDialect) {
         "0000000000001", "0000000000002", "0000000000003",
         "0000000000004", "0000000000005", "0000000000006",
         "0000000000007", "0000000000008", "0000000000009",
+        "0000000000010",
       ]
     : [
         "0000000000001", "0000000000003", "0000000000004",
         "0000000000005", "0000000000006", "0000000000007",
-        "0000000000008", "0000000000009",
+        "0000000000008", "0000000000009", "0000000000010",
       ];
 }
 

@@ -509,6 +509,7 @@ async function createFixture() {
     principalId: "customer",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(activeContext, {
@@ -516,6 +517,7 @@ async function createFixture() {
     principalId: "participant",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(activeContext, {
@@ -523,6 +525,7 @@ async function createFixture() {
     principalId: "manager",
     roles: ["MANAGER"],
     assignedScopeNodeIds: ["location"],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(activeContext, {
@@ -530,6 +533,7 @@ async function createFixture() {
     principalId: "organization-admin",
     roles: ["ORG_ADMIN"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(activeContext, {
@@ -537,6 +541,7 @@ async function createFixture() {
     principalId: "distant-manager",
     roles: ["MANAGER"],
     assignedScopeNodeIds: ["other-location"],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(activeContext, {
@@ -544,6 +549,7 @@ async function createFixture() {
     principalId: "outsider",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.services.insert(activeContext, {
@@ -557,6 +563,9 @@ async function createFixture() {
     scopeNodeId: "location",
     displayName: "Weekly mathematics",
     inventoryMode: "FIXED_OCCURRENCE",
+    ownership: { kind: "ORGANIZATION" },
+    visibility: "ORGANIZATION",
+    priceDefinition: null,
     state: "ACTIVE",
   });
   await tenancy.resources.insert(activeContext, {
@@ -565,6 +574,7 @@ async function createFixture() {
     additionalScopeNodeIds: [],
     displayName: "Classroom",
     capacity: { state: "VALUE", value: 4 },
+    ownership: { kind: "ORGANIZATION" },
     state: "ACTIVE",
   });
   const schedules = typeormAdapter.createTypeOrmScheduleRepository(dataSource);
@@ -653,6 +663,9 @@ async function configureAutomaticSeries(
     scopeNodeId: "location",
     displayName: "Automatically assigned class",
     inventoryMode: "FIXED_OCCURRENCE",
+    ownership: { kind: "ORGANIZATION" },
+    visibility: "ORGANIZATION",
+    priceDefinition: null,
     state: "ACTIVE",
   });
   for (const resourceId of resourceIds) {
@@ -662,6 +675,7 @@ async function configureAutomaticSeries(
       additionalScopeNodeIds: [],
       displayName: resourceId,
       capacity: { state: "VALUE", value: 1 },
+      ownership: { kind: "ORGANIZATION" },
       state: "ACTIVE",
     });
   }
@@ -3176,6 +3190,7 @@ describe("atomic booking series persistence", () => {
       additionalScopeNodeIds: [],
       displayName: "Other classroom",
       capacity: { state: "VALUE", value: 4 },
+      ownership: { kind: "ORGANIZATION" },
       state: "ACTIVE",
     });
     await typeormAdapter.createTypeOrmScheduleRepository(fixture.dataSource)

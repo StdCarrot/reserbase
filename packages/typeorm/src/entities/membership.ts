@@ -44,6 +44,10 @@ export function createMembershipEntity(namespace: DatabaseNamespace) {
       roles: {
         type: "simple-json",
       },
+      permissionIds: {
+        name: "permission_ids",
+        type: "simple-json",
+      },
       state: {
         type: String,
         length: 16,

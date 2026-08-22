@@ -1,23 +1,55 @@
-import type { ServiceOffering } from "@reserbase/core";
-import { EntitySchema } from "typeorm";
+import type {
+  JsonCompatibleValue,
+  ServiceOfferingState,
+  ServiceOfferingVisibility,
+} from "@reserbase/core";
+import { EntitySchema, type ValueTransformer } from "typeorm";
 
 import {
   namespaceTableName,
   type DatabaseNamespace,
 } from "../namespace.js";
 import { organizationEntityName } from "./organization.js";
+import { principalEntityName } from "./principal.js";
 import { scopeNodeEntityName } from "./scope-node.js";
 import { serviceEntityName } from "./service.js";
 import {
   enumCheckExpression,
+  catalogOwnershipCheckExpression,
   tenancySchemaObjectName,
 } from "./tenancy-schema.js";
 
 export const serviceOfferingEntityName = "ReserbaseServiceOffering";
 export const serviceOfferingBaseTableName = "service_offering";
 
+const priceDefinitionTransformer: ValueTransformer = Object.freeze({
+  to(value: JsonCompatibleValue) {
+    return JSON.stringify(value);
+  },
+  from(value: unknown) {
+    if (typeof value !== "string") {
+      throw new TypeError("Persisted price definition must be JSON text.");
+    }
+    return JSON.parse(value) as JsonCompatibleValue;
+  },
+});
+
+export type ServiceOfferingRecord = Readonly<{
+  organizationId: string;
+  serviceOfferingId: string;
+  serviceId: string;
+  scopeNodeId: string;
+  displayName: string;
+  inventoryMode: "ON_DEMAND" | "FIXED_OCCURRENCE";
+  ownerKind: "ORGANIZATION" | "PRINCIPAL";
+  ownerPrincipalId: string | null;
+  visibility: ServiceOfferingVisibility;
+  priceDefinition: JsonCompatibleValue;
+  state: ServiceOfferingState;
+}>;
+
 export function createServiceOfferingEntity(namespace: DatabaseNamespace) {
-  return new EntitySchema<ServiceOffering>({
+  return new EntitySchema<ServiceOfferingRecord>({
     name: serviceOfferingEntityName,
     tableName: namespaceTableName(namespace, serviceOfferingBaseTableName),
     ...(namespace.strategy === "schema" ? { schema: namespace.schema } : {}),
@@ -57,6 +89,26 @@ export function createServiceOfferingEntity(namespace: DatabaseNamespace) {
         type: String,
         length: 32,
       },
+      ownerKind: {
+        name: "owner_kind",
+        type: String,
+        length: 16,
+      },
+      ownerPrincipalId: {
+        name: "owner_principal_id",
+        type: String,
+        length: 64,
+        nullable: true,
+      },
+      visibility: {
+        type: String,
+        length: 16,
+      },
+      priceDefinition: {
+        name: "price_definition",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
+        transformer: priceDefinitionTransformer,
+      },
       state: {
         type: String,
         length: 16,
@@ -81,6 +133,12 @@ export function createServiceOfferingEntity(namespace: DatabaseNamespace) {
         target: scopeNodeEntityName,
         columnNames: ["organizationId", "scopeNodeId"],
         referencedColumnNames: ["organizationId", "scopeNodeId"],
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "fk_offering_owner_principal"),
+        target: principalEntityName,
+        columnNames: ["ownerPrincipalId"],
+        referencedColumnNames: ["principalId"],
       },
     ],
     indices: [
@@ -108,6 +166,18 @@ export function createServiceOfferingEntity(namespace: DatabaseNamespace) {
           namespace,
           "state",
           ["ACTIVE", "INACTIVE"],
+        ),
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "ck_offering_owner"),
+        expression: catalogOwnershipCheckExpression(namespace),
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "ck_offering_visibility"),
+        expression: enumCheckExpression(
+          namespace,
+          "visibility",
+          ["PUBLIC", "ORGANIZATION", "INVITE_ONLY"],
         ),
       },
     ],

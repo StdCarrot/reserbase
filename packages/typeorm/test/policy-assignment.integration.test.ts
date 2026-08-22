@@ -112,6 +112,7 @@ async function createFixture() {
       additionalScopeNodeIds: [],
       displayName: "Resource",
       capacity: { state: "VALUE", value: 1 },
+      ownership: { kind: "ORGANIZATION" },
       state: "ACTIVE",
     });
     await repositories.services.insert(activeContext, {
@@ -125,6 +126,9 @@ async function createFixture() {
       scopeNodeId: "location",
       displayName: "Offering",
       inventoryMode: "ON_DEMAND",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
   }
@@ -141,6 +145,7 @@ async function createFixture() {
     additionalScopeNodeIds: [],
     displayName: "Resource B Only",
     capacity: { state: "VALUE", value: 1 },
+    ownership: { kind: "ORGANIZATION" },
     state: "ACTIVE",
   });
 
@@ -481,6 +486,7 @@ describe("TypeORM policy assignment repository", () => {
         additionalScopeNodeIds: [],
         displayName: "Updated Resource",
         capacity: { state: "VALUE", value: 2 },
+        ownership: { kind: "ORGANIZATION" },
       }),
       secondRepositories.policyAssignments.loadResolutionInput(contextA, {
         policyKey: "resource-overlap",

@@ -174,6 +174,9 @@ async function seedBase(fixture: EngineFixture) {
       scopeNodeId,
       displayName: `Fixed ${suffix}`,
       inventoryMode: "FIXED_OCCURRENCE",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
     await createTypeOrmScheduleRepository(fixture.dataSource).replace(
@@ -190,6 +193,9 @@ async function seedBase(fixture: EngineFixture) {
       scopeNodeId,
       displayName: `On demand ${suffix}`,
       inventoryMode: "ON_DEMAND",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
   }
@@ -255,6 +261,7 @@ async function addResource(
     additionalScopeNodeIds: [],
     displayName: resourceId,
     capacity: { state: "VALUE", value: capacity },
+    ownership: { kind: "ORGANIZATION" },
     state: "ACTIVE",
   });
   await createTypeOrmScheduleRepository(fixture.dataSource).replace(
@@ -1491,6 +1498,7 @@ async function seedForeignReservationFamilies(fixture: EngineFixture) {
     additionalScopeNodeIds: [],
     displayName: "Tenant B resource marker",
     capacity: { state: "VALUE", value: 10 },
+    ownership: { kind: "ORGANIZATION" },
     state: "ACTIVE",
   });
   await createTypeOrmScheduleRepository(fixture.dataSource).replace(
@@ -1507,6 +1515,9 @@ async function seedForeignReservationFamilies(fixture: EngineFixture) {
     scopeNodeId,
     displayName: "Tenant B offering marker",
     inventoryMode: "FIXED_OCCURRENCE",
+    ownership: { kind: "ORGANIZATION" },
+    visibility: "ORGANIZATION",
+    priceDefinition: null,
     state: "ACTIVE",
   });
   await fixture.dataSource.getRepository("ReserbaseOccurrence").insert({
@@ -1749,6 +1760,9 @@ async function seedUnrelatedResourceProgress(fixture: EngineFixture) {
       scopeNodeId,
       displayName: "Unrelated contention offering",
       inventoryMode: "ON_DEMAND",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
   await fixture.dataSource.getRepository("ReserbaseInventoryGuard").insert([

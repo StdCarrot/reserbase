@@ -191,6 +191,7 @@ export async function createMuseumFixture(): Promise<MuseumFixture> {
     principalId: customerId,
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.services.insert(customer, {
@@ -206,6 +207,9 @@ export async function createMuseumFixture(): Promise<MuseumFixture> {
       scopeNodeId,
       displayName: `Fixed ${kind} admission`,
       inventoryMode: "FIXED_OCCURRENCE",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
     await tenancy.serviceOfferings.insert(customer, {
@@ -214,6 +218,9 @@ export async function createMuseumFixture(): Promise<MuseumFixture> {
       scopeNodeId,
       displayName: `Flexible ${kind} admission`,
       inventoryMode: "ON_DEMAND",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
     await tenancy.resources.insert(customer, {
@@ -224,6 +231,7 @@ export async function createMuseumFixture(): Promise<MuseumFixture> {
       capacity: kind === "finite"
         ? { state: "VALUE", value: 3 }
         : { state: "UNLIMITED" },
+      ownership: { kind: "ORGANIZATION" },
       state: "ACTIVE",
     });
   }

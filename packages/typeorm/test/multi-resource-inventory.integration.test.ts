@@ -389,6 +389,9 @@ async function createFixture() {
         scopeNodeId: "location",
         displayName: serviceOfferingId,
         inventoryMode,
+        ownership: { kind: "ORGANIZATION" },
+        visibility: "ORGANIZATION",
+        priceDefinition: null,
         state: "ACTIVE",
       });
     }
@@ -406,6 +409,7 @@ async function createFixture() {
       additionalScopeNodeIds: [],
       displayName: resourceId,
       capacity: { state: "VALUE", value: 1 },
+      ownership: { kind: "ORGANIZATION" },
       state: "ACTIVE",
     });
   }
@@ -815,12 +819,12 @@ describe("atomic multi-resource inventory", () => {
     const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(
       namespace,
     );
-    expect(configuration.migrations.at(-3)?.name).toMatch(/0000000000007$/);
+    expect(configuration.migrations.at(-4)?.name).toMatch(/0000000000007$/);
     const dataSource = new DataSource({
       type: "better-sqlite3",
       database: ":memory:",
       entities: [...configuration.entities],
-      migrations: [...configuration.migrations.slice(0, -2)],
+      migrations: [...configuration.migrations.slice(0, -3)],
       synchronize: false,
     });
     openDataSources.add(dataSource);
@@ -2605,6 +2609,7 @@ describe("atomic multi-resource inventory", () => {
         additionalScopeNodeIds: [],
         displayName: resourceId,
         capacity: { state: "VALUE", value: 1 },
+        ownership: { kind: "ORGANIZATION" },
         state: "ACTIVE",
       });
       await schedules.replace(

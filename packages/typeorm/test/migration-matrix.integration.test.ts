@@ -16,6 +16,7 @@ import {
   mysqlTenancyCatalogConstraintNames,
 } from "../src/migrations/mysql/0000000000003-tenancy-catalog.js";
 import { namespaceTableName } from "../src/namespace.js";
+import type { MigrationConstructor } from "../src/migrations/migration-constructor.js";
 
 type MatrixDialect = "postgres" | "mysql-database" | "mysql-prefix" | "sqlite";
 type NamespaceVariant = "applied" | "changed";
@@ -156,6 +157,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000007",
       "0000000000008",
       "0000000000009",
+      "0000000000010",
     ]
     : [
       "0000000000001",
@@ -166,11 +168,63 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000007",
       "0000000000008",
       "0000000000009",
+      "0000000000010",
     ];
 }
 
 function migrationOrdinals(names: readonly string[]) {
   return names.map((name) => /_([0-9]{13})$/.exec(name)?.[1] ?? name);
+}
+
+function migrationsThroughOrdinal(
+  migrations: readonly MigrationConstructor[],
+  targetOrdinal: string,
+) {
+  return migrations.filter((Migration) => {
+    const name = new Migration().name;
+    if (name === undefined) {
+      return false;
+    }
+    const ordinal = /_([0-9]{13})$/.exec(name)?.[1] ?? name;
+    return ordinal <= targetOrdinal;
+  });
+}
+
+function historicalTablePath(
+  namespace: DatabaseNamespace,
+  baseName: string,
+) {
+  const tableName = namespaceTableName(namespace, baseName);
+  if (namespace.dialect === "postgres") {
+    return `"${namespace.schema}"."${tableName}"`;
+  }
+  if (namespace.dialect === "mysql" && namespace.strategy === "database") {
+    return `\`${namespace.database}\`.\`${tableName}\``;
+  }
+  return namespace.dialect === "mysql"
+    ? `\`${tableName}\``
+    : `"${tableName}"`;
+}
+
+async function insertHistoricalRow(
+  dataSource: DataSource,
+  namespace: DatabaseNamespace,
+  baseName: string,
+  row: Readonly<Record<string, unknown>>,
+) {
+  const columns = Object.keys(row);
+  const quote = (identifier: string) => namespace.dialect === "mysql"
+    ? `\`${identifier}\``
+    : `"${identifier}"`;
+  const placeholders = namespace.dialect === "postgres"
+    ? columns.map((_, index) => `$${index + 1}`).join(", ")
+    : columns.map(() => "?").join(", ");
+  await dataSource.query(
+    `INSERT INTO ${historicalTablePath(namespace, baseName)} (`
+      + columns.map(quote).join(", ")
+      + `) VALUES (${placeholders})`,
+    Object.values(row),
+  );
 }
 
 async function namespaceMigrationNames(dataSource: DataSource) {
@@ -184,7 +238,10 @@ async function namespaceMigrationNames(dataSource: DataSource) {
   return rows.map(({ name }) => name);
 }
 
-async function insertLegacyRequirementAllocation(dataSource: DataSource) {
+async function insertLegacyRequirementAllocation(
+  dataSource: DataSource,
+  namespace: DatabaseNamespace,
+) {
   const now = new Date("2026-07-16T00:00:00.000Z");
   await dataSource.getRepository("ReserbaseOrganization").insert({
     organizationId: "legacy-organization",
@@ -209,22 +266,22 @@ async function insertLegacyRequirementAllocation(dataSource: DataSource) {
     displayName: "Legacy service",
     state: "ACTIVE",
   });
-  await dataSource.getRepository("ReserbaseServiceOffering").insert({
-    organizationId: "legacy-organization",
-    serviceOfferingId: "legacy-offering",
-    serviceId: "legacy-service",
-    scopeNodeId: "legacy-location",
-    displayName: "Legacy offering",
-    inventoryMode: "ON_DEMAND",
+  await insertHistoricalRow(dataSource, namespace, "service_offering", {
+    organization_id: "legacy-organization",
+    service_offering_id: "legacy-offering",
+    service_id: "legacy-service",
+    scope_node_id: "legacy-location",
+    display_name: "Legacy offering",
+    inventory_mode: "ON_DEMAND",
     state: "ACTIVE",
   });
-  await dataSource.getRepository("ReserbaseResource").insert({
-    organizationId: "legacy-organization",
-    resourceId: "legacy-resource",
-    primaryScopeNodeId: "legacy-location",
-    displayName: "Legacy resource",
-    capacityState: "VALUE",
-    capacityValue: 1,
+  await insertHistoricalRow(dataSource, namespace, "resource", {
+    organization_id: "legacy-organization",
+    resource_id: "legacy-resource",
+    primary_scope_node_id: "legacy-location",
+    display_name: "Legacy resource",
+    capacity_state: "VALUE",
+    capacity_value: 1,
     state: "ACTIVE",
   });
   await dataSource.getRepository("ReserbaseBooking").insert({
@@ -278,7 +335,10 @@ async function legacyRequirementAllocation(dataSource: DataSource) {
     });
 }
 
-async function insertLegacySeriesBookings(dataSource: DataSource) {
+async function insertLegacySeriesBookings(
+  dataSource: DataSource,
+  namespace: DatabaseNamespace,
+) {
   const now = new Date("2026-07-16T00:00:00.000Z");
   await dataSource.getRepository("ReserbaseOrganization").insert({
     organizationId: "legacy-series-organization",
@@ -303,13 +363,13 @@ async function insertLegacySeriesBookings(dataSource: DataSource) {
     displayName: "Legacy series service",
     state: "ACTIVE",
   });
-  await dataSource.getRepository("ReserbaseServiceOffering").insert({
-    organizationId: "legacy-series-organization",
-    serviceOfferingId: "legacy-series-offering",
-    serviceId: "legacy-series-service",
-    scopeNodeId: "legacy-series-location",
-    displayName: "Legacy series offering",
-    inventoryMode: "ON_DEMAND",
+  await insertHistoricalRow(dataSource, namespace, "service_offering", {
+    organization_id: "legacy-series-organization",
+    service_offering_id: "legacy-series-offering",
+    service_id: "legacy-series-service",
+    scope_node_id: "legacy-series-location",
+    display_name: "Legacy series offering",
+    inventory_mode: "ON_DEMAND",
     state: "ACTIVE",
   });
   const common = {
@@ -439,12 +499,16 @@ function mysqlMetadataStageOneConstraintNames(
   const tableNames = new Set(stageOneBaseTableNames.map((baseName) =>
     namespaceTableName(namespace, baseName)
   ));
+  const stageOneConstraintNames = new Set(
+    mysqlTenancyCatalogConstraintNames(namespace),
+  );
   return dataSource.entityMetadatas
     .filter(({ tableName }) => tableNames.has(tableName))
     .flatMap(({ checks, foreignKeys }) => [
       ...checks.map(({ name }) => name),
       ...foreignKeys.map(({ name }) => name),
     ])
+    .filter((name) => stageOneConstraintNames.has(name))
     .sort();
 }
 
@@ -465,7 +529,10 @@ describe("empty-database migration matrix", () => {
     try {
       dataSource = fixture.createDataSource({
         ...configuration,
-        migrations: configuration.migrations.slice(0, -2),
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000007",
+        ),
       });
       await dataSource.initialize();
       await dataSource.runMigrations();
@@ -523,16 +590,22 @@ describe("empty-database migration matrix", () => {
     try {
       dataSource = fixture.createDataSource({
         ...configuration,
-        migrations: configuration.migrations.slice(0, -3),
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000006",
+        ),
       });
       await dataSource.initialize();
       await dataSource.runMigrations();
-      await insertLegacyRequirementAllocation(dataSource);
+      await insertLegacyRequirementAllocation(dataSource, namespace);
       await dataSource.destroy();
 
       dataSource = fixture.createDataSource({
         ...configuration,
-        migrations: configuration.migrations.slice(0, -2),
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000007",
+        ),
       });
       await dataSource.initialize();
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
@@ -591,16 +664,22 @@ describe("empty-database migration matrix", () => {
     try {
       dataSource = fixture.createDataSource({
         ...configuration,
-        migrations: configuration.migrations.slice(0, -2),
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000007",
+        ),
       });
       await dataSource.initialize();
       await dataSource.runMigrations();
-      await insertLegacySeriesBookings(dataSource);
+      await insertLegacySeriesBookings(dataSource, namespace);
       await dataSource.destroy();
 
       dataSource = fixture.createDataSource({
         ...configuration,
-        migrations: configuration.migrations.slice(0, -1),
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000008",
+        ),
       });
       await dataSource.initialize();
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);

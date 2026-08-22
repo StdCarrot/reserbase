@@ -181,6 +181,7 @@ describe("tenancy and catalog public contracts", () => {
       principalId: "principal-one",
       roles,
       assignedScopeNodeIds,
+      permissionIds: [],
       state: "ACTIVE",
     });
 
@@ -210,6 +211,7 @@ describe("tenancy and catalog public contracts", () => {
       organizationId: "organization-one",
       principalId: "principal-one",
       assignedScopeNodeIds: ["scope-one"],
+      permissionIds: [],
       state: "ACTIVE" as const,
     };
 
@@ -241,6 +243,7 @@ describe("tenancy and catalog public contracts", () => {
       primaryScopeNodeId: "scope-seoul",
       displayName: "Room One",
       capacity: { state: "VALUE", value: 4 },
+      ownership: { kind: "ORGANIZATION" },
       state: "ACTIVE",
     });
     const additionalScope = createResourceScopeAssignment({
@@ -272,6 +275,9 @@ describe("tenancy and catalog public contracts", () => {
       scopeNodeId: "scope-seoul",
       displayName: "Seoul Meeting",
       inventoryMode: "ON_DEMAND",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
       state: "ACTIVE",
     });
 
@@ -292,10 +298,13 @@ describe("tenancy and catalog public contracts", () => {
       "displayName",
       "inventoryMode",
       "organizationId",
+      "ownership",
+      "priceDefinition",
       "scopeNodeId",
       "serviceId",
       "serviceOfferingId",
       "state",
+      "visibility",
     ]);
   });
 
@@ -305,6 +314,7 @@ describe("tenancy and catalog public contracts", () => {
       organizationId: "organization-one",
       primaryScopeNodeId: "scope-seoul",
       displayName: "Room One",
+      ownership: { kind: "ORGANIZATION" as const },
       state: "ACTIVE" as const,
     };
 

@@ -65,6 +65,7 @@ function resourceInput(resourceId: string, capacity: number) {
     additionalScopeNodeIds: [] as string[],
     displayName: resourceId,
     capacity: { state: "VALUE" as const, value: capacity },
+    ownership: { kind: "ORGANIZATION" as const },
     state: "ACTIVE" as const,
   };
 }
@@ -76,6 +77,9 @@ function offeringInput(serviceOfferingId: string, serviceId: string) {
     scopeNodeId: "location",
     displayName: serviceOfferingId,
     inventoryMode: "ON_DEMAND" as const,
+    ownership: { kind: "ORGANIZATION" as const },
+    visibility: "ORGANIZATION" as const,
+    priceDefinition: null,
     state: "ACTIVE" as const,
   };
 }
@@ -635,12 +639,12 @@ describe("TypeORM on-demand inventory", () => {
     });
     const configuration = createReserbaseDataSourceConfiguration(namespace);
 
-    expect(configuration.migrations.at(-5)?.name).toMatch(/0000000000005$/);
+    expect(configuration.migrations.at(-6)?.name).toMatch(/0000000000005$/);
     const dataSource = new DataSource({
       type: "better-sqlite3",
       database: ":memory:",
       entities: [...configuration.entities],
-      migrations: [...configuration.migrations.slice(0, -4)],
+      migrations: [...configuration.migrations.slice(0, -5)],
       synchronize: false,
     });
     openDataSources.add(dataSource);

@@ -33,6 +33,9 @@ import { createServiceEntity } from "./service.js";
 import { createWaitlistEntryEntity } from "./waitlist-entry.js";
 import type { DatabaseNamespace } from "../namespace.js";
 
+export type { ResourceRecord } from "./resource.js";
+export type { ServiceOfferingRecord } from "./service-offering.js";
+
 export function createReserbaseEntities(
   namespace: DatabaseNamespace,
 ): EntitySchema[] {

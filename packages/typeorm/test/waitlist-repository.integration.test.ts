@@ -205,6 +205,9 @@ async function createFixture(prefix = "waitlist_") {
         scopeNodeId: "location",
         displayName: serviceOfferingId,
         inventoryMode,
+        ownership: { kind: "ORGANIZATION" },
+        visibility: "ORGANIZATION",
+        priceDefinition: null,
         state: "ACTIVE",
       });
     }
@@ -213,6 +216,7 @@ async function createFixture(prefix = "waitlist_") {
       primaryScopeNodeId: "location",
       displayName: "Room A",
       capacity: { state: "VALUE", value: 1 },
+      ownership: { kind: "ORGANIZATION" },
       additionalScopeNodeIds: [],
       state: "ACTIVE",
     });
@@ -222,6 +226,7 @@ async function createFixture(prefix = "waitlist_") {
     primaryScopeNodeId: "location",
     displayName: "Private room",
     capacity: { state: "VALUE", value: 1 },
+    ownership: { kind: "ORGANIZATION" },
     additionalScopeNodeIds: [],
     state: "ACTIVE",
   });
@@ -608,7 +613,7 @@ describe("TypeORM waitlist repository", () => {
 
   test("applies and exactly reverses migration 9", async () => {
     const fixture = await createFixture("waitlist_migration_");
-    expect(fixture.configuration.migrations.at(-1)?.name)
+    expect(fixture.configuration.migrations.at(-2)?.name)
       .toMatch(/0000000000009$/);
     const tableName = namespaceTableName(fixture.namespace, "waitlist_entry");
     const columns = await fixture.dataSource.query(
@@ -642,6 +647,11 @@ describe("TypeORM waitlist repository", () => {
     expect(columns.filter(({ pk }) => pk > 0).map(({ name }) => name))
       .toEqual(["organization_id", "waitlist_entry_id"]);
 
+    await fixture.dataSource.undoLastMigration();
+    await expect(fixture.dataSource.query(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+      [tableName],
+    )).resolves.toHaveLength(1);
     await fixture.dataSource.undoLastMigration();
     const remaining = await fixture.dataSource.query(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",

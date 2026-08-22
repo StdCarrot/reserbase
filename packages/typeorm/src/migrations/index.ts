@@ -11,6 +11,7 @@ import { createMysqlOccurrenceInventoryMigration } from "./mysql/0000000000006-o
 import { createMysqlResourceRequirementsMigration } from "./mysql/0000000000007-resource-requirements.js";
 import { createMysqlBookingSeriesMigration } from "./mysql/0000000000008-booking-series.js";
 import { createMysqlWaitlistMigration } from "./mysql/0000000000009-waitlist.js";
+import { createMysqlCatalogAuthorizationMigration } from "./mysql/0000000000010-catalog-authorization.js";
 import { createPostgresCompatibilityProofMigration } from "./postgres/0000000000001-compatibility-proof.js";
 import { createPostgresTenancyCatalogMigration } from "./postgres/0000000000003-tenancy-catalog.js";
 import { createPostgresAuditIdempotencyMigration } from "./postgres/0000000000004-audit-idempotency.js";
@@ -19,6 +20,7 @@ import { createPostgresOccurrenceInventoryMigration } from "./postgres/000000000
 import { createPostgresResourceRequirementsMigration } from "./postgres/0000000000007-resource-requirements.js";
 import { createPostgresBookingSeriesMigration } from "./postgres/0000000000008-booking-series.js";
 import { createPostgresWaitlistMigration } from "./postgres/0000000000009-waitlist.js";
+import { createPostgresCatalogAuthorizationMigration } from "./postgres/0000000000010-catalog-authorization.js";
 import { createSqliteCompatibilityProofMigration } from "./sqlite/0000000000001-compatibility-proof.js";
 import { createSqliteProtocolRecordMigration } from "./sqlite/0000000000002-protocol-record.js";
 import { createSqliteTenancyCatalogMigration } from "./sqlite/0000000000003-tenancy-catalog.js";
@@ -28,6 +30,7 @@ import { createSqliteOccurrenceInventoryMigration } from "./sqlite/0000000000006
 import { createSqliteResourceRequirementsMigration } from "./sqlite/0000000000007-resource-requirements.js";
 import { createSqliteBookingSeriesMigration } from "./sqlite/0000000000008-booking-series.js";
 import { createSqliteWaitlistMigration } from "./sqlite/0000000000009-waitlist.js";
+import { createSqliteCatalogAuthorizationMigration } from "./sqlite/0000000000010-catalog-authorization.js";
 
 export function createReserbaseMigrations(
   namespace: DatabaseNamespace,
@@ -43,6 +46,7 @@ export function createReserbaseMigrations(
         createPostgresResourceRequirementsMigration(validatedNamespace),
         createPostgresBookingSeriesMigration(validatedNamespace),
         createPostgresWaitlistMigration(validatedNamespace),
+        createPostgresCatalogAuthorizationMigration(validatedNamespace),
       ]
     : validatedNamespace.dialect === "mysql"
       ? [
@@ -54,6 +58,7 @@ export function createReserbaseMigrations(
           createMysqlResourceRequirementsMigration(validatedNamespace),
           createMysqlBookingSeriesMigration(validatedNamespace),
           createMysqlWaitlistMigration(validatedNamespace),
+          createMysqlCatalogAuthorizationMigration(validatedNamespace),
         ]
       : [
           createSqliteCompatibilityProofMigration(validatedNamespace),
@@ -65,6 +70,7 @@ export function createReserbaseMigrations(
           createSqliteResourceRequirementsMigration(validatedNamespace),
           createSqliteBookingSeriesMigration(validatedNamespace),
           createSqliteWaitlistMigration(validatedNamespace),
+          createSqliteCatalogAuthorizationMigration(validatedNamespace),
         ];
 
   Object.freeze(migrations);

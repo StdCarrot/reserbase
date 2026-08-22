@@ -1,4 +1,5 @@
 import { snapshotPlainArray, snapshotPlainRecord } from "../internal/plain-data.js";
+import { createPermissionId } from "../authorization/permission-id.js";
 
 export type OrganizationRole = "ORG_ADMIN" | "MANAGER" | "EMPLOYEE" | "CUSTOMER";
 export type OrganizationMembershipState = "ACTIVE" | "INACTIVE";
@@ -9,6 +10,7 @@ export interface OrganizationMembership {
   readonly principalId: string;
   readonly roles: readonly OrganizationRole[];
   readonly assignedScopeNodeIds: readonly string[];
+  readonly permissionIds: readonly string[];
   readonly state: OrganizationMembershipState;
 }
 
@@ -22,14 +24,22 @@ function copyDenseArray<T>(
   value: unknown,
   field: string,
   validate: (entry: unknown) => asserts entry is T,
+  maximumLength = Number.MAX_SAFE_INTEGER,
 ): readonly T[] {
-  const snapshot = snapshotPlainArray(value, field);
+  const snapshot = snapshotPlainArray(value, field, maximumLength);
   const copy: T[] = [];
   for (const entry of snapshot) {
     validate(entry);
     copy.push(entry);
   }
   return Object.freeze(copy);
+}
+
+function requirePermissionId(value: unknown): asserts value is string {
+  if (typeof value !== "string") {
+    throw new TypeError("permissionIds contains an invalid permission identifier.");
+  }
+  createPermissionId(value);
 }
 
 function requireOrganizationRole(value: unknown): asserts value is OrganizationRole {
@@ -76,8 +86,15 @@ export function createOrganizationMembership(
     "assignedScopeNodeIds",
     requireIdentifier,
   );
+  const permissionIds = copyDenseArray(
+    snapshot.permissionIds,
+    "permissionIds",
+    requirePermissionId,
+    256,
+  );
   rejectDuplicates(roles, "roles");
   rejectDuplicates(assignedScopeNodeIds, "assignedScopeNodeIds");
+  rejectDuplicates(permissionIds, "permissionIds");
   if (
     roles.includes("MANAGER")
     && !roles.includes("ORG_ADMIN")
@@ -92,6 +109,7 @@ export function createOrganizationMembership(
     principalId,
     roles,
     assignedScopeNodeIds,
+    permissionIds,
     state,
   });
 }

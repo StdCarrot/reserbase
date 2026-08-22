@@ -345,6 +345,7 @@ describe("TypeORM scope hierarchy repository", () => {
       principalId: "org-admin-a",
       roles: ["ORG_ADMIN"],
       assignedScopeNodeIds: [],
+      permissionIds: [],
       state: "ACTIVE",
     });
     await repositories.memberships.insert(fixture.managerA, {
@@ -352,6 +353,7 @@ describe("TypeORM scope hierarchy repository", () => {
       principalId: "manager-a",
       roles: ["MANAGER"],
       assignedScopeNodeIds: ["region"],
+      permissionIds: [],
       state: "ACTIVE",
     });
     await repositories.memberships.insert(fixture.employeeA, {
@@ -359,6 +361,7 @@ describe("TypeORM scope hierarchy repository", () => {
       principalId: "employee-a",
       roles: ["EMPLOYEE"],
       assignedScopeNodeIds: ["region"],
+      permissionIds: [],
       state: "ACTIVE",
     });
     await repositories.memberships.insert(fixture.customerA, {
@@ -366,6 +369,7 @@ describe("TypeORM scope hierarchy repository", () => {
       principalId: "customer-a",
       roles: ["CUSTOMER"],
       assignedScopeNodeIds: [],
+      permissionIds: [],
       state: "ACTIVE",
     });
     await repositories.memberships.insert(fixture.managerB, {
@@ -373,6 +377,7 @@ describe("TypeORM scope hierarchy repository", () => {
       principalId: "manager-b",
       roles: ["MANAGER"],
       assignedScopeNodeIds: ["root-b"],
+      permissionIds: [],
       state: "ACTIVE",
     });
 

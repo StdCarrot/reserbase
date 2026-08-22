@@ -1,6 +1,11 @@
 import { snapshotPlainRecord } from "../internal/plain-data.js";
+import { requireIdentifier } from "../tenancy/write-input.js";
 
 export type ResourceState = "ACTIVE" | "INACTIVE";
+
+export type CatalogOwnership =
+  | { readonly kind: "ORGANIZATION" }
+  | { readonly kind: "PRINCIPAL"; readonly principalId: string };
 
 export type ResourceCapacity =
   | { readonly state: "VALUE"; readonly value: number }
@@ -12,6 +17,7 @@ export interface Resource {
   readonly primaryScopeNodeId: string;
   readonly displayName: string;
   readonly capacity: ResourceCapacity;
+  readonly ownership: CatalogOwnership;
   readonly state: ResourceState;
 }
 
@@ -43,6 +49,23 @@ export function createResourceCapacity(input: ResourceCapacity): ResourceCapacit
   return Object.freeze({ state: "VALUE", value: value as number });
 }
 
+export function createCatalogOwnership(input: CatalogOwnership): CatalogOwnership {
+  const snapshot = snapshotPlainRecord(input, "CatalogOwnership");
+  if (snapshot.kind === "ORGANIZATION") {
+    if (Object.hasOwn(snapshot, "principalId")) {
+      throw new TypeError("Organization ownership must not include a principalId.");
+    }
+    return Object.freeze({ kind: "ORGANIZATION" });
+  }
+  if (snapshot.kind === "PRINCIPAL") {
+    return Object.freeze({
+      kind: "PRINCIPAL",
+      principalId: requireIdentifier(snapshot.principalId),
+    });
+  }
+  throw new TypeError("ownership kind must be ORGANIZATION or PRINCIPAL.");
+}
+
 export function createResource(input: Resource): Resource {
   const snapshot = snapshotPlainRecord(input, "Resource");
   const {
@@ -60,6 +83,7 @@ export function createResource(input: Resource): Resource {
     throw new TypeError("state must be ACTIVE or INACTIVE.");
   }
   const capacity = createResourceCapacity(snapshot.capacity as ResourceCapacity);
+  const ownership = createCatalogOwnership(snapshot.ownership as CatalogOwnership);
 
   return Object.freeze({
     resourceId,
@@ -67,6 +91,7 @@ export function createResource(input: Resource): Resource {
     primaryScopeNodeId,
     displayName,
     capacity,
+    ownership,
     state,
   });
 }

@@ -54,6 +54,7 @@ async function findMembership(
         ? [raw.assignment_scope_node_id]
         : []
     )),
+    permissionIds: row.permissionIds as OrganizationMembership["permissionIds"],
     state: row.state as OrganizationMembership["state"],
   });
 }
@@ -123,6 +124,7 @@ export function createMembershipRepository(
           input.assignedScopeNodeIds,
           "assignedScopeNodeIds",
         ),
+        permissionIds: input.permissionIds,
         state: input.state,
       } as OrganizationMembership);
       try {
@@ -133,6 +135,7 @@ export function createMembershipRepository(
             membershipId: membership.membershipId,
             principalId: membership.principalId,
             roles: membership.roles,
+            permissionIds: membership.permissionIds,
             state: membership.state,
           } as ObjectLiteral);
           await replaceAssignments(manager, membership);
@@ -160,11 +163,15 @@ export function createMembershipRepository(
               input.assignedScopeNodeIds,
               "assignedScopeNodeIds",
             ),
+            permissionIds: input.permissionIds,
           });
           await validateRelations(manager, updated);
           const result = await manager.getRepository(membershipEntityName).update(
             where,
-            { roles: updated.roles },
+            {
+              roles: updated.roles,
+              permissionIds: updated.permissionIds,
+            },
           );
           if (result.affected !== 1) {
             throw tenantRecordNotFound();

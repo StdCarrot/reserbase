@@ -272,6 +272,7 @@ export async function createMeetingRoomFixture(): Promise<MeetingRoomFixture> {
     principalId: "customer",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(manager, {
@@ -279,6 +280,7 @@ export async function createMeetingRoomFixture(): Promise<MeetingRoomFixture> {
     principalId: "manager",
     roles: ["MANAGER"],
     assignedScopeNodeIds: [locationId],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(employee, {
@@ -286,6 +288,7 @@ export async function createMeetingRoomFixture(): Promise<MeetingRoomFixture> {
     principalId: "employee",
     roles: ["EMPLOYEE"],
     assignedScopeNodeIds: [locationId],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(organizationAdmin, {
@@ -293,6 +296,7 @@ export async function createMeetingRoomFixture(): Promise<MeetingRoomFixture> {
     principalId: "organization-admin",
     roles: ["ORG_ADMIN"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(otherOrganizationManager, {
@@ -300,6 +304,7 @@ export async function createMeetingRoomFixture(): Promise<MeetingRoomFixture> {
     principalId: "other-manager",
     roles: ["ORG_ADMIN"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await tenancy.resources.insert(customer, {
@@ -308,6 +313,7 @@ export async function createMeetingRoomFixture(): Promise<MeetingRoomFixture> {
     additionalScopeNodeIds: [],
     displayName: "Meeting Room",
     capacity: { state: "VALUE", value: 1 },
+    ownership: { kind: "ORGANIZATION" },
     state: "ACTIVE",
   });
   await tenancy.services.insert(customer, {
@@ -321,6 +327,9 @@ export async function createMeetingRoomFixture(): Promise<MeetingRoomFixture> {
     scopeNodeId: locationId,
     displayName: "Meeting Room On Demand",
     inventoryMode: "ON_DEMAND",
+    ownership: { kind: "ORGANIZATION" },
+    visibility: "ORGANIZATION",
+    priceDefinition: null,
     state: "ACTIVE",
   });
 

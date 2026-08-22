@@ -171,6 +171,7 @@ function resourceInput(resourceId: string) {
     additionalScopeNodeIds: [] as string[],
     displayName: resourceId,
     capacity: { state: "VALUE" as const, value: 1 },
+    ownership: { kind: "ORGANIZATION" as const },
     state: "ACTIVE" as const,
   };
 }
@@ -199,6 +200,9 @@ function offeringInput(serviceOfferingId: string, serviceId: string) {
     scopeNodeId: "scope-shared",
     displayName: serviceOfferingId,
     inventoryMode: "ON_DEMAND" as const,
+    ownership: { kind: "ORGANIZATION" as const },
+    visibility: "ORGANIZATION" as const,
+    priceDefinition: null,
     state: "ACTIVE" as const,
   };
 }
@@ -221,6 +225,7 @@ async function seedSharedFamilies(
       principalId: "principal-shared",
       roles: ["EMPLOYEE"],
       assignedScopeNodeIds: [],
+      permissionIds: [],
       state: "ACTIVE",
     });
     await repositories.resources.insert(activeContext, resourceInput("resource-shared"));
@@ -245,6 +250,7 @@ async function seedSharedFamilies(
     principalId: "principal-other",
     roles: ["EMPLOYEE"],
     assignedScopeNodeIds: [],
+    permissionIds: [],
     state: "ACTIVE",
   });
   await repositories.resources.insert(contextB, resourceInput("resource-b-only"));
@@ -409,7 +415,7 @@ const lifecycleUpdateCases: readonly LifecycleUpdateCase[] = [
     ({ repositories, contextA }) => repositories.memberships.update(
       contextA,
       "membership-shared",
-      { roles: ["CUSTOMER"], assignedScopeNodeIds: [] },
+      { roles: ["CUSTOMER"], assignedScopeNodeIds: [], permissionIds: [] },
     ),
     ({ repositories, contextA }) => repositories.memberships.findById(
       contextA,
@@ -427,6 +433,7 @@ const lifecycleUpdateCases: readonly LifecycleUpdateCase[] = [
         additionalScopeNodeIds: [],
         displayName: "resource-updated",
         capacity: { state: "VALUE", value: 2 },
+        ownership: { kind: "ORGANIZATION" },
       },
     ),
     ({ repositories, contextA }) => repositories.resources.findById(
@@ -458,6 +465,9 @@ const lifecycleUpdateCases: readonly LifecycleUpdateCase[] = [
         scopeNodeId: "scope-shared",
         displayName: "offering-updated",
         inventoryMode: "FIXED_OCCURRENCE",
+        ownership: { kind: "ORGANIZATION" },
+        visibility: "ORGANIZATION",
+        priceDefinition: null,
       },
     ),
     ({ repositories, contextA }) => repositories.serviceOfferings.findById(
@@ -551,12 +561,12 @@ describe("tenant-scoped TypeORM repositories", () => {
     await expectTenantNotFound(repositories.memberships.update(
       contextA,
       "membership-b-only",
-      { roles: ["CUSTOMER"], assignedScopeNodeIds: [] },
+      { roles: ["CUSTOMER"], assignedScopeNodeIds: [], permissionIds: [] },
     ));
     await expectTenantNotFound(repositories.memberships.update(
       contextA,
       "membership-absent",
-      { roles: ["CUSTOMER"], assignedScopeNodeIds: [] },
+      { roles: ["CUSTOMER"], assignedScopeNodeIds: [], permissionIds: [] },
     ));
     await expectTenantNotFound(repositories.resources.deactivate(
       contextA,
@@ -595,6 +605,7 @@ describe("tenant-scoped TypeORM repositories", () => {
       principalId: "principal-shared",
       roles: ["MANAGER"],
       assignedScopeNodeIds: ["scope-b-only"],
+      permissionIds: [],
       state: "ACTIVE",
     }));
     await expectTenantNotFound(repositories.resources.insert(
@@ -609,6 +620,7 @@ describe("tenant-scoped TypeORM repositories", () => {
         additionalScopeNodeIds: ["scope-b-only"],
         displayName: "must roll back",
         capacity: { state: "VALUE", value: 2 },
+        ownership: { kind: "ORGANIZATION" },
       },
     ));
     await expect(repositories.resources.findById(contextA, "resource-shared"))
@@ -883,6 +895,7 @@ describe("tenant-scoped TypeORM repositories", () => {
       principalId: "x".repeat(65),
       roles: ["CUSTOMER"],
       assignedScopeNodeIds: [],
+      permissionIds: [],
       state: "ACTIVE",
     })).rejects.toBeInstanceOf(TypeError);
     await expect(repositories.resources.insert(contextA, {
