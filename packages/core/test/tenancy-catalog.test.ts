@@ -661,6 +661,7 @@ describe("tenancy and catalog public contracts", () => {
           principalId: "principal-one",
           roles: ["CUSTOMER"] as OrganizationRole[],
           assignedScopeNodeIds: ["scope-one"],
+          permissionIds: [],
           state: "ACTIVE" as const,
           [field]: variant.value,
         };
