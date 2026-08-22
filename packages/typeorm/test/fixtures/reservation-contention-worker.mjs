@@ -11,6 +11,7 @@ const coreSource = fileURLToPath(
 
 let active = false;
 let dataSource;
+let databaseTimeReads = () => 0;
 let releaseBarrier;
 let released = false;
 let vite;
@@ -112,6 +113,49 @@ function contextFrom(core, value) {
     requestId: input.requestId,
     session: input.session ?? null,
   }));
+}
+
+function useFixedDatabaseTime(activeDataSource, instant) {
+  const fixedTime = new Date(instant);
+  if (Number.isNaN(fixedTime.getTime())) {
+    throw new TypeError("Reservation worker database time is invalid.");
+  }
+  const originalCreateQueryRunner = activeDataSource.createQueryRunner
+    .bind(activeDataSource);
+  let reads = 0;
+  activeDataSource.createQueryRunner = (mode) => {
+    const queryRunner = originalCreateQueryRunner(mode);
+    const originalQuery = queryRunner.query.bind(queryRunner);
+    queryRunner.query = async (...arguments_) => {
+      const query = arguments_[0];
+      if (
+        activeDataSource.options.type === "mysql"
+        && query
+          === "SELECT ROUND(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000) AS current_time_ms"
+      ) {
+        reads += 1;
+        return [{ current_time_ms: fixedTime.getTime() }];
+      }
+      if (
+        activeDataSource.options.type === "postgres"
+        && query === 'SELECT CURRENT_TIMESTAMP AS "current_time"'
+      ) {
+        reads += 1;
+        return [{ current_time: new Date(fixedTime) }];
+      }
+      if (
+        activeDataSource.options.type === "better-sqlite3"
+        && query
+          === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS current_time"
+      ) {
+        reads += 1;
+        return [{ current_time: fixedTime.toISOString() }];
+      }
+      return originalQuery(...arguments_);
+    };
+    return queryRunner;
+  };
+  return () => reads;
 }
 
 function seriesPlanFrom(core, value) {
@@ -480,6 +524,10 @@ async function run(message) {
       synchronize: configuration.synchronize,
     });
     await dataSource.initialize();
+    databaseTimeReads = useFixedDatabaseTime(
+      dataSource,
+      text(input.databaseTimeInstant, "Reservation worker database time"),
+    );
     report("initialized");
     const context = contextFrom(core, input.context);
     const execute = operationExecutor(core, typeormPackage, context, input.operation);
@@ -488,7 +536,10 @@ async function run(message) {
     });
     await waitForRelease();
     const outcome = await execute();
-    report("result", { outcome: jsonValue(outcome) });
+    report("result", {
+      databaseTimeReads: databaseTimeReads(),
+      outcome: jsonValue(outcome),
+    });
   } catch (error) {
     let core;
     try {
@@ -500,6 +551,7 @@ async function run(message) {
     }
     report("failure", {
       code: core === undefined ? "UNKNOWN" : errorCode(core, error),
+      databaseTimeReads: databaseTimeReads(),
       error: errorMessage(error),
     });
     process.exitCode = 1;

@@ -327,7 +327,7 @@ async function insertBlockingAllocation(
   });
 }
 
-async function createFixture() {
+async function createFixture(databaseTimeMode: "FIXED" | "LIVE" = "FIXED") {
   const namespace = typeormAdapter.createDatabaseNamespace({
     dialect: "sqlite",
     tablePrefix: "multi_resource_",
@@ -454,11 +454,18 @@ async function createFixture() {
     capacity: 2,
     reservedQuantity: 0,
   });
+  const liveDatabaseTime = databaseTimeMode === "LIVE"
+    ? observeLiveDatabaseTime(dataSource)
+    : undefined;
+  const databaseTimeReads = liveDatabaseTime?.canonicalReads
+    ?? useFixedDatabaseTime(dataSource, "2026-07-16T00:00:00.000Z");
   return {
     configuration,
     contextA,
     contextB,
     dataSource,
+    databaseTimeReads,
+    liveDatabaseTimeAliasReads: liveDatabaseTime?.aliasReads ?? (() => 0),
     requirements: createRequirementRepository(dataSource),
   };
 }
@@ -656,8 +663,8 @@ function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
     ) => {
       const query = arguments_[0];
       if (
-        typeof query === "string"
-        && query.includes("strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
+        query
+          === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS current_time"
       ) {
         reads += 1;
         return [{ current_time: instant }];
@@ -667,6 +674,43 @@ function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
     return queryRunner;
   }) as typeof dataSource.createQueryRunner;
   return () => reads;
+}
+
+function observeLiveDatabaseTime(dataSource: DataSource) {
+  const originalCreateQueryRunner = dataSource.createQueryRunner.bind(dataSource);
+  const instrumentedQueryRunners = new WeakSet<object>();
+  let aliasReads = 0;
+  let canonicalReads = 0;
+  dataSource.createQueryRunner = ((mode) => {
+    const queryRunner = originalCreateQueryRunner(mode);
+    if (instrumentedQueryRunners.has(queryRunner)) {
+      return queryRunner;
+    }
+    instrumentedQueryRunners.add(queryRunner);
+    const originalQuery = queryRunner.query.bind(queryRunner);
+    queryRunner.query = (async (
+      ...arguments_: Parameters<typeof queryRunner.query>
+    ) => {
+      if (
+        arguments_[0]
+          === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS current_time"
+      ) {
+        canonicalReads += 1;
+      }
+      if (
+        arguments_[0]
+          === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS database_time"
+      ) {
+        aliasReads += 1;
+      }
+      return originalQuery(...arguments_);
+    }) as typeof queryRunner.query;
+    return queryRunner;
+  }) as typeof dataSource.createQueryRunner;
+  return Object.freeze({
+    aliasReads: () => aliasReads,
+    canonicalReads: () => canonicalReads,
+  });
 }
 
 async function guardBoundVisibleStart(dataSource: DataSource) {
@@ -1419,6 +1463,7 @@ describe("atomic multi-resource inventory", () => {
         await expect(reservation).resolves.toMatchObject({
           bookingId: `increment-${accepted}`,
         });
+        expect(fixture.databaseTimeReads()).toBeGreaterThan(0);
       } else {
         await expect(reservation).rejects.toMatchObject({
           code: "INVENTORY_CAPACITY_CONFLICT",
@@ -1500,7 +1545,10 @@ describe("atomic multi-resource inventory", () => {
         bookingHorizonMinutes: 120,
       }),
     );
-    useFixedDatabaseTime(fixture.dataSource, "2026-07-20T10:00:00.000Z");
+    const boundaryDatabaseTimeReads = useFixedDatabaseTime(
+      fixture.dataSource,
+      "2026-07-20T10:00:00.000Z",
+    );
     const inventory = typeormAdapter.createTypeOrmOnDemandInventoryRepository(
       fixture.dataSource,
     );
@@ -1532,6 +1580,7 @@ describe("atomic multi-resource inventory", () => {
         });
       }
     }
+    expect(boundaryDatabaseTimeReads()).toBe(8);
   });
 
   test("keeps duplicate DST local starts as distinct offset-qualified allocations", async () => {
@@ -1557,7 +1606,10 @@ describe("atomic multi-resource inventory", () => {
         duration: { kind: "FIXED", minutes: 60 },
       }),
     );
-    useFixedDatabaseTime(fixture.dataSource, "2026-10-01T00:00:00.000Z");
+    const dstDatabaseTimeReads = useFixedDatabaseTime(
+      fixture.dataSource,
+      "2026-10-01T00:00:00.000Z",
+    );
     const inventory = typeormAdapter.createTypeOrmOnDemandInventoryRepository(
       fixture.dataSource,
     );
@@ -1579,6 +1631,7 @@ describe("atomic multi-resource inventory", () => {
         ),
       )).resolves.toMatchObject({ bookingId });
     }
+    expect(dstDatabaseTimeReads()).toBe(4);
     const stored = await fixture.dataSource
       .getRepository("ReserbaseBookingAllocation").find({
         where: { organizationId: "organization-a", targetId: "bay" },
@@ -2590,7 +2643,7 @@ describe("atomic multi-resource inventory", () => {
   });
 
   test("preflights aggregate concrete guard bounds for automatic resources", async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture("LIVE");
     const firstVisibleStart = await guardBoundVisibleStart(fixture.dataSource);
     const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(
       fixture.dataSource,
@@ -2674,6 +2727,8 @@ describe("atomic multi-resource inventory", () => {
         allocations: templates,
       }),
     )).rejects.toThrow("Inventory request may create at most 4096 guard keys.");
+    expect(fixture.liveDatabaseTimeAliasReads()).toBe(1);
+    expect(fixture.databaseTimeReads()).toBeGreaterThan(0);
     expect(observed.transactionBegins()).toBe(0);
   }, 30_000);
 

@@ -362,11 +362,16 @@ async function createFixture() {
       offeringSchedule(),
     );
   }
+  const databaseTimeReads = useFixedDatabaseTime(
+    dataSource,
+    "2026-07-16T00:00:00.000Z",
+  );
   return {
     configuration,
     contextA,
     contextB,
     dataSource,
+    databaseTimeReads,
     inventory: createInventoryRepository(dataSource),
     namespace,
     queries,
@@ -384,7 +389,10 @@ function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
     queryRunner.query = (async (
       ...arguments_: Parameters<typeof queryRunner.query>
     ) => {
-      if (arguments_[0].includes("strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")) {
+      if (
+        arguments_[0]
+          === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS current_time"
+      ) {
         reads += 1;
         return [{ current_time: instant }];
       }
@@ -587,6 +595,7 @@ describe("TypeORM fixed-occurrence inventory", () => {
         occurrenceId: "occurrence-final",
         status: "CONFIRMED",
       });
+    expect(fixture.databaseTimeReads()).toBeGreaterThan(0);
     await expect(occurrenceRow(fixture.dataSource, occurrence.occurrenceId))
       .resolves.toMatchObject({ capacity: 3, reservedQuantity: 3 });
     const booking = await fixture.dataSource.getRepository("ReserbaseBooking")

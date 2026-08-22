@@ -227,6 +227,29 @@ function serviceFactory(): (input: Readonly<{ dataSource: DataSource }>) => Book
   return factory as (input: Readonly<{ dataSource: DataSource }>) => BookingService;
 }
 
+function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
+  const originalCreateQueryRunner = dataSource.createQueryRunner.bind(dataSource);
+  let reads = 0;
+  dataSource.createQueryRunner = ((mode) => {
+    const queryRunner = originalCreateQueryRunner(mode);
+    const originalQuery = queryRunner.query.bind(queryRunner);
+    queryRunner.query = (async (
+      ...arguments_: Parameters<typeof queryRunner.query>
+    ) => {
+      if (
+        arguments_[0]
+          === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS current_time"
+      ) {
+        reads += 1;
+        return [{ current_time: instant }];
+      }
+      return originalQuery(...arguments_);
+    }) as typeof queryRunner.query;
+    return queryRunner;
+  }) as typeof dataSource.createQueryRunner;
+  return () => reads;
+}
+
 async function createFixture() {
   const namespace = typeormAdapter.createDatabaseNamespace({
     dialect: "sqlite",
@@ -412,10 +435,15 @@ async function createFixture() {
     }),
     schedule(),
   );
+  const databaseTimeReads = useFixedDatabaseTime(
+    dataSource,
+    "2026-07-16T00:00:00.000Z",
+  );
   return {
     audit: typeormAdapter.createTypeOrmAuditRepository(dataSource),
     customer,
     dataSource,
+    databaseTimeReads,
     employee,
     manager,
     otherOrganization,
@@ -553,6 +581,7 @@ describe("transactional booking transitions", () => {
       expect(body(outcome).partySize).toBe(partySize);
     }
     await expect(fixture.audit.list(fixture.customer)).resolves.toHaveLength(8);
+    expect(fixture.databaseTimeReads()).toBeGreaterThan(0);
   });
 
   test("replays cancellation and rejects conflicting key reuse without another mutation", async () => {

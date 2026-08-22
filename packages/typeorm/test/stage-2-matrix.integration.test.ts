@@ -14,7 +14,7 @@ import {
   type ReservationMigrationSnapshot,
 } from "@reserbase/testing";
 import { DataSource } from "typeorm";
-import { describe, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import {
   createDatabaseNamespace,
@@ -52,7 +52,9 @@ type EngineFixture = Readonly<{
   contextA: core.TrustedOrganizationContext;
   contextB: core.TrustedOrganizationContext;
   dataSource: DataSource;
+  databaseTimeReads: () => number;
   databaseFixture: DatabaseFixture;
+  liveDatabaseTimeAliasReads: () => number;
   namespace: DatabaseNamespace;
 }>;
 
@@ -79,6 +81,96 @@ const principalId = "customer";
 const scopeNodeId = "location";
 const fixedOfferingId = "offering-fixed";
 const onDemandOfferingId = "offering-on-demand";
+const fixedDatabaseInstant = "2026-07-16T00:00:00.000Z";
+
+function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
+  const originalCreateQueryRunner = dataSource.createQueryRunner.bind(dataSource);
+  const milliseconds = new Date(instant).getTime();
+  let reads = 0;
+  dataSource.createQueryRunner = ((mode) => {
+    const queryRunner = originalCreateQueryRunner(mode);
+    const originalQuery = queryRunner.query.bind(queryRunner);
+    queryRunner.query = (async (
+      ...arguments_: Parameters<typeof queryRunner.query>
+    ) => {
+      const query = arguments_[0];
+      if (
+        dataSource.options.type === "mysql"
+        && query
+          === "SELECT ROUND(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000) AS current_time_ms"
+      ) {
+        reads += 1;
+        return [{ current_time_ms: milliseconds }];
+      }
+      if (
+        dataSource.options.type === "postgres"
+        && query === 'SELECT CURRENT_TIMESTAMP AS "current_time"'
+      ) {
+        reads += 1;
+        return [{ current_time: new Date(instant) }];
+      }
+      if (
+        dataSource.options.type === "better-sqlite3"
+        && query
+          === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS current_time"
+      ) {
+        reads += 1;
+        return [{ current_time: instant }];
+      }
+      return originalQuery(...arguments_);
+    }) as typeof queryRunner.query;
+    return queryRunner;
+  }) as typeof dataSource.createQueryRunner;
+  return () => reads;
+}
+
+function observeLiveDatabaseTime(dataSource: DataSource) {
+  const originalCreateQueryRunner = dataSource.createQueryRunner.bind(dataSource);
+  const instrumentedQueryRunners = new WeakSet<object>();
+  let aliasReads = 0;
+  let canonicalReads = 0;
+  dataSource.createQueryRunner = ((mode) => {
+    const queryRunner = originalCreateQueryRunner(mode);
+    if (instrumentedQueryRunners.has(queryRunner)) {
+      return queryRunner;
+    }
+    instrumentedQueryRunners.add(queryRunner);
+    const originalQuery = queryRunner.query.bind(queryRunner);
+    queryRunner.query = (async (
+      ...arguments_: Parameters<typeof queryRunner.query>
+    ) => {
+      const query = arguments_[0];
+      if (
+        (dataSource.options.type === "mysql"
+          && query
+            === "SELECT ROUND(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000) AS current_time_ms")
+        || (dataSource.options.type === "postgres"
+          && query === 'SELECT CURRENT_TIMESTAMP AS "current_time"')
+        || (dataSource.options.type === "better-sqlite3"
+          && query
+            === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS current_time")
+      ) {
+        canonicalReads += 1;
+      }
+      if (
+        ((dataSource.options.type === "mysql"
+          || dataSource.options.type === "postgres")
+          && query === "SELECT CURRENT_TIMESTAMP AS database_instant")
+        || (dataSource.options.type === "better-sqlite3"
+          && query
+            === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS database_instant")
+      ) {
+        aliasReads += 1;
+      }
+      return originalQuery(...arguments_);
+    }) as typeof queryRunner.query;
+    return queryRunner;
+  }) as typeof dataSource.createQueryRunner;
+  return Object.freeze({
+    aliasReads: () => aliasReads,
+    canonicalReads: () => canonicalReads,
+  });
+}
 
 function context(organizationId: string): core.TrustedOrganizationContext {
   return core.requireOrganizationContext(Object.freeze({
@@ -201,21 +293,30 @@ async function seedBase(fixture: EngineFixture) {
   }
 }
 
-async function createEngineFixture(matrixCase: MatrixCase) {
+async function createEngineFixture(
+  matrixCase: MatrixCase,
+  databaseTimeMode: "FIXED" | "LIVE" = "FIXED",
+) {
   const databaseFixture = await createDatabaseFixture(matrixCase.dialect);
   const namespace = namespaceFor(matrixCase, databaseFixture);
   const configuration = createReserbaseDataSourceConfiguration(namespace);
   const dataSource = databaseFixture.createDataSource(configuration);
-  const fixture: EngineFixture = {
-    contextA: context(organizationA),
-    contextB: context(organizationB),
-    dataSource,
-    databaseFixture,
-    namespace,
-  };
   try {
     await dataSource.initialize();
     await dataSource.runMigrations();
+    const liveDatabaseTime = databaseTimeMode === "LIVE"
+      ? observeLiveDatabaseTime(dataSource)
+      : undefined;
+    const fixture: EngineFixture = {
+      contextA: context(organizationA),
+      contextB: context(organizationB),
+      dataSource,
+      databaseTimeReads: liveDatabaseTime?.canonicalReads
+        ?? useFixedDatabaseTime(dataSource, fixedDatabaseInstant),
+      databaseFixture,
+      liveDatabaseTimeAliasReads: liveDatabaseTime?.aliasReads ?? (() => 0),
+      namespace,
+    };
     await seedBase(fixture);
     return fixture;
   } catch (error) {
@@ -240,8 +341,9 @@ async function disposeFixture(fixture: EngineFixture) {
 async function withFixture<T>(
   matrixCase: MatrixCase,
   run: (fixture: EngineFixture) => Promise<T>,
+  databaseTimeMode: "FIXED" | "LIVE" = "FIXED",
 ) {
-  const fixture = await createEngineFixture(matrixCase);
+  const fixture = await createEngineFixture(matrixCase, databaseTimeMode);
   try {
     return await run(fixture);
   } finally {
@@ -472,12 +574,14 @@ function processEvidence(clientCount: number, workerProcessIds: readonly number[
 type ReservationWorkerOperation = Readonly<Record<string, unknown>>;
 type ReservationWorkerResult =
   | Readonly<{
+      databaseTimeReads: number;
       elapsedMilliseconds: number;
       pid: number;
       status: "fulfilled";
       value: unknown;
     }>
   | Readonly<{
+      databaseTimeReads: number;
       elapsedMilliseconds: number;
       pid: number;
       reason: Readonly<{ code: string; error: string }>;
@@ -491,6 +595,15 @@ type ReservationWorkerGroup = Readonly<{
   settled(): readonly boolean[];
   stop(): Promise<void>;
 }>;
+
+function workerReadsDatabaseTime(operation: ReservationWorkerOperation) {
+  const kind = String(operation.kind).toLowerCase().replaceAll("_", "-");
+  if (kind !== "resource-progress" && kind !== "read-progress") {
+    return true;
+  }
+  const mode = String(operation.mode).toLowerCase().replaceAll("_", "-");
+  return mode !== "read" && mode !== "read-schedule";
+}
 
 function workerNamespace(namespace: DatabaseNamespace) {
   if (namespace.dialect === "postgres") {
@@ -558,6 +671,7 @@ async function startReservationWorkers(
     child.on("message", (message) => {
       const value = message as Readonly<{
         code?: string;
+        databaseTimeReads?: number;
         error?: string;
         outcome?: unknown;
         type?: string;
@@ -570,7 +684,17 @@ async function startReservationWorkers(
       if (value.type === "result") {
         finalReceived = true;
         settled = true;
+        if (
+          workerReadsDatabaseTime(operation)
+          && (value.databaseTimeReads ?? 0) < 1
+        ) {
+          resultReject(new Error(
+            `Reservation worker ${pid} did not read the fixed database time.`,
+          ));
+          return;
+        }
         resultResolve({
+          databaseTimeReads: value.databaseTimeReads ?? 0,
           elapsedMilliseconds: Date.now() - startedAt,
           pid,
           status: "fulfilled",
@@ -581,7 +705,17 @@ async function startReservationWorkers(
       if (value.type === "failure") {
         finalReceived = true;
         settled = true;
+        if (
+          workerReadsDatabaseTime(operation)
+          && (value.databaseTimeReads ?? 0) < 1
+        ) {
+          resultReject(new Error(
+            `Reservation worker ${pid} did not read the fixed database time.`,
+          ));
+          return;
+        }
         resultResolve({
+          databaseTimeReads: value.databaseTimeReads ?? 0,
           elapsedMilliseconds: Date.now() - startedAt,
           pid,
           reason: {
@@ -612,6 +746,7 @@ async function startReservationWorkers(
       type: "run",
       context: fixture.contextA,
       dataSourceOptions: workerDataSourceOptions(fixture),
+      databaseTimeInstant: fixedDatabaseInstant,
       namespace: workerNamespace(fixture.namespace),
       operation,
     });
@@ -2537,6 +2672,7 @@ function harnessFor(matrixCase: MatrixCase): ReservationEngineContractHarness {
         fixture.contextA,
         onDemandReservation(replacementBookingId, "expired-hold"),
       );
+      expect(fixture.databaseTimeReads()).toBeGreaterThan(0);
       const timeRows = fixture.dataSource.options.type === "better-sqlite3"
         ? await fixture.dataSource.query(
             "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS database_instant",
@@ -2547,6 +2683,7 @@ function harnessFor(matrixCase: MatrixCase): ReservationEngineContractHarness {
       const databaseInstant = new Date(
         timeRows[0]!.database_instant,
       ).toISOString();
+      expect(fixture.liveDatabaseTimeAliasReads()).toBe(1);
       const bookings = await fixture.dataSource
         .getRepository("ReserbaseBooking")
         .findBy({ organizationId: organizationA });
@@ -2579,7 +2716,7 @@ function harnessFor(matrixCase: MatrixCase): ReservationEngineContractHarness {
         replacementBookingId,
         replacementStatus: String(replacement.status),
       };
-    }),
+    }, "LIVE"),
     competingTransitions: () => withFixture(matrixCase, async (fixture) => {
       const occurrenceId = "transition-contention";
       await addOccurrence(fixture, occurrenceId, 3);

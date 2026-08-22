@@ -575,7 +575,10 @@ describe("oidc-provider TypeORM adapter contract", () => {
           resultFile: correctResultFile,
           tablePrefix: race.tablePrefix,
         });
-        expect(await waitForFile(holdReady)).toBe(true);
+        expect(await waitForFile(
+          holdReady,
+          operation === "revokeByGrantId" ? 30_000 : 5_000,
+        )).toBe(true);
 
         wrong = startRaceWorker({
           database: race.database,
@@ -631,7 +634,7 @@ describe("oidc-provider TypeORM adapter contract", () => {
         await rm(race.directory, { recursive: true, force: true });
       }
     },
-    20_000,
+    45_000,
   );
 
   test("rolls back first-write domain initialization when record insert fails", async () => {

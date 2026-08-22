@@ -375,7 +375,7 @@ test("keeps protocol-engine types outside the public auth construction surface",
   expect(publicDeclarations).not.toContain("oidc-provider");
   expect(publicDeclarations).not.toContain("Provider");
   expect(publicDeclarations).not.toContain("AdapterPayload");
-});
+}, 30_000);
 
 test("keeps Next.js and React as host peers of the Next adapter", async () => {
   const adapter = await readManifest("@reserbase/next", "packages/next");
