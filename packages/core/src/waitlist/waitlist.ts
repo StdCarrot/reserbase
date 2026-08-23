@@ -89,6 +89,10 @@ export interface WaitlistPromotionClaimResult {
   readonly reservationRequest: WaitlistInventoryReservationRequest;
 }
 
+export interface WaitlistLeaveInput {
+  readonly removedAt: UtcInstant;
+}
+
 const createdTargets = new WeakSet<object>();
 const createdEntries = new WeakSet<object>();
 
@@ -351,4 +355,33 @@ export function claimWaitlistPromotion(
     target: entry.target,
   });
   return Object.freeze({ entry: claimedEntry, reservationRequest });
+}
+
+export function leaveWaitlistEntry(
+  suppliedEntry: WaitlistEntry,
+  suppliedInput: WaitlistLeaveInput,
+): WaitlistEntry {
+  const entry = requireCreatedWaitlistEntry(suppliedEntry);
+  const input = snapshotPlainRecord(suppliedInput, "Waitlist leave input");
+  if (
+    Object.keys(input).length !== 1
+    || !Object.hasOwn(input, "removedAt")
+  ) {
+    throw new TypeError("Waitlist leave input has invalid fields.");
+  }
+  if (entry.state !== "WAITING" && entry.state !== "OFFERED") {
+    throw new TypeError(
+      "Only waiting or offered waitlist entries can be removed.",
+    );
+  }
+  const removedAt = requireUtcInstant(input.removedAt);
+  if (removedAt < entry.updatedAt) {
+    throw new TypeError("Waitlist removal predates the entry.");
+  }
+  return createWaitlistEntry({
+    ...entry,
+    state: "REMOVED",
+    offerExpiresAt: null,
+    updatedAt: removedAt,
+  });
 }

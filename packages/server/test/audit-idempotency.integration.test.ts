@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  createOrganizationOperationScope,
   requireOrganizationContext,
   type AuditAppendInput,
   type ReserbaseRequestContext,
@@ -50,6 +51,30 @@ function context(
   return requireOrganizationContext(requestContext);
 }
 
+function createOrganizationIdempotencyService(
+  config: Parameters<typeof createIdempotencyService>[0],
+) {
+  const service = createIdempotencyService(config);
+  return Object.freeze({
+    claim(activeContext: TrustedOrganizationContext, input: Parameters<
+      typeof service.claim
+    >[1]) {
+      return service.claim(createOrganizationOperationScope(activeContext), input);
+    },
+    complete(
+      activeContext: TrustedOrganizationContext,
+      claimId: string,
+      outcome: Parameters<typeof service.complete>[2],
+    ) {
+      return service.complete(
+        createOrganizationOperationScope(activeContext),
+        claimId,
+        outcome,
+      );
+    },
+  });
+}
+
 async function createDataSource(tablePrefix = "audit_idempotency_") {
   const namespace = createDatabaseNamespace({ dialect: "sqlite", tablePrefix });
   const configuration = createReserbaseDataSourceConfiguration(namespace);
@@ -94,7 +119,9 @@ async function createFixture() {
     contextAnonymous: context("organization-a", null),
     contextB: context("organization-b", "principal-one"),
     dataSource,
-    idempotency: createIdempotencyService({ store: idempotencyRepository }),
+    idempotency: createOrganizationIdempotencyService({
+      store: idempotencyRepository,
+    }),
     idempotencyRepository,
     tenancy,
   };
@@ -113,14 +140,12 @@ function auditInput(
 }
 
 function claimInput(overrides: Partial<Readonly<{
-  operation: string;
-  route: string;
+  operationId: string;
   key: string;
   requestValue: unknown;
 }>> = {}) {
   return {
-    operation: "booking.create",
-    route: "/api/reserbase/v1/bookings",
+    operationId: "booking.create",
     key: "  Request-Key  ",
     requestValue: { quantity: 2, resourceId: "resource-one" },
     ...overrides,
@@ -270,9 +295,8 @@ const tenantIsolationCases = createTenantIsolationContractCases({
             throw new Error("Expected a new tenant-scoped idempotency claim.");
           }
           await idempotency.complete(activeContext, claim.claimId, {
-            status: 201,
-            headers: { "content-type": "application/json" },
-            body: { marker },
+            category: "CREATED",
+            payload: { marker },
           });
         }
       },
@@ -283,7 +307,7 @@ const tenantIsolationCases = createTenantIsolationContractCases({
         if (claim.state !== "REPLAY") {
           return null;
         }
-        const body = claim.outcome.body as Readonly<{ marker?: unknown }>;
+        const body = claim.outcome.payload as Readonly<{ marker?: unknown }>;
         return {
           organizationId: activeContext.organizationId,
           identifier: "idempotency-shared",
@@ -516,8 +540,8 @@ describe("audit and idempotency services", () => {
       claimId: started.claimId,
       organizationId: "organization-a",
       principalId: "principal-one",
-      operation: input.operation,
-      route: input.route,
+      operation: input.operationId,
+      route: input.operationId,
       keyDigest: createHash("sha256").update("Request-Key").digest("hex"),
       status: "PENDING",
       outcome: null,
@@ -539,12 +563,8 @@ describe("audit and idempotency services", () => {
     );
 
     const outcome = {
-      status: 201,
-      headers: {
-        "content-type": "application/json",
-        location: "/api/reserbase/v1/bookings/booking-one",
-      },
-      body: { bookingId: "booking-one" },
+      category: "CREATED",
+      payload: { bookingId: "booking-one" },
     } as const;
     await expect(fixture.idempotency.complete(
       fixture.contextA,
@@ -567,9 +587,8 @@ describe("audit and idempotency services", () => {
       fixture.contextA,
       started.claimId,
       {
-        status: 201,
-        headers: { "content-type": "application/json" },
-        body: {
+        category: "CREATED",
+        payload: {
           bookingId: "booking-one",
           provider: { accessToken: "raw-secret", password: "pw" },
         },
@@ -593,17 +612,14 @@ describe("audit and idempotency services", () => {
     );
   });
 
-  test("scopes the same key by tenant, principal, operation, and route", async () => {
+  test("scopes the same key by tenant, principal, and operation", async () => {
     const fixture = await createFixture();
     const claims = await Promise.all([
       fixture.idempotency.claim(fixture.contextA, claimInput()),
       fixture.idempotency.claim(fixture.contextB, claimInput()),
       fixture.idempotency.claim(fixture.contextAOther, claimInput()),
       fixture.idempotency.claim(fixture.contextA, claimInput({
-        operation: "booking.reschedule",
-      })),
-      fixture.idempotency.claim(fixture.contextA, claimInput({
-        route: "/api/reserbase/v1/bookings/booking-one",
+        operationId: "booking.reschedule",
       })),
     ]);
 
@@ -612,11 +628,14 @@ describe("audit and idempotency services", () => {
       "STARTED",
       "STARTED",
       "STARTED",
-      "STARTED",
     ]);
     await expect(fixture.dataSource.getRepository(
       "ReserbaseIdempotencyRecord",
-    ).count()).resolves.toBe(5);
+    ).count()).resolves.toBe(4);
+    await expect(fixture.idempotency.claim(fixture.contextA, {
+      ...claimInput(),
+      route: "/api/reserbase/v1/bookings/booking-one",
+    } as never)).rejects.toBeInstanceOf(TypeError);
   });
 
   test("serializes concurrent equivalent claims to one started result", async () => {
@@ -687,7 +706,10 @@ describe("audit and idempotency services", () => {
     await expect(completedFixture.idempotency.claim(
       completedFixture.contextA,
       completedInput,
-    )).resolves.toEqual({ state: "REPLAY", outcome: storedOutcome });
+    )).resolves.toEqual({
+      state: "REPLAY",
+      outcome: { category: "CREATED", payload: { bookingId: "winner" } },
+    });
   });
 
   test.each([
@@ -716,9 +738,8 @@ describe("audit and idempotency services", () => {
       expected: {
         kind: "REPLAY",
         outcome: {
-          status: 201,
-          headers: { "content-type": "application/json" },
-          body: { bookingId: "collision-winner" },
+          category: "CREATED",
+          payload: { bookingId: "collision-winner" },
         },
       },
     },
@@ -756,7 +777,7 @@ describe("audit and idempotency services", () => {
           collisionError,
           winner,
         );
-        const idempotency = createIdempotencyService({
+        const idempotency = createOrganizationIdempotencyService({
           store: createTypeOrmIdempotencyRepository(
             fixture.dataSource,
             manager,
@@ -813,9 +834,8 @@ describe("audit and idempotency services", () => {
         throw new Error("Expected a started idempotency claim.");
       }
       const outcome = (marker: string) => ({
-        status: 201,
-        headers: { "content-type": "application/json" },
-        body: { marker },
+        category: "CREATED" as const,
+        payload: { marker },
       }) as const;
       let completed: readonly unknown[] | undefined;
 
@@ -838,7 +858,7 @@ describe("audit and idempotency services", () => {
           }
           return row;
         });
-        const idempotency = createIdempotencyService({
+        const idempotency = createOrganizationIdempotencyService({
           store: createTypeOrmIdempotencyRepository(
             fixture.dataSource,
             manager,
@@ -881,7 +901,7 @@ describe("audit and idempotency services", () => {
     ) as Array<{ seconds: number }>;
     expect(defaultRow?.seconds).toBe(86_400);
 
-    const shortService = createIdempotencyService({
+    const shortService = createOrganizationIdempotencyService({
       store: fixture.idempotencyRepository,
       retentionSeconds: 1,
     });
@@ -909,7 +929,7 @@ describe("audit and idempotency services", () => {
       const audit = createAuditService({
         store: createTypeOrmAuditRepository(fixture.dataSource, manager),
       });
-      const idempotency = createIdempotencyService({
+      const idempotency = createOrganizationIdempotencyService({
         store: createTypeOrmIdempotencyRepository(fixture.dataSource, manager),
       });
       await audit.append(fixture.contextA, auditInput("audit-rollback"));
@@ -969,7 +989,7 @@ describe("audit and idempotency services", () => {
           queryRunner.manager,
         ),
       });
-      const idempotency = createIdempotencyService({
+      const idempotency = createOrganizationIdempotencyService({
         store: createTypeOrmIdempotencyRepository(
           fixture.dataSource,
           queryRunner.manager,

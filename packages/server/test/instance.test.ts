@@ -6,6 +6,7 @@ import {
 import { describe, expect, expectTypeOf, test, vi } from "vitest";
 
 import {
+  CORE_OPERATION_IDS,
   createReserbaseServer,
   type ReserbaseServerInstance,
 } from "../src/index.js";
@@ -154,6 +155,32 @@ describe("framework-neutral server construction", () => {
     expect(server.config.dataSource).toBe(dataSource);
     expect(Object.isFrozen(server)).toBe(true);
     expect(Object.isFrozen(server.config)).toBe(true);
+  });
+
+  test("composes the complete public operation registry without adding routes", async () => {
+    const operation = vi.fn(async () => ({ category: "VALUE" as const, payload: null }));
+    const operations = Object.freeze(Object.fromEntries(
+      CORE_OPERATION_IDS.map((operationId) => [operationId, operation]),
+    )) as never;
+    const server = createReserbaseServer({
+      core: createCoreInstance(),
+      dataSource: { isInitialized: false },
+      operations,
+    });
+
+    expect(server.operations).toBe(operations);
+    expect(server.config.operations).toBe(operations);
+    await expect(server.handle(new Request("https://example.test/api/reserbase/v1")))
+      .resolves.toMatchObject({ status: 404 });
+    expect(operation).not.toHaveBeenCalled();
+  });
+
+  test("rejects an incomplete public operation registry", () => {
+    expect(() => createReserbaseServer({
+      core: createCoreInstance(),
+      dataSource: { isInitialized: false },
+      operations: { "organization.read": vi.fn() } as never,
+    })).toThrowError(new TypeError("Reserbase server configuration is invalid"));
   });
 
   test("uses the configured lazy initializer for concurrent Reserbase operations only", async () => {

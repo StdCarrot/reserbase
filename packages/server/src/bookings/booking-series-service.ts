@@ -1,13 +1,17 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { types as utilTypes } from "node:util";
 
 import {
   createAuditAppendInput,
+  createApplicationResult,
   createBookingSeriesReplacementInput,
+  createOrganizationOperationScope,
+  createWeeklyBookingSeriesPlan,
   requireCreatedBookingSeriesPlan,
   requireIdentifier,
   requireTrustedOrganizationId,
   startBooking,
+  type BookingCommandSourceSnapshot,
   type BookingSeriesPlan,
   type BookingSeriesReplacementInput,
   type BookingStartInput,
@@ -16,9 +20,11 @@ import {
 } from "@reserbase/core";
 import {
   createTypeOrmAuditRepository,
+  createTypeOrmBookingCommandSourceRepository,
   createTypeOrmBookingSeriesRepository,
   createTypeOrmIdempotencyRepository,
   prepareTypeOrmBookingSeriesCreate,
+  readDatabaseTime,
   retryInventoryTransaction,
   runTypeOrmBookingSeriesTransaction,
   type InventoryRetryOptions,
@@ -28,7 +34,21 @@ import {
 import type { DataSource, EntityManager } from "typeorm";
 
 import { createAuditService } from "../audit/audit-service.js";
+import {
+  preparePublicBookingStartInput,
+  preparePublicOperationalAllocations,
+} from "./booking-service.js";
 import { createIdempotencyService } from "../idempotency/idempotency-service.js";
+import {
+  createPublicBookingSeriesCreateCommand,
+  createPublicBookingSeriesForwardSplitCommand,
+  createPublicBookingSeriesOccurrenceEditCommand,
+  createPublicBookingSeriesWholeEditCommand,
+  type PublicBookingSeriesCreateCommand,
+  type PublicBookingSeriesForwardSplitCommand,
+  type PublicBookingSeriesOccurrenceEditCommand,
+  type PublicBookingSeriesWholeEditCommand,
+} from "../operations/commands/booking-series-command.js";
 
 export interface BookingSeriesCreateInput {
   readonly auditEntryId: string;
@@ -68,6 +88,13 @@ export interface BookingSeriesWholeEditInput {
 }
 
 export interface BookingSeriesService {
+  createPublic(
+    context: TrustedOrganizationContext,
+    input: PublicBookingSeriesCreateCommand,
+  ): Promise<StoredIdempotencyOutcome>;
+  editOccurrencePublic(context: TrustedOrganizationContext, input: PublicBookingSeriesOccurrenceEditCommand): Promise<StoredIdempotencyOutcome>;
+  splitForwardPublic(context: TrustedOrganizationContext, input: PublicBookingSeriesForwardSplitCommand): Promise<StoredIdempotencyOutcome>;
+  editWholePublic(context: TrustedOrganizationContext, input: PublicBookingSeriesWholeEditCommand): Promise<StoredIdempotencyOutcome>;
   create(
     context: TrustedOrganizationContext,
     input: BookingSeriesCreateInput,
@@ -98,7 +125,6 @@ type MutationPlan = Readonly<{
   idempotencyKey: string;
   operation: string;
   requestValue: unknown;
-  route: string;
   occurrenceAudit?: Readonly<{
     action: string;
     auditEntryId: string;
@@ -110,8 +136,19 @@ type MutationPlan = Readonly<{
   ): Promise<TypeOrmBookingSeriesRepositoryOptions>;
   run(
     repository: TypeOrmBookingSeriesRepository,
+    manager: EntityManager,
   ): ReturnType<TypeOrmBookingSeriesRepository["create"]>;
 }>;
+
+interface StoredSeriesBookingRow {
+  readonly bookingId: string;
+  readonly serviceOfferingId: string;
+  readonly occurrenceId: string | null;
+  readonly recurrenceId: string | null;
+  readonly startAt: Date;
+  readonly endAt: Date;
+  readonly timeZone: string;
+}
 
 function canonicalJson(value: unknown): string {
   if (
@@ -346,10 +383,9 @@ function outcome(
   value: Awaited<ReturnType<TypeOrmBookingSeriesRepository["create"]>>,
   creating: boolean,
 ) {
-  return Object.freeze({
-    status: creating ? 201 : 200,
-    headers: Object.freeze({ "content-type": "application/json" }),
-    body: Object.freeze({
+  return createApplicationResult({
+    category: creating ? "CREATED" : "VALUE",
+    payload: Object.freeze({
       bookingSeriesId: value.bookingSeriesId,
       bookingIds: value.bookingIds,
       recurrenceIds: value.recurrenceIds,
@@ -361,10 +397,9 @@ function storedOutcome(
   value: Awaited<ReturnType<TypeOrmBookingSeriesRepository["create"]>>,
   creating: boolean,
 ) {
-  return Object.freeze({
-    status: creating ? 201 : 200,
-    headers: Object.freeze({ "content-type": "application/json" }),
-    body: Object.freeze({
+  return createApplicationResult({
+    category: creating ? "CREATED" : "VALUE",
+    payload: Object.freeze({
       bookingSeriesId: value.bookingSeriesId,
       bookingCount: value.bookingIds.length,
       bookingIdChunks: encodeIdentifierChunks(value.bookingIds),
@@ -378,18 +413,17 @@ function storedOutcome(
 
 function replayOutcome(value: StoredIdempotencyOutcome) {
   if (
-    typeof value.body !== "object"
-    || value.body === null
-    || Array.isArray(value.body)
+    typeof value.payload !== "object"
+    || value.payload === null
+    || Array.isArray(value.payload)
   ) {
     throw new TypeError("Stored booking series outcome is invalid.");
   }
-  const body = value.body as Readonly<Record<string, unknown>>;
+  const body = value.payload as Readonly<Record<string, unknown>>;
   if (Array.isArray(body.bookingIds) && Array.isArray(body.recurrenceIds)) {
-    return Object.freeze({
-      status: value.status,
-      headers: value.headers,
-      body: Object.freeze({
+    return createApplicationResult({
+      category: value.category,
+      payload: Object.freeze({
         bookingSeriesId: requireIdentifier(body.bookingSeriesId),
         bookingIds: Object.freeze(body.bookingIds.map(requireIdentifier)),
         recurrenceIds: Object.freeze(
@@ -418,10 +452,9 @@ function replayOutcome(value: StoredIdempotencyOutcome) {
   ) {
     throw new TypeError("Stored booking series outcome is invalid.");
   }
-  return Object.freeze({
-    status: value.status,
-    headers: value.headers,
-    body: Object.freeze({
+  return createApplicationResult({
+    category: value.category,
+    payload: Object.freeze({
       bookingSeriesId: requireIdentifier(body.bookingSeriesId),
       bookingIds,
       recurrenceIds,
@@ -459,12 +492,12 @@ export function createBookingSeriesService(config: Readonly<{
     return retryInventoryTransaction(async () => {
       attempt += 1;
       return runTypeOrmBookingSeriesTransaction(dataSource, async (manager) => {
+        const operationScope = createOrganizationOperationScope(context);
         const idempotency = createIdempotencyService({
           store: createTypeOrmIdempotencyRepository(dataSource, manager),
         });
-        const claim = await idempotency.claim(context, {
-          operation: plan.operation,
-          route: plan.route,
+        const claim = await idempotency.claim(operationScope, {
+          operationId: plan.operation,
           key: plan.idempotencyKey,
           requestValue: plan.requestValue,
         });
@@ -477,7 +510,7 @@ export function createBookingSeriesService(config: Readonly<{
           manager,
           repositoryOptions,
         );
-        const persisted = await plan.run(repository);
+        const persisted = await plan.run(repository, manager);
         const audit = createAuditService({
           store: createTypeOrmAuditRepository(dataSource, manager),
         });
@@ -508,7 +541,7 @@ export function createBookingSeriesService(config: Readonly<{
           }));
         }
         await idempotency.complete(
-          context,
+          operationScope,
           claim.claimId,
           storedOutcome(persisted, plan.creating ?? false),
         );
@@ -519,6 +552,316 @@ export function createBookingSeriesService(config: Readonly<{
   };
 
   return Object.freeze<BookingSeriesService>({
+    createPublic(context, suppliedInput) {
+      const input = createPublicBookingSeriesCreateCommand(suppliedInput);
+      const organizationId = requireTrustedOrganizationId(context);
+      if (context.principal.kind !== "principal") {
+        throw new TypeError("Booking series creation requires a principal.");
+      }
+      const principalId = context.principal.principalId;
+      const bookingSeriesId = randomUUID();
+      let prepared: Readonly<{
+        series: BookingSeriesPlan;
+        bookings: readonly BookingStartInput[];
+      }> | undefined;
+      return mutate(context, {
+        action: "booking_series.created",
+        auditEntryId: randomUUID(),
+        bookingSeriesId,
+        creating: true,
+        idempotencyKey: input.idempotencyKey,
+        operation: "bookingSeries.create",
+        requestValue: input,
+        async prepareRepositoryOptions(manager) {
+          const scope = createOrganizationOperationScope(context);
+          const sourceRepository = createTypeOrmBookingCommandSourceRepository(
+            dataSource,
+            manager,
+          );
+          const source = await sourceRepository.load(scope, {
+            serviceOfferingId: input.serviceOfferingId,
+            occurrenceId: null,
+            requestedResourceIds: Object.freeze(input.resourceSelections.flatMap(
+              (selection) => selection.targetKind === "RESOURCE"
+                ? [selection.targetId]
+                : [],
+            )),
+          });
+          const series = createWeeklyBookingSeriesPlan({
+            organizationId,
+            bookingSeriesId,
+            serviceOfferingId: source.offering.serviceOfferingId,
+            scopeNodeId: source.offering.scopeNodeId,
+            createdByPrincipalId: principalId,
+            firstLocalDate: input.firstLocalDate,
+            localStartTime: input.localStartTime,
+            durationMinutes: input.durationMinutes,
+            timeZone: input.timeZone,
+            rule: input.recurrence,
+            exclusionRecurrenceIds: input.exclusionRecurrenceIds,
+          });
+          const fixedOccurrence = source.offering.inventoryMode
+            === "FIXED_OCCURRENCE";
+          if (
+            (fixedOccurrence
+              && input.occurrenceIds.length !== series.occurrences.length)
+            || (!fixedOccurrence && input.occurrenceIds.length !== 0)
+          ) {
+            throw new TypeError(
+              "Public series occurrence identifiers do not match its inventory mode.",
+            );
+          }
+          const bookings = Object.freeze(await Promise.all(
+            series.occurrences.map(async (occurrence, index) => {
+            const commandSource = fixedOccurrence
+              ? Object.freeze({
+                  ...await sourceRepository.load(scope, {
+                    serviceOfferingId: input.serviceOfferingId,
+                    occurrenceId: input.occurrenceIds[index]!,
+                    requestedResourceIds: Object.freeze(
+                      input.resourceSelections.flatMap((selection) => (
+                        selection.targetKind === "RESOURCE"
+                          ? [selection.targetId]
+                          : []
+                      )),
+                    ),
+                  }),
+                  databaseTime: source.databaseTime,
+                })
+              : source;
+            if (
+              fixedOccurrence
+              && (
+                commandSource.occurrence === null
+                || commandSource.occurrence.startInstant !== occurrence.startInstant
+                || commandSource.occurrence.endInstant !== occurrence.endInstant
+                || commandSource.occurrence.timeZone !== occurrence.timeZone
+              )
+            ) {
+              throw new TypeError(
+                "Public series occurrence does not match the recurrence plan.",
+              );
+            }
+            const base = preparePublicBookingStartInput(
+              context,
+              {
+                serviceOfferingId: input.serviceOfferingId,
+                requestedTime: fixedOccurrence
+                  ? {
+                      kind: "FIXED_OCCURRENCE",
+                      occurrenceId: input.occurrenceIds[index]!,
+                    }
+                  : {
+                      kind: "ON_DEMAND",
+                      startInstant: occurrence.startInstant,
+                      endInstant: occurrence.endInstant,
+                      timeZone: occurrence.timeZone,
+                    },
+                partySize: input.partySize,
+                participantIds: input.participantIds,
+                resourceSelections: input.resourceSelections,
+                idempotencyKey: input.idempotencyKey,
+              },
+              commandSource,
+              randomUUID(),
+            );
+            return Object.freeze({
+              ...base,
+              bookingSeriesId,
+              recurrenceId: occurrence.recurrenceId,
+            });
+          })));
+          prepared = Object.freeze({ series, bookings });
+          return prepareTypeOrmBookingSeriesCreate(
+            dataSource,
+            manager,
+            organizationId,
+            bookings,
+          );
+        },
+        run(repository) {
+          if (prepared === undefined) {
+            throw new TypeError("Booking series command source was not prepared.");
+          }
+          return repository.create(context, {
+            series: prepared.series,
+            bookings: prepared.bookings,
+          });
+        },
+      });
+    },
+
+    editOccurrencePublic(context, suppliedInput) {
+      const input = createPublicBookingSeriesOccurrenceEditCommand(suppliedInput);
+      const organizationId = requireTrustedOrganizationId(context);
+      const overrideId = randomUUID();
+      return mutate(context, {
+        action: "booking_series.occurrence.edited",
+        auditEntryId: randomUUID(),
+        bookingSeriesId: input.bookingSeriesId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "bookingSeries.editOccurrence",
+        requestValue: input,
+        occurrenceAudit: {
+          action: "booking_series.occurrence.override.recorded",
+          auditEntryId: randomUUID(),
+          overrideId,
+          recurrenceId: input.selectedRecurrenceId,
+        },
+        async run(repository, manager) {
+          const current = await manager.getRepository<StoredSeriesBookingRow>(
+            "ReserbaseBooking",
+          ).findOneBy({
+            organizationId,
+            bookingSeriesId: input.bookingSeriesId,
+            recurrenceId: input.selectedRecurrenceId,
+          } as never);
+          if (current === null) {
+            throw new TypeError("Booking series occurrence was not found.");
+          }
+          let replacement: BookingSeriesReplacementInput | null = null;
+          if (input.replacement !== null) {
+            const source = await createTypeOrmBookingCommandSourceRepository(
+              dataSource,
+              manager,
+            ).load(createOrganizationOperationScope(context), {
+              serviceOfferingId: current.serviceOfferingId,
+              occurrenceId: input.replacement.kind === "FIXED_OCCURRENCE"
+                ? input.replacement.occurrenceId
+                : null,
+              requestedResourceIds: Object.freeze(input.resourceSelections.flatMap(
+                (selection) => selection.targetKind === "RESOURCE"
+                  ? [selection.targetId]
+                  : [],
+              )),
+            });
+            const startInstant = source.occurrence?.startInstant
+              ?? (input.replacement.kind === "ON_DEMAND"
+                ? input.replacement.startInstant
+                : "");
+            const endInstant = source.occurrence?.endInstant
+              ?? (input.replacement.kind === "ON_DEMAND"
+                ? input.replacement.endInstant
+                : "");
+            const timeZone = source.occurrence?.timeZone
+              ?? (input.replacement.kind === "ON_DEMAND"
+                ? input.replacement.timeZone
+                : "");
+            replacement = createBookingSeriesReplacementInput({
+              bookingId: randomUUID(),
+              occurrenceId: source.occurrence?.occurrenceId ?? null,
+              startInstant,
+              endInstant,
+              timeZone,
+              allocations: preparePublicOperationalAllocations(
+                source,
+                input.resourceSelections,
+                startInstant,
+                endInstant,
+                timeZone,
+              ),
+            });
+          }
+          return repository.recordOccurrenceOverride(context, {
+            bookingSeriesId: input.bookingSeriesId,
+            changedInstant: (await readDatabaseTime(manager)).toISOString(),
+            overrideId,
+            recurrenceId: input.selectedRecurrenceId,
+            replacement,
+          });
+        },
+      });
+    },
+
+    splitForwardPublic(context, suppliedInput) {
+      const input = createPublicBookingSeriesForwardSplitCommand(suppliedInput);
+      const overrideId = randomUUID();
+      return mutate(context, {
+        action: "booking_series.forward.edited",
+        auditEntryId: randomUUID(),
+        bookingSeriesId: input.bookingSeriesId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "bookingSeries.splitForward",
+        requestValue: input,
+        occurrenceAudit: {
+          action: "booking_series.forward.override.recorded",
+          auditEntryId: randomUUID(),
+          overrideId,
+          recurrenceId: input.selectedRecurrenceId,
+        },
+        run(repository) {
+          return repository.splitForward(context, {
+            bookingSeriesId: input.bookingSeriesId,
+            newBookingSeriesId: randomUUID(),
+            overrideId,
+            recurrenceId: input.selectedRecurrenceId,
+          });
+        },
+      });
+    },
+
+    editWholePublic(context, suppliedInput) {
+      const input = createPublicBookingSeriesWholeEditCommand(suppliedInput);
+      const organizationId = requireTrustedOrganizationId(context);
+      return mutate(context, {
+        action: "booking_series.whole.edited",
+        auditEntryId: randomUUID(),
+        bookingSeriesId: input.bookingSeriesId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "bookingSeries.editWhole",
+        requestValue: input,
+        async run(repository, manager) {
+          const rows = await manager.getRepository<StoredSeriesBookingRow>(
+            "ReserbaseBooking",
+          ).find({
+            where: { organizationId, bookingSeriesId: input.bookingSeriesId } as never,
+            order: { recurrenceId: "ASC" } as never,
+          });
+          if (rows.length === 0) {
+            throw new TypeError("Booking series was not found.");
+          }
+          const replacements = await Promise.all(rows.map(async (row) => {
+            const source = await createTypeOrmBookingCommandSourceRepository(
+              dataSource,
+              manager,
+            ).load(createOrganizationOperationScope(context), {
+              serviceOfferingId: row.serviceOfferingId,
+              occurrenceId: row.occurrenceId,
+              requestedResourceIds: Object.freeze(input.resourceSelections.flatMap(
+                (selection) => selection.targetKind === "RESOURCE"
+                  ? [selection.targetId]
+                  : [],
+              )),
+            });
+            const startInstant = row.startAt.toISOString();
+            const endInstant = new Date(
+              row.startAt.getTime() + input.durationMinutes * 60_000,
+            ).toISOString();
+            return createBookingSeriesReplacementInput({
+              bookingId: randomUUID(),
+              occurrenceId: row.occurrenceId,
+              startInstant,
+              endInstant,
+              timeZone: row.timeZone,
+              allocations: preparePublicOperationalAllocations(
+                source,
+                input.resourceSelections,
+                startInstant,
+                endInstant,
+                row.timeZone,
+              ),
+            });
+          }));
+          return repository.editWhole(context, {
+            bookingSeriesId: input.bookingSeriesId,
+            changedInstant: (await readDatabaseTime(manager)).toISOString(),
+            durationMinutes: input.durationMinutes,
+            replacements,
+          });
+        },
+      });
+    },
+
     create(context, suppliedInput) {
       const input = snapshotSeriesCreateInput(suppliedInput);
       const organizationId = requireTrustedOrganizationId(context);
@@ -532,8 +875,7 @@ export function createBookingSeriesService(config: Readonly<{
         bookingSeriesId: authenticated.series.bookingSeriesId,
         creating: true,
         idempotencyKey: input.idempotencyKey,
-        operation: "booking-series.create",
-        route: "/booking-series",
+        operation: "bookingSeries.create",
         requestValue: { requestFingerprint: authenticated.requestFingerprint },
         prepareRepositoryOptions(manager) {
           return prepareTypeOrmBookingSeriesCreate(
@@ -562,8 +904,7 @@ export function createBookingSeriesService(config: Readonly<{
         auditEntryId: input.auditEntryId,
         bookingSeriesId,
         idempotencyKey: input.idempotencyKey,
-        operation: "booking-series.occurrence.edit",
-        route: `/booking-series/${bookingSeriesId}/occurrences/${input.recurrenceId}`,
+        operation: "bookingSeries.editOccurrence",
         requestValue: { ...input, replacement },
         occurrenceAudit: {
           action: "booking_series.occurrence.override.recorded",
@@ -590,8 +931,7 @@ export function createBookingSeriesService(config: Readonly<{
         auditEntryId: input.auditEntryId,
         bookingSeriesId,
         idempotencyKey: input.idempotencyKey,
-        operation: "booking-series.forward.edit",
-        route: `/booking-series/${bookingSeriesId}/forward/${input.recurrenceId}`,
+        operation: "bookingSeries.splitForward",
         requestValue: input,
         occurrenceAudit: {
           action: "booking_series.forward.override.recorded",
@@ -623,8 +963,7 @@ export function createBookingSeriesService(config: Readonly<{
         auditEntryId: input.auditEntryId,
         bookingSeriesId,
         idempotencyKey: input.idempotencyKey,
-        operation: "booking-series.whole.edit",
-        route: `/booking-series/${bookingSeriesId}`,
+        operation: "bookingSeries.editWhole",
         requestValue: { ...input, replacements },
         run(repository) {
           return repository.editWhole(context, {

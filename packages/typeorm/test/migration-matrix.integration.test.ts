@@ -158,6 +158,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000008",
       "0000000000009",
       "0000000000010",
+      "0000000000011",
     ]
     : [
       "0000000000001",
@@ -169,6 +170,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000008",
       "0000000000009",
       "0000000000010",
+      "0000000000011",
     ];
 }
 
@@ -225,6 +227,149 @@ async function insertHistoricalRow(
       + `) VALUES (${placeholders})`,
     Object.values(row),
   );
+}
+
+function hostMarkerTablePath(dialect: MatrixDialect) {
+  if (dialect === "postgres") {
+    return `"public"."system_operation_host_marker"`;
+  }
+  return dialect.startsWith("mysql")
+    ? "`system_operation_host_marker`"
+    : `"system_operation_host_marker"`;
+}
+
+async function namespacedTableExists(
+  dataSource: DataSource,
+  namespace: DatabaseNamespace,
+  baseName: string,
+) {
+  const tableName = namespaceTableName(namespace, baseName);
+  if (namespace.dialect === "postgres") {
+    const rows = await dataSource.query(
+      `SELECT EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = $1 AND table_name = $2
+      ) AS "exists"`,
+      [namespace.schema, tableName],
+    ) as Array<{ exists: boolean }>;
+    return rows[0]?.exists === true;
+  }
+  if (namespace.dialect === "mysql") {
+    const database = namespace.strategy === "database"
+      ? namespace.database
+      : dataSource.options.database;
+    const rows = await dataSource.query(
+      `SELECT COUNT(*) AS table_count FROM information_schema.tables
+       WHERE table_schema = ? AND table_name = ?`,
+      [database, tableName],
+    ) as Array<{ table_count: number | string }>;
+    return Number(rows[0]?.table_count) === 1;
+  }
+  const rows = await dataSource.query(
+    `SELECT COUNT(*) AS table_count FROM sqlite_master
+     WHERE type = 'table' AND name = ?`,
+    [tableName],
+  ) as Array<{ table_count: number }>;
+  return rows[0]?.table_count === 1;
+}
+
+async function namespacedTableNames(
+  dataSource: DataSource,
+  namespace: DatabaseNamespace,
+) {
+  if (namespace.dialect === "postgres") {
+    const rows = await dataSource.query(
+      `SELECT table_name FROM information_schema.tables
+       WHERE table_schema = $1 ORDER BY table_name`,
+      [namespace.schema],
+    ) as Array<{ table_name: string }>;
+    return rows.map(({ table_name }) => table_name);
+  }
+  if (namespace.dialect === "mysql") {
+    const database = namespace.strategy === "database"
+      ? namespace.database
+      : dataSource.options.database;
+    const rows = await dataSource.query(
+      `SELECT table_name FROM information_schema.tables
+       WHERE table_schema = ? ORDER BY table_name`,
+      [database],
+    ) as Array<Record<string, unknown>>;
+    const prefix = namespace.strategy === "prefix" ? namespace.tablePrefix : "";
+    return rows.map((row) => {
+      const tableName = row.table_name ?? row.TABLE_NAME;
+      if (typeof tableName !== "string") {
+        throw new TypeError("MySQL table metadata row is invalid.");
+      }
+      return tableName;
+    })
+      .filter((tableName) => tableName.startsWith(prefix));
+  }
+  const rows = await dataSource.query(
+    `SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`,
+  ) as Array<{ name: string }>;
+  return rows.map(({ name }) => name)
+    .filter((tableName) => tableName.startsWith(namespace.tablePrefix));
+}
+
+async function seedMigrationTenState(
+  dataSource: DataSource,
+  dialect: MatrixDialect,
+) {
+  await dataSource.getRepository("ReserbaseOrganization").insert({
+    organizationId: "system-records-organization",
+    displayName: "System records organization",
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbasePrincipal").insert({
+    principalId: "system-records-principal",
+    kind: "principal",
+  });
+  await dataSource.getRepository("ReserbaseScopeNode").insert({
+    organizationId: "system-records-organization",
+    scopeNodeId: "system-records-scope",
+    displayName: "System records scope",
+    kind: "LOCATION",
+    parentScopeNodeId: null,
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbaseResource").insert({
+    organizationId: "system-records-organization",
+    resourceId: "system-records-resource",
+    primaryScopeNodeId: "system-records-scope",
+    displayName: "System records resource",
+    capacityState: "VALUE",
+    capacityValue: 1,
+    ownerKind: "PRINCIPAL",
+    ownerPrincipalId: "system-records-principal",
+    state: "ACTIVE",
+  });
+  await dataSource.query(
+    `CREATE TABLE ${hostMarkerTablePath(dialect)} (`
+      + `id varchar(64) PRIMARY KEY, value varchar(64) NOT NULL)`,
+  );
+  const placeholder = dialect === "postgres" ? "$1, $2" : "?, ?";
+  await dataSource.query(
+    `INSERT INTO ${hostMarkerTablePath(dialect)} (id, value) `
+      + `VALUES (${placeholder})`,
+    ["marker", dialect],
+  );
+}
+
+async function migrationTenState(
+  dataSource: DataSource,
+  dialect: MatrixDialect,
+) {
+  const resource = await dataSource.getRepository("ReserbaseResource")
+    .findOneByOrFail({
+      organizationId: "system-records-organization",
+      resourceId: "system-records-resource",
+    });
+  const markerRows = await dataSource.query(
+    `SELECT id, value FROM ${hostMarkerTablePath(dialect)} WHERE id = `
+      + (dialect === "postgres" ? "$1" : "?"),
+    ["marker"],
+  ) as Array<{ id: string; value: string }>;
+  return { markerRows, resource } as const;
 }
 
 async function namespaceMigrationNames(dataSource: DataSource) {
@@ -717,6 +862,111 @@ describe("empty-database migration matrix", () => {
         series: { bookingSeriesId: "legacy-series" },
         unlinked: { bookingSeriesId: null },
       });
+    } finally {
+      try {
+        if (dataSource?.isInitialized) {
+          await dataSource.destroy();
+        }
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
+  test.each<MatrixDialect>([
+    "postgres",
+    "mysql-database",
+    "mysql-prefix",
+    "sqlite",
+  ])("applies and reverses %s migration 11 without changing migration 10 or host state", async (dialect) => {
+    const fixture = await createDatabaseFixture(fixtureDialect(dialect));
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    );
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000010",
+        ),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await seedMigrationTenState(dataSource, dialect);
+      const stateBeforeMigrationEleven = await migrationTenState(
+        dataSource,
+        dialect,
+      );
+      const migrationTenTables = await namespacedTableNames(
+        dataSource,
+        namespace,
+      );
+      await dataSource.destroy();
+
+      dataSource = fixture.createDataSource(configuration);
+      await dataSource.initialize();
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "system_audit_entry",
+      )).resolves.toBe(true);
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "system_idempotency_record",
+      )).resolves.toBe(true);
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationEleven,
+      );
+      await expect(namespacedTableNames(dataSource, namespace)).resolves
+        .toEqual([...migrationTenTables, ...[
+          namespaceTableName(namespace, "system_audit_entry"),
+          namespaceTableName(namespace, "system_idempotency_record"),
+        ]].sort());
+
+      await dataSource.undoLastMigration();
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "system_audit_entry",
+      )).resolves.toBe(false);
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "system_idempotency_record",
+      )).resolves.toBe(false);
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationEleven,
+      );
+      await expect(namespacedTableNames(dataSource, namespace)).resolves
+        .toEqual(migrationTenTables);
+
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "system_audit_entry",
+      )).resolves.toBe(true);
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "system_idempotency_record",
+      )).resolves.toBe(true);
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationEleven,
+      );
+      await expect(namespacedTableNames(dataSource, namespace)).resolves
+        .toEqual([...migrationTenTables, ...[
+          namespaceTableName(namespace, "system_audit_entry"),
+          namespaceTableName(namespace, "system_idempotency_record"),
+        ]].sort());
     } finally {
       try {
         if (dataSource?.isInitialized) {

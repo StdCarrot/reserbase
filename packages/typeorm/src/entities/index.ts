@@ -30,11 +30,24 @@ import { createScheduleExceptionEntity } from "./schedule-exception.js";
 import { createScheduleRuleEntity } from "./schedule-rule.js";
 import { createServiceOfferingEntity } from "./service-offering.js";
 import { createServiceEntity } from "./service.js";
+import { createSystemAuditEntryEntity } from "./system-audit-entry.js";
+import { createSystemIdempotencyRecordEntity } from "./system-idempotency-record.js";
 import { createWaitlistEntryEntity } from "./waitlist-entry.js";
 import type { DatabaseNamespace } from "../namespace.js";
 
 export type { ResourceRecord } from "./resource.js";
 export type { ServiceOfferingRecord } from "./service-offering.js";
+export {
+  systemAuditEntryBaseTableName,
+  systemAuditEntryEntityName,
+  type SystemAuditEntryRecord,
+} from "./system-audit-entry.js";
+export {
+  MAX_SYSTEM_OPERATION_OUTCOME_LENGTH,
+  systemIdempotencyRecordBaseTableName,
+  systemIdempotencyRecordEntityName,
+  type SystemIdempotencyRecordRow,
+} from "./system-idempotency-record.js";
 
 export function createReserbaseEntities(
   namespace: DatabaseNamespace,
@@ -71,6 +84,8 @@ export function createReserbaseEntities(
     createResourceRequirementEligibilityEntity(namespace),
     createOfferingAssignmentPolicyEntity(namespace),
     createWaitlistEntryEntity(namespace),
+    createSystemAuditEntryEntity(namespace),
+    createSystemIdempotencyRecordEntity(namespace),
   ];
 
   Object.freeze(entities);

@@ -13,6 +13,7 @@ import {
   type IdempotencyRecord,
   type IdempotencyStore,
   type IdempotencyStoreClaimInput,
+  type OperationScope,
   type StoredIdempotencyOutcome,
   type TrustedOrganizationContext,
 } from "../src/index.js";
@@ -20,6 +21,7 @@ import {
 function compileTimePortContracts(
   auditStore: AuditStore,
   idempotencyStore: IdempotencyStore,
+  operationScope: OperationScope,
   context: TrustedOrganizationContext,
   auditInput: AuditAppendInput,
   storeClaimInput: IdempotencyStoreClaimInput,
@@ -27,16 +29,15 @@ function compileTimePortContracts(
 ): void {
   void auditStore.append(context, auditInput);
   void auditStore.list(context);
-  void idempotencyStore.claim(context, storeClaimInput);
-  void idempotencyStore.complete(context, completionInput);
+  void idempotencyStore.claim(operationScope, storeClaimInput);
+  void idempotencyStore.complete(operationScope, completionInput);
 
   // @ts-expect-error Audit entries are append-only.
   void auditStore.update(context, "audit-one", auditInput);
   // @ts-expect-error Audit entries cannot be deleted.
   void auditStore.delete(context, "audit-one");
-  void idempotencyStore.claim(context, {
-    operation: "booking.create",
-    route: "/bookings",
+  void idempotencyStore.claim(operationScope, {
+    operationId: "booking.create",
     // @ts-expect-error Persistence receives digests, not a raw idempotency key.
     key: "raw-key",
     requestValue: {},
@@ -148,17 +149,19 @@ describe("audit foundation contracts", () => {
 describe("idempotency foundation contracts", () => {
   test("defines raw claim input separately from persisted digests and times", () => {
     expectTypeOf<IdempotencyClaimInput>().toEqualTypeOf<{
-      readonly operation: string;
-      readonly route: string;
+      readonly operationId: string;
       readonly key: string;
       readonly requestValue: unknown;
     }>();
-    expectTypeOf<IdempotencyRecord>().toMatchTypeOf<{
+    expectTypeOf<Extract<
+      IdempotencyRecord,
+      { readonly operationScope: "ORGANIZATION" }
+    >>().toMatchTypeOf<{
       readonly claimId: string;
       readonly organizationId: string;
       readonly principalId: string;
-      readonly operation: string;
-      readonly route: string;
+      readonly operationScope: "ORGANIZATION";
+      readonly operationId: string;
       readonly keyDigest: string;
       readonly requestFingerprint: string;
       readonly status: "PENDING" | "COMPLETED";
@@ -177,16 +180,14 @@ describe("idempotency foundation contracts", () => {
   test("creates a frozen bounded claim input without derived fields", () => {
     const requestValue = { booking: { quantity: 2 } };
     const input = createIdempotencyClaimInput({
-      operation: "booking.create",
-      route: "/api/reserbase/v1/bookings",
+      operationId: "booking.create",
       key: "request-key",
       requestValue,
     });
     requestValue.booking.quantity = 9;
 
     expect(input).toEqual({
-      operation: "booking.create",
-      route: "/api/reserbase/v1/bookings",
+      operationId: "booking.create",
       key: "request-key",
       requestValue: { booking: { quantity: 2 } },
     });
@@ -194,29 +195,18 @@ describe("idempotency foundation contracts", () => {
     expect(Object.isFrozen(input.requestValue)).toBe(true);
   });
 
-  test("creates only bounded response data and allowlisted headers", () => {
+  test("creates only bounded transport-neutral application data", () => {
     const outcome = createStoredIdempotencyOutcome({
-      status: 201,
-      headers: {
-        "Content-Type": "application/json",
-        ETag: '"booking-one"',
-        Location: "/api/reserbase/v1/bookings/booking-one",
-      },
-      body: { bookingId: "booking-one" },
+      category: "CREATED",
+      payload: { bookingId: "booking-one" },
     });
 
     expect(outcome).toEqual({
-      status: 201,
-      headers: {
-        "content-type": "application/json",
-        etag: '"booking-one"',
-        location: "/api/reserbase/v1/bookings/booking-one",
-      },
-      body: { bookingId: "booking-one" },
+      category: "CREATED",
+      payload: { bookingId: "booking-one" },
     });
     expect(Object.isFrozen(outcome)).toBe(true);
-    expect(Object.isFrozen(outcome.headers)).toBe(true);
-    expect(Object.isFrozen(outcome.body)).toBe(true);
+    expect(Object.isFrozen(outcome.payload)).toBe(true);
   });
 
   test.each([
@@ -226,18 +216,17 @@ describe("idempotency foundation contracts", () => {
     { sessionCookie: "raw-secret" },
   ])("rejects a recursively sensitive stored outcome body %#", (body) => {
     expect(() => createStoredIdempotencyOutcome({
-      status: 201,
-      headers: { "content-type": "application/json" },
-      body,
+      category: "CREATED",
+      payload: body,
     })).toThrow(TypeError);
   });
 
   test.each([
-    { status: 99, headers: {}, body: null },
-    { status: 200, headers: { authorization: "secret" }, body: null },
-    { status: 200, headers: { "set-cookie": "secret" }, body: null },
-    { status: 200, headers: {}, body: "x".repeat(4_097) },
-    { status: 200, headers: {}, body: undefined },
+    { category: "UNKNOWN", payload: null },
+    { category: "EMPTY", payload: {} },
+    { category: "CREATED", payload: "x".repeat(4_097) },
+    { category: "CREATED", payload: undefined },
+    { category: "CREATED", payload: null, status: 201 },
   ])("rejects an unsafe stored outcome %#", (input) => {
     expect(() => createStoredIdempotencyOutcome(input as never)).toThrow(
       TypeError,
@@ -272,9 +261,8 @@ describe("credential-value key classification", () => {
         changeSummary: body,
       })).toThrow(TypeError);
       expect(() => createStoredIdempotencyOutcome({
-        status: 200,
-        headers: { "content-type": "application/json" },
-        body,
+        category: "VALUE",
+        payload: body,
       })).toThrow(TypeError);
     }
   });
@@ -298,10 +286,9 @@ describe("credential-value key classification", () => {
         changeSummary: body,
       }).changeSummary).toEqual(body);
       expect(createStoredIdempotencyOutcome({
-        status: 200,
-        headers: { "content-type": "application/json" },
-        body,
-      }).body).toEqual(body);
+        category: "VALUE",
+        payload: body,
+      }).payload).toEqual(body);
     }
   });
 });

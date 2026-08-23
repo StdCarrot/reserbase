@@ -1,5 +1,8 @@
 import type { ReserbaseInstance } from "@reserbase/core";
 
+import { CORE_OPERATION_IDS } from "./operations/core-operation-catalog.js";
+import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
+
 export interface ReserbaseDataSource {
   readonly isInitialized: boolean;
 }
@@ -9,6 +12,7 @@ export interface ReserbaseServerConfig<
 > {
   readonly core: ReserbaseInstance;
   readonly dataSource: TDataSource;
+  readonly operations?: AuthorizedCoreOperationServices;
   readonly davPath?: string;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
@@ -19,6 +23,7 @@ export interface ResolvedReserbaseServerConfig<
 > {
   readonly core: ReserbaseInstance;
   readonly dataSource: TDataSource;
+  readonly operations?: AuthorizedCoreOperationServices;
   readonly davPath: string;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
@@ -64,6 +69,16 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function hasCompleteOperations(
+  value: unknown,
+): value is AuthorizedCoreOperationServices {
+  return isObject(value)
+    && Object.keys(value).length === CORE_OPERATION_IDS.length
+    && CORE_OPERATION_IDS.every((operationId) => (
+      typeof value[operationId] === "function"
+    ));
+}
+
 export function resolveReserbaseServerConfig<
   TDataSource extends ReserbaseDataSource,
 >(
@@ -77,6 +92,10 @@ export function resolveReserbaseServerConfig<
     || typeof config.core.resolveRequestContext !== "function"
     || !isObject(config.dataSource)
     || typeof config.dataSource.isInitialized !== "boolean"
+    || (
+      config.operations !== undefined
+      && !hasCompleteOperations(config.operations)
+    )
     || (
       config.decorateResponse !== undefined
       && typeof config.decorateResponse !== "function"
@@ -92,6 +111,9 @@ export function resolveReserbaseServerConfig<
   return Object.freeze({
     core: config.core,
     dataSource: config.dataSource,
+    ...(config.operations === undefined
+      ? {}
+      : { operations: config.operations }),
     davPath: resolveDavPath(config.davPath),
     ...(config.decorateResponse === undefined
       ? {}

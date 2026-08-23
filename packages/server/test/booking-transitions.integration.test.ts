@@ -45,12 +45,26 @@ type BookingService = Readonly<{
     booking: core.BookingStartInput;
     idempotencyKey: string;
   }>): Promise<StoredOutcome>;
+  createPublic(
+    context: core.TrustedOrganizationContext,
+    input: unknown,
+  ): Promise<StoredOutcome>;
+  cancelPublic(
+    context: core.TrustedOrganizationContext,
+    input: unknown,
+  ): Promise<StoredOutcome>;
   reassign(context: core.TrustedOrganizationContext, input: Readonly<{
     auditEntryId: string;
     bookingId: string;
     idempotencyKey: string;
     reassignedInstant: string;
     replacementAllocations: readonly Allocation[];
+  }>): Promise<StoredOutcome>;
+  reject(context: core.TrustedOrganizationContext, input: Readonly<{
+    auditEntryId: string;
+    bookingId: string;
+    idempotencyKey: string;
+    rejectedInstant: string;
   }>): Promise<StoredOutcome>;
   reschedule(context: core.TrustedOrganizationContext, input: Readonly<{
     allocations: readonly Allocation[];
@@ -61,6 +75,18 @@ type BookingService = Readonly<{
     rescheduledInstant: string;
     startInstant: string;
     timeZone: string;
+  }>): Promise<StoredOutcome>;
+  complete(context: core.TrustedOrganizationContext, input: Readonly<{
+    auditEntryId: string;
+    bookingId: string;
+    completedInstant: string;
+    idempotencyKey: string;
+  }>): Promise<StoredOutcome>;
+  markNoShow(context: core.TrustedOrganizationContext, input: Readonly<{
+    auditEntryId: string;
+    bookingId: string;
+    idempotencyKey: string;
+    noShowInstant: string;
   }>): Promise<StoredOutcome>;
 }>;
 
@@ -456,7 +482,7 @@ async function createFixture() {
 }
 
 function body(outcome: StoredOutcome) {
-  return outcome.body as Readonly<Record<string, unknown>>;
+  return outcome.payload as Readonly<Record<string, unknown>>;
 }
 
 async function insertOccurrence(
@@ -487,6 +513,126 @@ async function insertOccurrence(
 }
 
 describe("transactional booking transitions", () => {
+  test("derives a booking create command from current transaction state", async () => {
+    const fixture = await createFixture();
+    await fixture.requirements.replace(
+      fixture.customer,
+      assignmentPolicy("ASSIGN_AT_HOLD"),
+      [requirement("resource", {
+        targetKind: "RESOURCE",
+        targetId: "resource-a",
+        deferredPoolCapacity: null,
+        eligibleResourceIds: [],
+      })],
+    );
+
+    const result = await fixture.service.createPublic(fixture.customer, {
+      serviceOfferingId: "offering-on-demand",
+      requestedTime: {
+        kind: "ON_DEMAND",
+        startInstant: "2026-07-20T10:00:00.000Z",
+        endInstant: "2026-07-20T11:00:00.000Z",
+        timeZone: "UTC",
+      },
+      partySize: 1,
+      participantIds: [],
+      resourceSelections: [{
+        requirementId: "resource",
+        targetKind: "RESOURCE",
+        targetId: "resource-a",
+      }],
+      idempotencyKey: "public-create",
+    });
+
+    expect(result).toMatchObject({
+      category: "CREATED",
+      payload: { status: "CONFIRMED" },
+    });
+    const row = await fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({ organizationId: "organization-a" });
+    expect(row).toMatchObject({
+      createdByPrincipalId: "customer",
+      priceSnapshot: "null",
+      serviceOfferingId: "offering-on-demand",
+    });
+    expect(JSON.parse(row.participantIds)).toEqual(["customer"]);
+    await expect(fixture.service.cancelPublic(fixture.customer, {
+      bookingId: row.bookingId,
+      reason: "public cancellation",
+      idempotencyKey: "public-cancel",
+    })).resolves.toMatchObject({ payload: { status: "CANCELLED" } });
+  });
+
+  test("creates a fixed-occurrence booking without resource requirements", async () => {
+    const fixture = await createFixture();
+
+    await expect(fixture.service.createPublic(fixture.customer, {
+      serviceOfferingId: "offering-fixed",
+      requestedTime: {
+        kind: "FIXED_OCCURRENCE",
+        occurrenceId: "occurrence-one",
+      },
+      partySize: 2,
+      participantIds: [],
+      resourceSelections: [],
+      idempotencyKey: "public-fixed-without-resources",
+    })).resolves.toMatchObject({
+      category: "CREATED",
+      payload: { status: "CONFIRMED" },
+    });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .count()).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findOneByOrFail({
+        organizationId: "organization-a",
+        occurrenceId: "occurrence-one",
+      })).resolves.toMatchObject({ reservedQuantity: 2 });
+  });
+
+  test("rejects, completes, and marks no-show through domain transitions", async () => {
+    const fixture = await createFixture();
+    await fixture.service.create(fixture.customer, {
+      auditEntryId: "audit-create-rejected",
+      booking: booking("rejected", {
+        policySnapshot: policy({ approvalRequirementId: "approval" }),
+        unmetRequirements: ["approval"],
+      }),
+      idempotencyKey: "create-rejected",
+    });
+    await expect(fixture.service.reject(fixture.manager, {
+      auditEntryId: "audit-reject",
+      bookingId: "rejected",
+      idempotencyKey: "reject",
+      rejectedInstant: "2026-07-16T00:01:00.000Z",
+    })).resolves.toMatchObject({ payload: { status: "REJECTED" } });
+
+    for (const bookingId of ["completed", "no-show"] as const) {
+      await fixture.service.create(fixture.customer, {
+        auditEntryId: `audit-create-${bookingId}`,
+        booking: booking(bookingId),
+        idempotencyKey: `create-${bookingId}`,
+      });
+    }
+    await expect(fixture.service.complete(fixture.manager, {
+      auditEntryId: "audit-complete",
+      bookingId: "completed",
+      completedInstant: "2026-07-20T11:01:00.000Z",
+      idempotencyKey: "complete",
+    })).resolves.toMatchObject({ payload: { status: "COMPLETED" } });
+    await expect(fixture.service.markNoShow(fixture.manager, {
+      auditEntryId: "audit-no-show",
+      bookingId: "no-show",
+      idempotencyKey: "no-show",
+      noShowInstant: "2026-07-20T11:01:00.000Z",
+    })).resolves.toMatchObject({ payload: { status: "NO_SHOW" } });
+
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .countBy({ bookingId: "completed" })).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .countBy({ bookingId: "no-show" })).resolves.toBe(1);
+    await expect(fixture.audit.list(fixture.customer)).resolves.toHaveLength(6);
+  });
+
   test("creates, approves, assigns, reassigns, reschedules, and changes party size", async () => {
     const fixture = await createFixture();
     const pendingApproval = booking("pending-approval", {
@@ -497,14 +643,14 @@ describe("transactional booking transitions", () => {
       auditEntryId: "audit-create-approval",
       booking: pendingApproval,
       idempotencyKey: "create-approval",
-    })).resolves.toMatchObject({ status: 201 });
+    })).resolves.toMatchObject({ category: "CREATED" });
     await expect(fixture.service.approve(fixture.manager, {
       approvedInstant: "2026-07-16T00:01:00.000Z",
       auditEntryId: "audit-approve",
       bookingId: "pending-approval",
       idempotencyKey: "approve",
       requirementId: "approval",
-    })).resolves.toMatchObject({ body: { status: "CONFIRMED" } });
+    })).resolves.toMatchObject({ payload: { status: "CONFIRMED" } });
 
     const pendingAssignment = booking("pending-assignment", {
       allocations: [],
@@ -526,7 +672,7 @@ describe("transactional booking transitions", () => {
         "resource-a",
       )],
       requirementId: "assignment",
-    })).resolves.toMatchObject({ body: { status: "CONFIRMED" } });
+    })).resolves.toMatchObject({ payload: { status: "CONFIRMED" } });
 
     await expect(fixture.service.reassign(fixture.manager, {
       auditEntryId: "audit-reassign",
@@ -538,7 +684,7 @@ describe("transactional booking transitions", () => {
         "resource-b",
       )],
     })).resolves.toMatchObject({
-      body: { allocationIds: ["pending-assignment-reassigned"] },
+      payload: { allocationIds: ["pending-assignment-reassigned"] },
     });
 
     await expect(fixture.service.reschedule(fixture.manager, {
@@ -557,7 +703,7 @@ describe("transactional booking transitions", () => {
       startInstant: "2026-07-21T10:00:00.000Z",
       timeZone: "UTC",
     })).resolves.toMatchObject({
-      body: { startInstant: "2026-07-21T10:00:00.000Z" },
+      payload: { startInstant: "2026-07-21T10:00:00.000Z" },
     });
 
     for (const [partySize, quantity, key, changedInstant] of [
@@ -770,7 +916,7 @@ describe("transactional booking transitions", () => {
       }),
       idempotencyKey: "configured-hold",
     });
-    expect(created).toMatchObject({ body: { status: "CONFIRMED" } });
+    expect(created).toMatchObject({ payload: { status: "CONFIRMED" } });
     await expect(fixture.dataSource.getRepository("ReserbaseBooking")
       .findOneByOrFail({ bookingId: "configured-hold" })).resolves.toMatchObject({
       status: "CONFIRMED",
@@ -856,7 +1002,7 @@ describe("transactional booking transitions", () => {
         ),
       ],
       requirementId: "approval",
-    })).resolves.toMatchObject({ body: { status: "CONFIRMED" } });
+    })).resolves.toMatchObject({ payload: { status: "CONFIRMED" } });
     await expect(fixture.dataSource.getRepository("ReserbaseBooking")
       .findOneByOrFail({ bookingId: "configured-deferred" })).resolves.toMatchObject({
       status: "CONFIRMED",
@@ -1003,7 +1149,7 @@ describe("transactional booking transitions", () => {
       bookingId: "manager-approval",
       idempotencyKey: "manager-rule-manager",
       requirementId: "approval",
-    })).resolves.toMatchObject({ body: { status: "CONFIRMED" } });
+    })).resolves.toMatchObject({ payload: { status: "CONFIRMED" } });
     await expect(fixture.service.approve(fixture.manager, {
       approvedInstant: "2026-07-16T00:01:00.000Z",
       auditEntryId: "audit-employee-rule-manager",
@@ -1017,7 +1163,7 @@ describe("transactional booking transitions", () => {
       bookingId: "employee-approval",
       idempotencyKey: "employee-rule-employee",
       requirementId: "approval",
-    })).resolves.toMatchObject({ body: { status: "CONFIRMED" } });
+    })).resolves.toMatchObject({ payload: { status: "CONFIRMED" } });
   });
 
   test("revalidates configured replacements and confines party-size changes", async () => {
@@ -1164,7 +1310,7 @@ describe("transactional booking transitions", () => {
       startInstant: "2026-07-21T10:00:00.000Z",
       timeZone: "UTC",
     })).resolves.toMatchObject({
-      body: {
+      payload: {
         allocationIds: ["participant-reschedule-retained"],
         status: "CONFIRMED",
       },
@@ -1236,7 +1382,7 @@ describe("transactional booking transitions", () => {
         "resource-a",
       )],
       requirementId: "resource",
-    })).resolves.toMatchObject({ body: { status: "CONFIRMED" } });
+    })).resolves.toMatchObject({ payload: { status: "CONFIRMED" } });
   });
 
   test("does not satisfy payment through the assignment operation", async () => {
@@ -1381,7 +1527,7 @@ describe("transactional booking transitions", () => {
         idempotencyKey: "participant-party-size",
         partySize: 2,
       },
-    )).resolves.toMatchObject({ body: { partySize: 2 } });
+    )).resolves.toMatchObject({ payload: { partySize: 2 } });
     await expect(participantFixture.service.cancel(
       participantFixture.customer,
       {
@@ -1391,7 +1537,7 @@ describe("transactional booking transitions", () => {
         idempotencyKey: "participant-cancel",
         reason: null,
       },
-    )).resolves.toMatchObject({ body: { status: "CANCELLED" } });
+    )).resolves.toMatchObject({ payload: { status: "CANCELLED" } });
   });
 
   test("rejects closed and outside-window fixed-occurrence creation", async () => {
@@ -1549,7 +1695,7 @@ describe("transactional booking transitions", () => {
       rescheduledInstant: "2026-07-16T00:01:00.000Z",
       startInstant: "2026-07-21T10:00:00.000Z",
       timeZone: "UTC",
-    })).resolves.toMatchObject({ body: { status: "PENDING" } });
+    })).resolves.toMatchObject({ payload: { status: "PENDING" } });
     await expect(fixture.service.changePartySize(fixture.customer, {
       allocations: [configuredAllocation(
         "deferred-edit-resized",
@@ -1565,7 +1711,7 @@ describe("transactional booking transitions", () => {
       changedInstant: "2026-07-16T00:02:00.000Z",
       idempotencyKey: "deferred-edit-party-size",
       partySize: 2,
-    })).resolves.toMatchObject({ body: { partySize: 2, status: "PENDING" } });
+    })).resolves.toMatchObject({ payload: { partySize: 2, status: "PENDING" } });
     await expect(fixture.dataSource.getRepository("ReserbaseBooking")
       .findOneByOrFail({ bookingId: "deferred-edit" })).resolves.toMatchObject({
       unmetRequirements: JSON.stringify(["approval", "resource"]),
@@ -1606,7 +1752,7 @@ describe("transactional booking transitions", () => {
       rescheduledInstant: "2026-07-16T00:01:00.000Z",
       startInstant: "2026-07-21T10:00:00.000Z",
       timeZone: "UTC",
-    })).resolves.toMatchObject({ body: { status: "PENDING" } });
+    })).resolves.toMatchObject({ payload: { status: "PENDING" } });
     await expect(fixture.service.changePartySize(fixture.customer, {
       allocations: [],
       auditEntryId: "audit-manual-edit-party-size",
@@ -1614,7 +1760,7 @@ describe("transactional booking transitions", () => {
       changedInstant: "2026-07-16T00:02:00.000Z",
       idempotencyKey: "manual-edit-party-size",
       partySize: 2,
-    })).resolves.toMatchObject({ body: { partySize: 2, status: "PENDING" } });
+    })).resolves.toMatchObject({ payload: { partySize: 2, status: "PENDING" } });
     await expect(fixture.dataSource.getRepository("ReserbaseBooking")
       .findOneByOrFail({ bookingId: "manual-edit" })).resolves.toMatchObject({
       unmetRequirements: JSON.stringify(["resource"]),

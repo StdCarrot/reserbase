@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  createOrganizationOperationScope,
   requireOrganizationContext,
   resolveInheritedPolicy,
   type IdempotencyStoreClaimInput,
@@ -356,8 +357,7 @@ function idempotencyInput(
 ): IdempotencyStoreClaimInput {
   return Object.freeze({
     claimId: `claim-${organizationId}`,
-    operation: "stage-one.create",
-    route: "/stage-one/resources",
+    operationId: "stage-one.create",
     keyDigest: createHash("sha256").update("shared-raw-key").digest("hex"),
     requestFingerprint,
     retentionSeconds: 86_400,
@@ -541,16 +541,16 @@ async function seedSharedFamilies(fixture: StageOneFixture) {
     );
     idempotencyInputs.set(activeContext.organizationId, input);
     const idempotency = createTypeOrmIdempotencyRepository(dataSource);
-    await expect(idempotency.claim(activeContext, input)).resolves.toEqual({
+    const operationScope = createOrganizationOperationScope(activeContext);
+    await expect(idempotency.claim(operationScope, input)).resolves.toEqual({
       state: "STARTED",
       claimId: input.claimId,
     });
-    await idempotency.complete(activeContext, {
+    await idempotency.complete(operationScope, {
       claimId: input.claimId,
       outcome: {
-        status: 201,
-        headers: { "content-type": "application/json" },
-        body: { marker },
+        category: "CREATED",
+        payload: { marker },
       },
     });
   }
@@ -739,11 +739,11 @@ function tenantContract(fixture: StageOneFixture, name: string) {
             throw new Error("Expected a seeded idempotency input.");
           }
           const claim = await createTypeOrmIdempotencyRepository(dataSource)
-            .claim(activeContext, input);
+            .claim(createOrganizationOperationScope(activeContext), input);
           if (claim.state !== "REPLAY") {
             return null;
           }
-          const body = claim.outcome.body as Readonly<{ marker?: unknown }>;
+          const body = claim.outcome.payload as Readonly<{ marker?: unknown }>;
           return {
             organizationId: activeContext.organizationId,
             identifier: "idempotency-shared",
@@ -917,34 +917,42 @@ async function verifyOperationalPersistence(fixture: StageOneFixture) {
   const rawKey = "stage-one-operational-key";
   const input = {
     claimId: "claim-operational-a",
-    operation: "stage-one.verify",
-    route: "/stage-one/verify",
+    operationId: "stage-one.verify",
     keyDigest: createHash("sha256").update(rawKey).digest("hex"),
     requestFingerprint: createHash("sha256").update("request-one").digest("hex"),
     retentionSeconds: 86_400,
   } satisfies IdempotencyStoreClaimInput;
-  await expect(idempotency.claim(contextA, input)).resolves.toEqual({
+  const scopeA = createOrganizationOperationScope(contextA);
+  await expect(idempotency.claim(scopeA, input)).resolves.toEqual({
     claimId: input.claimId,
     state: "STARTED",
   });
   const outcome = {
-    status: 201,
-    headers: { "content-type": "application/json" },
-    body: { resourceId: "resource-shared" },
+    category: "CREATED" as const,
+    payload: { resourceId: "resource-shared" },
   } as const;
-  await expect(idempotency.complete(contextA, {
+  await expect(idempotency.complete(scopeA, {
     claimId: input.claimId,
     outcome,
   })).resolves.toEqual(outcome);
-  await expect(idempotency.claim(contextA, input)).resolves.toEqual({
+  await expect(idempotency.claim(scopeA, input)).resolves.toEqual({
     outcome,
     state: "REPLAY",
   });
-  await expect(idempotency.claim(contextA, {
+  await expect(idempotency.claim(scopeA, {
     ...input,
     claimId: "claim-operational-conflict",
     requestFingerprint: createHash("sha256").update("request-two").digest("hex"),
   })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+
+  await expect(idempotency.claim(scopeA, {
+    ...input,
+    claimId: "claim-operational-route-hint",
+    route: "/stage-one/verify-alternate",
+  } as IdempotencyStoreClaimInput & { route: string })).resolves.toEqual({
+    outcome,
+    state: "REPLAY",
+  });
 
   const independentClaims = [
     {
@@ -960,20 +968,15 @@ async function verifyOperationalPersistence(fixture: StageOneFixture) {
       input: {
         ...input,
         claimId: "claim-operational-operation",
-        operation: "stage-one.verify-alternate",
-      },
-    },
-    {
-      context: contextA,
-      input: {
-        ...input,
-        claimId: "claim-operational-route",
-        route: "/stage-one/verify-alternate",
+        operationId: "stage-one.verify-alternate",
       },
     },
   ] as const;
   for (const claim of independentClaims) {
-    await expect(idempotency.claim(claim.context, claim.input)).resolves.toEqual({
+    await expect(idempotency.claim(
+      createOrganizationOperationScope(claim.context),
+      claim.input,
+    )).resolves.toEqual({
       claimId: claim.input.claimId,
       state: "STARTED",
     });
@@ -988,7 +991,7 @@ async function verifyOperationalPersistence(fixture: StageOneFixture) {
     .find({
       where: operationalClaimIds.map((claimId) => ({ claimId })),
     });
-  expect(operationalRows).toHaveLength(5);
+  expect(operationalRows).toHaveLength(4);
   const scopeTuples = operationalRows.map((row) => ({
     claimId: row.claimId as string,
     keyDigest: row.keyDigest as string,
@@ -1002,27 +1005,26 @@ async function verifyOperationalPersistence(fixture: StageOneFixture) {
     row.organizationId,
     row.principalId,
     row.operation,
-    row.route,
     row.keyDigest,
-  ]) as string)).size).toBe(5);
+  ]) as string)).size).toBe(4);
   expect(scopeTuples).toEqual([
     {
       claimId: "claim-operational-a",
       keyDigest: input.keyDigest,
-      operation: input.operation,
+      operation: input.operationId,
       organizationId: "organization-a",
       principalId: "principal-shared",
       requestFingerprint: input.requestFingerprint,
-      route: input.route,
+      route: input.operationId,
     },
     {
       claimId: "claim-operational-b",
       keyDigest: input.keyDigest,
-      operation: input.operation,
+      operation: input.operationId,
       organizationId: "organization-b",
       principalId: "principal-shared",
       requestFingerprint: input.requestFingerprint,
-      route: input.route,
+      route: input.operationId,
     },
     {
       claimId: "claim-operational-operation",
@@ -1031,25 +1033,16 @@ async function verifyOperationalPersistence(fixture: StageOneFixture) {
       organizationId: "organization-a",
       principalId: "principal-shared",
       requestFingerprint: input.requestFingerprint,
-      route: input.route,
+      route: "stage-one.verify-alternate",
     },
     {
       claimId: "claim-operational-principal",
       keyDigest: input.keyDigest,
-      operation: input.operation,
+      operation: input.operationId,
       organizationId: "organization-a",
       principalId: "principal-customer",
       requestFingerprint: input.requestFingerprint,
-      route: input.route,
-    },
-    {
-      claimId: "claim-operational-route",
-      keyDigest: input.keyDigest,
-      operation: input.operation,
-      organizationId: "organization-a",
-      principalId: "principal-shared",
-      requestFingerprint: input.requestFingerprint,
-      route: "/stage-one/verify-alternate",
+      route: input.operationId,
     },
   ]);
 

@@ -38,6 +38,35 @@ const instructorId = "instructor";
 const mathOfferingId = "math-offering";
 const createdInstant = "2026-07-16T00:00:00.000Z";
 
+function futureMonday() {
+  const value = new Date();
+  value.setUTCHours(0, 0, 0, 0);
+  const daysUntilMonday = (8 - value.getUTCDay()) % 7 || 7;
+  value.setUTCDate(value.getUTCDate() + daysUntilMonday + 7);
+  return value;
+}
+
+function dateAfterWeeks(base: Date, weeks: number) {
+  const value = new Date(base);
+  value.setUTCDate(value.getUTCDate() + weeks * 7);
+  return value;
+}
+
+function localDate(value: Date) {
+  return value.toISOString().slice(0, 10);
+}
+
+const firstEvidenceDate = futureMonday();
+const evidenceWeekOffsets = [0, 1, 2, 3, 4, 5, 8, 9, 10] as const;
+export const academyEvidenceDates = Object.freeze({
+  localDates: Object.freeze(evidenceWeekOffsets.map((weeks) => (
+    localDate(dateAfterWeeks(firstEvidenceDate, weeks))
+  ))),
+  occurrenceStarts: Object.freeze(evidenceWeekOffsets.map((weeks) => (
+    `${localDate(dateAfterWeeks(firstEvidenceDate, weeks))}T10:00:00.000Z`
+  ))),
+});
+
 type Subject = "math" | "science";
 
 type SeriesFragmentCounts = Readonly<{
@@ -160,9 +189,9 @@ function exceptionSchedule() {
       intervals: [{ startTime: "10:00", endTime: "11:00" }],
     }],
     exceptions: [
-      { localDate: "2026-07-20", intervals: [] },
+      { localDate: academyEvidenceDates.localDates[0]!, intervals: [] },
       {
-        localDate: "2026-07-27",
+        localDate: academyEvidenceDates.localDates[1]!,
         intervals: [{ startTime: "13:00", endTime: "14:00" }],
       },
     ],
@@ -191,17 +220,7 @@ function offeringId(subject: Subject) {
 }
 
 function occurrenceStart(index: number) {
-  return [
-    "2026-07-20T10:00:00.000Z",
-    "2026-07-27T10:00:00.000Z",
-    "2026-08-03T10:00:00.000Z",
-    "2026-08-10T10:00:00.000Z",
-    "2026-08-17T10:00:00.000Z",
-    "2026-08-24T10:00:00.000Z",
-    "2026-09-14T10:00:00.000Z",
-    "2026-09-21T10:00:00.000Z",
-    "2026-09-28T10:00:00.000Z",
-  ][index - 1]!;
+  return academyEvidenceDates.occurrenceStarts[index - 1]!;
 }
 
 function addMinutes(instant: string, minutes: number) {
@@ -210,7 +229,7 @@ function addMinutes(instant: string, minutes: number) {
 
 function plan(
   bookingSeriesId: string,
-  firstLocalDate = "2026-07-20",
+  firstLocalDate = academyEvidenceDates.localDates[0]!,
 ) {
   return createWeeklyBookingSeriesPlan({
     organizationId,
@@ -798,7 +817,7 @@ export async function createAcademyFixture(): Promise<AcademyFixture> {
       return Object.freeze({
         occurrenceId: String(row.occurrenceId),
         serviceOfferingId: String(row.serviceOfferingId),
-        status: String((result.body as Readonly<Record<string, unknown>>).status),
+        status: String((result.payload as Readonly<Record<string, unknown>>).status),
       });
     },
     async enrollOtherOrganization(targetOccurrenceId): Promise<never> {
@@ -861,15 +880,15 @@ export async function createAcademyFixture(): Promise<AcademyFixture> {
       );
       const closed = calculateScheduleAvailability({
         schedule: replacementSchedule,
-        startLocalDate: "2026-07-20",
-        endLocalDate: "2026-07-20",
+        startLocalDate: academyEvidenceDates.localDates[0]!,
+        endLocalDate: academyEvidenceDates.localDates[0]!,
         durationMinutes: 60,
         nowInstant: createdInstant,
       });
       const moved = calculateScheduleAvailability({
         schedule: replacementSchedule,
-        startLocalDate: "2026-07-27",
-        endLocalDate: "2026-07-27",
+        startLocalDate: academyEvidenceDates.localDates[1]!,
+        endLocalDate: academyEvidenceDates.localDates[1]!,
         durationMinutes: 60,
         nowInstant: createdInstant,
       });
@@ -903,7 +922,10 @@ export async function createAcademyFixture(): Promise<AcademyFixture> {
           }
         },
       });
-      const series = plan("retry-series", "2026-09-14");
+      const series = plan(
+        "retry-series",
+        academyEvidenceDates.localDates[6]!,
+      );
       await retryService.create(customer, createInput(series, [
         "math-occurrence-7",
         "math-occurrence-8",

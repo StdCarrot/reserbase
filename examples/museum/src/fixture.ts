@@ -26,8 +26,14 @@ import { DataSource } from "typeorm";
 const organizationId = "organization-a";
 const scopeNodeId = "museum";
 const customerId = "customer";
-const fixedStart = "2026-07-20T10:00:00.000Z";
-const fixedEnd = "2026-07-20T11:00:00.000Z";
+const evidenceDate = (() => {
+  const value = new Date();
+  value.setUTCHours(0, 0, 0, 0);
+  value.setUTCDate(value.getUTCDate() + 14);
+  return value.toISOString().slice(0, 10);
+})();
+const fixedStart = `${evidenceDate}T10:00:00.000Z`;
+const fixedEnd = `${evidenceDate}T11:00:00.000Z`;
 const createdInstant = "2026-07-16T00:00:00.000Z";
 
 type FixedKind = "finite" | "unlimited";
@@ -107,7 +113,7 @@ function policy() {
 }
 
 function status(outcome: StoredIdempotencyOutcome) {
-  return String((outcome.body as Readonly<Record<string, unknown>>).status);
+  return String((outcome.payload as Readonly<Record<string, unknown>>).status);
 }
 
 function occurrenceId(kind: FixedKind) {
@@ -442,11 +448,11 @@ export async function createMuseumFixture(): Promise<MuseumFixture> {
     },
     reserveFixed,
     async reserveFlexible(kind, bookingId, quantity, localTime) {
-      const start = `2026-07-20T${localTime}:00.000Z`;
+      const start = `${evidenceDate}T${localTime}:00.000Z`;
       const candidates = calculateScheduleAvailability({
         schedule: admissionSchedule(),
-        startLocalDate: "2026-07-20",
-        endLocalDate: "2026-07-20",
+        startLocalDate: evidenceDate,
+        endLocalDate: evidenceDate,
         durationMinutes: 60,
         nowInstant: createdInstant,
       });

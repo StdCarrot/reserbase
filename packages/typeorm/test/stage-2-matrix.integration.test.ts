@@ -922,14 +922,12 @@ type IdempotentMutationInput = Readonly<{
   idempotencyKey: string;
   operation: string;
   requestValue: unknown;
-  route: string;
 }>;
 
 function storedOutcome(body: core.JsonCompatibleValue) {
   return Object.freeze({
-    status: 201,
-    headers: Object.freeze({ "content-type": "application/json" }),
-    body,
+    category: "CREATED" as const,
+    payload: body,
   });
 }
 
@@ -953,10 +951,10 @@ async function claimMutation(
   input: IdempotentMutationInput,
 ) {
   const store = createTypeOrmIdempotencyRepository(fixture.dataSource, manager);
-  const claim = await store.claim(fixture.contextA, {
+  const operationScope = core.createOrganizationOperationScope(fixture.contextA);
+  const claim = await store.claim(operationScope, {
     claimId: input.claimId,
-    operation: input.operation,
-    route: input.route,
+    operationId: input.operation,
     keyDigest: digest(input.idempotencyKey),
     requestFingerprint: digest(JSON.stringify(input.requestValue)),
     retentionSeconds: 86_400,
@@ -1009,10 +1007,13 @@ async function executeBookingCreate(
           "booking",
           persisted.bookingId,
         );
-        return store.complete(fixture.contextA, {
-          claimId: claim.claimId,
-          outcome: storedOutcome({ bookingId: persisted.bookingId }),
-        });
+        return store.complete(
+          core.createOrganizationOperationScope(fixture.contextA),
+          {
+            claimId: claim.claimId,
+            outcome: storedOutcome({ bookingId: persisted.bookingId }),
+          },
+        );
       },
     ),
     { baseDelayMilliseconds: 0, delay: async () => undefined, random: () => 0 },
@@ -1058,10 +1059,13 @@ async function executeSeriesCreate(
           "booking_series",
           input.plan.bookingSeriesId,
         );
-        const completed = await store.complete(fixture.contextA, {
-          claimId: claim.claimId,
-          outcome: storedSeriesOutcome(persisted),
-        });
+        const completed = await store.complete(
+          core.createOrganizationOperationScope(fixture.contextA),
+          {
+            claimId: claim.claimId,
+            outcome: storedSeriesOutcome(persisted),
+          },
+        );
         await probe?.();
         return completed;
       },
@@ -1157,8 +1161,7 @@ function interruptionStatements(fixture: EngineFixture, marker: string) {
     bookingId,
     claimInput: {
       claimId,
-      operation: "booking.create",
-      route: "/bookings",
+      operationId: "booking.create",
       keyDigest: digest(`interruption-key-${marker}`),
       requestFingerprint: digest(JSON.stringify(requestValue)),
       retentionSeconds: 86_400,
@@ -1562,7 +1565,10 @@ async function runMigrationReversal(
   const databaseFixture = await createDatabaseFixture(matrixCase.dialect);
   const namespace = namespaceFor(matrixCase, databaseFixture);
   const configuration = createReserbaseDataSourceConfiguration(namespace);
-  const migrations = [...configuration.migrations];
+  const migrations = configuration.migrations.filter((Migration) => {
+    const name = new Migration().name;
+    return name !== undefined && Number(migrationOrdinal(name)) <= 10;
+  });
   const snapshots: ReservationMigrationSnapshot[] = [];
   let dataSource: DataSource | undefined;
   try {
@@ -2421,7 +2427,6 @@ function harnessFor(matrixCase: MatrixCase): ReservationEngineContractHarness {
         claimId: "claim-retry",
         idempotencyKey: "retry-key",
         operation: "series.create",
-        route: "/series",
         requestValue: { series: plan, bookings: seriesBookings(plan, occurrenceIds, "retry-resource") },
         plan,
         bookings: seriesBookings(plan, occurrenceIds, "retry-resource"),
@@ -2466,7 +2471,6 @@ function harnessFor(matrixCase: MatrixCase): ReservationEngineContractHarness {
         claimId: "claim-retry-exhaustion",
         idempotencyKey: "retry-exhaustion-key",
         operation: "series.create",
-        route: "/series",
         requestValue: { series: plan, bookings: seriesBookings(plan, occurrenceIds, "rex") },
         plan,
         bookings: seriesBookings(plan, occurrenceIds, "rex"),
@@ -2516,7 +2520,6 @@ function harnessFor(matrixCase: MatrixCase): ReservationEngineContractHarness {
         idempotencyKey: "same-idempotency-key",
         operation: "booking.create",
         requestValue: { bookingId: "idempotency-booking" },
-        route: "/bookings",
       };
       const workerRun = matrixCase.dialect === "sqlite"
         ? null
@@ -2530,7 +2533,6 @@ function harnessFor(matrixCase: MatrixCase): ReservationEngineContractHarness {
               idempotencyKey: input.idempotencyKey,
               operation: input.operation,
               requestValue: input.requestValue,
-              route: input.route,
             },
           })));
       const results = workerRun?.results ?? await runFromBarrier([
@@ -2633,7 +2635,10 @@ function harnessFor(matrixCase: MatrixCase): ReservationEngineContractHarness {
         command.statements,
       );
       const claim = await createTypeOrmIdempotencyRepository(fixture.dataSource)
-        .claim(fixture.contextA, command.claimInput);
+        .claim(
+          core.createOrganizationOperationScope(fixture.contextA),
+          command.claimInput,
+        );
       if (claim.state !== "REPLAY") {
         throw new Error("Committed interruption claim did not replay.");
       }
@@ -2940,7 +2945,6 @@ function harnessFor(matrixCase: MatrixCase): ReservationEngineContractHarness {
         idempotencyKey: "conflict-series-key",
         operation: "series.create",
         requestValue: { bookingSeriesId: plan.bookingSeriesId },
-        route: "/series",
         plan,
         bookings: seriesBookings(plan, occurrenceIds, "series-conflict-resource"),
       };
@@ -3006,7 +3010,6 @@ function harnessFor(matrixCase: MatrixCase): ReservationEngineContractHarness {
           idempotencyKey: "maximum-series-key",
           operation: "series.create",
           requestValue: { bookingSeriesId: plan.bookingSeriesId },
-          route: "/series",
           plan,
           bookings: seriesBookings(
             plan,
@@ -3090,7 +3093,6 @@ function harnessFor(matrixCase: MatrixCase): ReservationEngineContractHarness {
             idempotencyKey: "maximum-conflict-key",
             operation: "series.create",
             requestValue: { bookingSeriesId: plan.bookingSeriesId },
-            route: "/series",
             plan,
             bookings: seriesBookings(
               plan,

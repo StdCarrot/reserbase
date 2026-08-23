@@ -204,7 +204,7 @@ function dstSchedule(
 }
 
 function outcomeBody(outcome: StoredIdempotencyOutcome) {
-  return outcome.body as Readonly<Record<string, unknown>>;
+  return outcome.payload as Readonly<Record<string, unknown>>;
 }
 
 export async function createMeetingRoomFixture(): Promise<MeetingRoomFixture> {

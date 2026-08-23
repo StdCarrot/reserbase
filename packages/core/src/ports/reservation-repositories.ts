@@ -28,6 +28,7 @@ import {
 import type { Schedule } from "../scheduling/schedule.js";
 import { requireIdentifier } from "../tenancy/write-input.js";
 import {
+  requireCreatedWaitlistEntry,
   requireCreatedWaitlistTarget,
   type WaitlistEntry,
   type WaitlistPromotionClaimResult,
@@ -246,6 +247,72 @@ export interface WaitlistPromotionClaimByIdInput
 
 const createdWaitlistPromotionClaimInputs = new WeakSet<object>();
 const createdWaitlistPromotionClaimByIdInputs = new WeakSet<object>();
+const createdWaitlistLeaveCompareAndSetInputs = new WeakSet<object>();
+
+export interface WaitlistLeaveCompareAndSetInput {
+  readonly expectedState: "WAITING" | "OFFERED";
+  readonly expectedUpdatedAt: UtcInstant;
+  readonly removedEntry: WaitlistEntry;
+}
+
+export function createWaitlistLeaveCompareAndSetInput(
+  value: WaitlistLeaveCompareAndSetInput,
+): WaitlistLeaveCompareAndSetInput {
+  const snapshot = snapshotPlainRecord(
+    value,
+    "Waitlist leave compare-and-set input",
+  );
+  const keys = Object.keys(snapshot);
+  if (
+    keys.length !== 3
+    || !Object.hasOwn(snapshot, "expectedState")
+    || !Object.hasOwn(snapshot, "expectedUpdatedAt")
+    || !Object.hasOwn(snapshot, "removedEntry")
+  ) {
+    throw new TypeError(
+      "Waitlist leave compare-and-set input has invalid fields.",
+    );
+  }
+  if (snapshot.expectedState !== "WAITING" && snapshot.expectedState !== "OFFERED") {
+    throw new TypeError("Waitlist leave compare-and-set state is invalid.");
+  }
+  const expectedUpdatedAt = requireUtcInstant(snapshot.expectedUpdatedAt);
+  const removedEntry = requireCreatedWaitlistEntry(
+    snapshot.removedEntry as WaitlistEntry,
+  );
+  if (removedEntry.state !== "REMOVED") {
+    throw new TypeError(
+      "Waitlist leave compare-and-set entry must be removed.",
+    );
+  }
+  if (removedEntry.updatedAt < expectedUpdatedAt) {
+    throw new TypeError(
+      "Waitlist leave compare-and-set timestamps are invalid.",
+    );
+  }
+  const input = Object.freeze<WaitlistLeaveCompareAndSetInput>({
+    expectedState: snapshot.expectedState,
+    expectedUpdatedAt,
+    removedEntry,
+  });
+  createdWaitlistLeaveCompareAndSetInputs.add(input);
+  return input;
+}
+
+export function requireCreatedWaitlistLeaveCompareAndSetInput(
+  value: WaitlistLeaveCompareAndSetInput,
+): WaitlistLeaveCompareAndSetInput {
+  if (
+    typeof value !== "object"
+    || value === null
+    || !createdWaitlistLeaveCompareAndSetInputs.has(value)
+  ) {
+    throw new TypeError(
+      "Waitlist leave compare-and-set input must be created by its factory.",
+    );
+  }
+  return value;
+}
 
 function waitlistPromotionClaimFields(value: unknown) {
   const snapshot = snapshotPlainRecord(value, "Waitlist promotion claim input");
@@ -336,4 +403,8 @@ export interface WaitlistRepository {
     context: TrustedOrganizationContext,
     input: WaitlistPromotionClaimByIdInput,
   ): Promise<WaitlistPromotionClaimResult | null>;
+  compareAndSetRemoved(
+    context: TrustedOrganizationContext,
+    input: WaitlistLeaveCompareAndSetInput,
+  ): Promise<WaitlistEntry | null>;
 }

@@ -4,6 +4,7 @@ import {
   type ReserbaseServerConfig,
   type ResolvedReserbaseServerConfig,
 } from "./config.js";
+import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
 
 export interface ReserbaseServerInstance<
   TDataSource extends ReserbaseDataSource = ReserbaseDataSource,
@@ -11,6 +12,7 @@ export interface ReserbaseServerInstance<
   readonly config: ResolvedReserbaseServerConfig<TDataSource>;
   readonly core: ResolvedReserbaseServerConfig<TDataSource>["core"];
   readonly dataSource: TDataSource;
+  readonly operations?: AuthorizedCoreOperationServices;
   handle(request: Request): Promise<Response>;
 }
 
@@ -74,6 +76,9 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     config,
     core: config.core,
     dataSource: config.dataSource,
+    ...(config.operations === undefined
+      ? {}
+      : { operations: config.operations }),
     async handle(request: Request) {
       const pathname = new URL(request.url).pathname;
       const isDavRequest = isDavPath(pathname, config.davPath)

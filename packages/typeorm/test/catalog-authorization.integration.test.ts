@@ -79,6 +79,18 @@ function namespaceFor(
   });
 }
 
+function createCatalogAuthorizationConfiguration(
+  namespace: ReturnType<typeof createDatabaseNamespace>,
+) {
+  const configuration = createReserbaseDataSourceConfiguration(namespace);
+  return {
+    ...configuration,
+    migrations: configuration.migrations.filter(({ name }) => (
+      !name.endsWith("0000000000011")
+    )),
+  };
+}
+
 async function createFixture(mode: typeof modes[number]) {
   const dialect = mode === "PostgreSQL schema"
     ? "postgres"
@@ -88,7 +100,7 @@ async function createFixture(mode: typeof modes[number]) {
   const fixture = await createDatabaseFixture(dialect);
   const namespace = namespaceFor(mode, fixture.namespaceDatabaseName);
   const dataSource = fixture.createDataSource(
-    createReserbaseDataSourceConfiguration(namespace),
+    createCatalogAuthorizationConfiguration(namespace),
   );
   await dataSource.initialize();
   await dataSource.runMigrations();
@@ -1233,7 +1245,7 @@ describe("catalog authorization persistence", () => {
           : "sqlite";
       const fixture = await createDatabaseFixture(dialect);
       const namespace = namespaceFor(mode, fixture.namespaceDatabaseName);
-      const fullConfiguration = createReserbaseDataSourceConfiguration(namespace);
+      const fullConfiguration = createCatalogAuthorizationConfiguration(namespace);
       let stageTwoDataSource: DataSource | undefined;
       let dataSource: DataSource | undefined;
       try {
@@ -1330,7 +1342,7 @@ describe("catalog authorization persistence", () => {
     async () => {
       const fixture = await createDatabaseFixture("sqlite");
       const namespace = namespaceFor("SQLite prefix", fixture.namespaceDatabaseName);
-      const fullConfiguration = createReserbaseDataSourceConfiguration(namespace);
+      const fullConfiguration = createCatalogAuthorizationConfiguration(namespace);
       let dataSource: DataSource | undefined;
       try {
         dataSource = fixture.createDataSource({
@@ -1364,7 +1376,7 @@ describe("catalog authorization persistence", () => {
     async () => {
       const fixture = await createDatabaseFixture("sqlite");
       const namespace = namespaceFor("SQLite prefix", fixture.namespaceDatabaseName);
-      const fullConfiguration = createReserbaseDataSourceConfiguration(namespace);
+      const fullConfiguration = createCatalogAuthorizationConfiguration(namespace);
       let dataSource: DataSource | undefined;
       try {
         dataSource = fixture.createDataSource({
@@ -1399,7 +1411,7 @@ describe("catalog authorization persistence", () => {
     async (direction) => {
       const fixture = await createDatabaseFixture("sqlite");
       const namespace = namespaceFor("SQLite prefix", fixture.namespaceDatabaseName);
-      const fullConfiguration = createReserbaseDataSourceConfiguration(namespace);
+      const fullConfiguration = createCatalogAuthorizationConfiguration(namespace);
       let dataSource: DataSource | undefined;
       try {
         dataSource = fixture.createDataSource({
@@ -1440,7 +1452,7 @@ describe("catalog authorization persistence", () => {
     async (direction) => {
       const fixture = await createDatabaseFixture("sqlite");
       const namespace = namespaceFor("SQLite prefix", fixture.namespaceDatabaseName);
-      const fullConfiguration = createReserbaseDataSourceConfiguration(namespace);
+      const fullConfiguration = createCatalogAuthorizationConfiguration(namespace);
       let dataSource: DataSource | undefined;
       try {
         dataSource = fixture.createDataSource({
@@ -1485,7 +1497,7 @@ describe("catalog authorization persistence", () => {
     async (direction) => {
       const fixture = await createDatabaseFixture("sqlite");
       const namespace = namespaceFor("SQLite prefix", fixture.namespaceDatabaseName);
-      const fullConfiguration = createReserbaseDataSourceConfiguration(namespace);
+      const fullConfiguration = createCatalogAuthorizationConfiguration(namespace);
       let dataSource: DataSource | undefined;
       try {
         dataSource = fixture.createDataSource({
@@ -1527,7 +1539,7 @@ describe("catalog authorization persistence", () => {
     async (direction) => {
       const fixture = await createDatabaseFixture("sqlite");
       const namespace = namespaceFor("SQLite prefix", fixture.namespaceDatabaseName);
-      const fullConfiguration = createReserbaseDataSourceConfiguration(namespace);
+      const fullConfiguration = createCatalogAuthorizationConfiguration(namespace);
       let dataSource: DataSource | undefined;
       try {
         dataSource = fixture.createDataSource({
@@ -1569,7 +1581,7 @@ describe("catalog authorization persistence", () => {
     async (direction) => {
       const fixture = await createDatabaseFixture("sqlite");
       const namespace = namespaceFor("SQLite prefix", fixture.namespaceDatabaseName);
-      const fullConfiguration = createReserbaseDataSourceConfiguration(namespace);
+      const fullConfiguration = createCatalogAuthorizationConfiguration(namespace);
       let dataSource: DataSource | undefined;
       try {
         dataSource = fixture.createDataSource({
@@ -1622,7 +1634,7 @@ describe("catalog authorization persistence", () => {
     async (direction, point) => {
       const fixture = await createDatabaseFixture("sqlite");
       const namespace = namespaceFor("SQLite prefix", fixture.namespaceDatabaseName);
-      const fullConfiguration = createReserbaseDataSourceConfiguration(namespace);
+      const fullConfiguration = createCatalogAuthorizationConfiguration(namespace);
       let dataSource: DataSource | undefined;
       try {
         dataSource = fixture.createDataSource({

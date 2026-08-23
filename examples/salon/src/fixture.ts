@@ -29,8 +29,14 @@ const scopeNodeId = "salon";
 const poolId = "stylist-pool";
 const eligibleStylistId = "stylist-eligible";
 const ineligibleStylistId = "stylist-ineligible";
-const startInstant = "2026-07-20T10:00:00.000Z";
-const endInstant = "2026-07-20T11:00:00.000Z";
+export const salonEvidenceDate = (() => {
+  const value = new Date();
+  value.setUTCHours(0, 0, 0, 0);
+  value.setUTCDate(value.getUTCDate() + 14);
+  return value.toISOString().slice(0, 10);
+})();
+const startInstant = `${salonEvidenceDate}T10:00:00.000Z`;
+const endInstant = `${salonEvidenceDate}T11:00:00.000Z`;
 const changedInstant = "2026-07-16T01:00:00.000Z";
 
 type SalonActor = "employee" | "manager";
@@ -133,8 +139,8 @@ function lifecycle(mode: SalonMode) {
 }
 
 function outcomeStatus(outcome: StoredIdempotencyOutcome) {
-  const body = outcome.body as Readonly<Record<string, unknown>>;
-  return String(body.status);
+  const payload = outcome.payload as Readonly<Record<string, unknown>>;
+  return String(payload.status);
 }
 
 async function runFromBarrier<T>(operations: readonly (() => Promise<T>)[]) {

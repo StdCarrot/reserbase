@@ -5,12 +5,14 @@ import {
   createOnDemandWaitlistTarget,
   createWaitlistEntry,
   requireCreatedWaitlistEntry,
+  requireCreatedWaitlistLeaveCompareAndSetInput,
   requireCreatedWaitlistPromotionClaimByIdInput,
   requireCreatedWaitlistPromotionClaimInput,
   requireIdentifier,
   requireTrustedOrganizationId,
   type TrustedOrganizationContext,
   type WaitlistEntry,
+  type WaitlistLeaveCompareAndSetInput,
   type WaitlistPromotionClaimByIdInput,
   type WaitlistPromotionClaimInput,
   type WaitlistPromotionClaimResult,
@@ -511,6 +513,35 @@ export function createTypeOrmWaitlistRepository(
           waitlistEntryId,
         ),
       );
+    },
+
+    async compareAndSetRemoved(
+      context,
+      suppliedInput: WaitlistLeaveCompareAndSetInput,
+    ) {
+      const actor = requireActor(context);
+      const input = requireCreatedWaitlistLeaveCompareAndSetInput(suppliedInput);
+      const entry = input.removedEntry;
+      if (
+        entry.organizationId !== actor.organizationId
+        || entry.createdByPrincipalId !== actor.principalId
+      ) {
+        throw tenantRecordNotFound();
+      }
+      const result = await dataSource.getRepository<WaitlistEntryRecord>(
+        waitlistEntryEntityName,
+      ).update({
+        organizationId: actor.organizationId,
+        waitlistEntryId: entry.waitlistEntryId,
+        createdByPrincipalId: actor.principalId,
+        state: input.expectedState,
+        updatedAt: new Date(input.expectedUpdatedAt),
+      }, {
+        state: "REMOVED",
+        offerExpiresAt: null,
+        updatedAt: new Date(entry.updatedAt),
+      });
+      return result.affected === 1 ? entry : null;
     },
   });
 }

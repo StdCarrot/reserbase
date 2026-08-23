@@ -1,41 +1,48 @@
 import { snapshotPlainRecord } from "../internal/plain-data.js";
+import { cloneApplicationResultData } from "../internal/application-result-data.js";
 import { rejectSensitiveJsonKeys } from "../internal/sensitive-json.js";
 import {
   createInheritedValue,
   type JsonCompatibleValue,
 } from "../policy/inherited-value.js";
-import type { TrustedOrganizationContext } from "./organization-context.js";
+import type { OperationScope } from "./operation-scope.js";
 
-const MAX_OPERATION_LENGTH = 128;
-const MAX_ROUTE_LENGTH = 255;
+const MAX_OPERATION_ID_LENGTH = 128;
 const MAX_KEY_LENGTH = 512;
-const MAX_HEADER_VALUE_LENGTH = 4_096;
-const ALLOWED_OUTCOME_HEADERS = new Set([
-  "content-type",
-  "etag",
-  "location",
-  "retry-after",
-]);
+
+export type ApplicationResultCategory =
+  | "VALUE"
+  | "CREATED"
+  | "ACCEPTED"
+  | "EMPTY";
+
+export type ApplicationResult =
+  | Readonly<{
+      category: Exclude<ApplicationResultCategory, "EMPTY">;
+      payload: JsonCompatibleValue;
+    }>
+  | Readonly<{
+      category: "EMPTY";
+      payload: null;
+    }>;
+
+export interface ApplicationResultInput {
+  readonly category: ApplicationResultCategory;
+  readonly payload: unknown;
+}
 
 export interface IdempotencyClaimInput {
-  readonly operation: string;
-  readonly route: string;
+  readonly operationId: string;
   readonly key: string;
   readonly requestValue: unknown;
 }
 
-export interface StoredIdempotencyOutcome {
-  readonly status: number;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly body: JsonCompatibleValue;
-}
+export type StoredIdempotencyOutcome = ApplicationResult;
 
-export interface IdempotencyRecord {
+interface IdempotencyRecordBase {
   readonly claimId: string;
-  readonly organizationId: string;
   readonly principalId: string;
-  readonly operation: string;
-  readonly route: string;
+  readonly operationId: string;
   readonly keyDigest: string;
   readonly requestFingerprint: string;
   readonly status: "PENDING" | "COMPLETED";
@@ -44,10 +51,19 @@ export interface IdempotencyRecord {
   readonly outcome: StoredIdempotencyOutcome | null;
 }
 
+export type IdempotencyRecord =
+  | (IdempotencyRecordBase & Readonly<{
+      operationScope: "SYSTEM";
+      organizationId: null;
+    }>)
+  | (IdempotencyRecordBase & Readonly<{
+      operationScope: "ORGANIZATION";
+      organizationId: string;
+    }>);
+
 export interface IdempotencyStoreClaimInput {
   readonly claimId: string;
-  readonly operation: string;
-  readonly route: string;
+  readonly operationId: string;
   readonly keyDigest: string;
   readonly requestFingerprint: string;
   readonly retentionSeconds: number;
@@ -64,11 +80,11 @@ export type IdempotencyClaim =
 
 export interface IdempotencyStore {
   claim(
-    context: TrustedOrganizationContext,
+    scope: OperationScope,
     input: IdempotencyStoreClaimInput,
   ): Promise<IdempotencyClaim>;
   complete(
-    context: TrustedOrganizationContext,
+    scope: OperationScope,
     input: IdempotencyCompletionInput,
   ): Promise<StoredIdempotencyOutcome>;
 }
@@ -112,25 +128,24 @@ function cloneBoundedJson(value: unknown): JsonCompatibleValue {
   return validate({ state: "VALUE", value }).value;
 }
 
+function cloneBoundedApplicationResult(value: unknown): JsonCompatibleValue {
+  return cloneApplicationResultData(value);
+}
+
 export function createIdempotencyClaimInput(
   input: IdempotencyClaimInput,
 ): IdempotencyClaimInput {
   const snapshot = snapshotPlainRecord(input, "Idempotency claim input");
   requireExactKeys(
     snapshot,
-    ["operation", "route", "key", "requestValue"],
+    ["operationId", "key", "requestValue"],
     "Idempotency claim input",
   );
   return Object.freeze({
-    operation: requireBoundedText(
-      snapshot.operation,
-      "Idempotency operation",
-      MAX_OPERATION_LENGTH,
-    ),
-    route: requireBoundedText(
-      snapshot.route,
-      "Idempotency route",
-      MAX_ROUTE_LENGTH,
+    operationId: requireBoundedText(
+      snapshot.operationId,
+      "Idempotency operation identifier",
+      MAX_OPERATION_ID_LENGTH,
     ),
     key: requireBoundedText(
       snapshot.key,
@@ -141,48 +156,32 @@ export function createIdempotencyClaimInput(
   });
 }
 
-export function createStoredIdempotencyOutcome(
-  input: Readonly<{
-    status: number;
-    headers: Readonly<Record<string, string>>;
-    body: unknown;
-  }>,
-): StoredIdempotencyOutcome {
-  const snapshot = snapshotPlainRecord(input, "Stored idempotency outcome");
-  requireExactKeys(
-    snapshot,
-    ["status", "headers", "body"],
-    "Stored idempotency outcome",
-  );
+export function createApplicationResult(
+  input: ApplicationResultInput,
+): ApplicationResult {
+  const snapshot = snapshotPlainRecord(input, "Application result");
+  requireExactKeys(snapshot, ["category", "payload"], "Application result");
   if (
-    !Number.isSafeInteger(snapshot.status)
-    || (snapshot.status as number) < 100
-    || (snapshot.status as number) > 599
+    snapshot.category !== "VALUE"
+    && snapshot.category !== "CREATED"
+    && snapshot.category !== "ACCEPTED"
+    && snapshot.category !== "EMPTY"
   ) {
-    throw new TypeError("Stored idempotency status must be between 100 and 599.");
+    throw new TypeError("Application result category is invalid.");
   }
-  const suppliedHeaders = snapshotPlainRecord(
-    snapshot.headers,
-    "Stored idempotency headers",
-  );
-  const headers: Record<string, string> = {};
-  for (const [name, value] of Object.entries(suppliedHeaders)) {
-    const normalizedName = name.toLowerCase();
-    if (
-      !ALLOWED_OUTCOME_HEADERS.has(normalizedName)
-      || Object.hasOwn(headers, normalizedName)
-      || typeof value !== "string"
-      || value.length > MAX_HEADER_VALUE_LENGTH
-    ) {
-      throw new TypeError("Stored idempotency header is invalid.");
-    }
-    headers[normalizedName] = value;
+  const payload = cloneBoundedApplicationResult(snapshot.payload);
+  if (snapshot.category === "EMPTY" && payload !== null) {
+    throw new TypeError("EMPTY application results require a null payload.");
   }
-  const body = cloneBoundedJson(snapshot.body);
-  rejectSensitiveJsonKeys(body, "Stored idempotency outcome body");
+  rejectSensitiveJsonKeys(payload, "Application result payload");
   return Object.freeze({
-    status: snapshot.status as number,
-    headers: Object.freeze(headers),
-    body,
-  });
+    category: snapshot.category,
+    payload,
+  }) as ApplicationResult;
+}
+
+export function createStoredIdempotencyOutcome(
+  input: ApplicationResultInput,
+): StoredIdempotencyOutcome {
+  return createApplicationResult(input);
 }

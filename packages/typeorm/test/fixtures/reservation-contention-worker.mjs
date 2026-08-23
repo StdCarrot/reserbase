@@ -187,9 +187,8 @@ function seriesPlanFrom(core, value) {
 
 function storedOutcome(result) {
   return Object.freeze({
-    status: 201,
-    headers: Object.freeze({ "content-type": "application/json" }),
-    body: jsonValue(result),
+    category: "CREATED",
+    payload: jsonValue(result),
   });
 }
 
@@ -201,8 +200,10 @@ function mutationClaim(mutation, operation) {
   ));
   return Object.freeze({
     claimId: text(mutation.claimId, "Reservation worker claim identifier"),
-    operation: text(mutation.operation, "Reservation worker mutation operation"),
-    route: text(mutation.route, "Reservation worker mutation route"),
+    operationId: text(
+      mutation.operation,
+      "Reservation worker mutation operation",
+    ),
     keyDigest,
     requestFingerprint: mutation.requestFingerprint
       ?? digest(JSON.stringify(requestValue)),
@@ -256,7 +257,8 @@ async function runMutation(
     dataSource,
     manager,
   );
-  const claim = await idempotency.claim(context, claimInput);
+  const operationScope = core.createOrganizationOperationScope(context);
+  const claim = await idempotency.claim(operationScope, claimInput);
   if (claim.state === "REPLAY") {
     return claim.outcome;
   }
@@ -269,12 +271,12 @@ async function runMutation(
         mutation.auditEntryId,
         "Reservation worker audit entry identifier",
       ),
-      action: mutation.action ?? `${claimInput.operation}.completed`,
+      action: mutation.action ?? `${claimInput.operationId}.completed`,
       target,
       changeSummary: mutation.changeSummary ?? { targetId: target.id },
     }),
   );
-  return idempotency.complete(context, {
+  return idempotency.complete(operationScope, {
     claimId: claim.claimId,
     outcome: storedOutcome(result),
   });

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "vitest";
 
 import {
   createSalonFixture,
+  salonEvidenceDate,
   type SalonFixture,
 } from "../src/fixture.js";
 
@@ -24,9 +25,11 @@ describe("salon reservation engine evidence", () => {
 
     await expect(salon.availabilityForStylist(
       "stylist-eligible",
-      "2026-07-20",
+      salonEvidenceDate,
     )).resolves.toEqual(expect.arrayContaining([
-      expect.objectContaining({ startInstant: "2026-07-20T10:00:00.000Z" }),
+      expect.objectContaining({
+        startInstant: `${salonEvidenceDate}T10:00:00.000Z`,
+      }),
     ]));
     await expect(salon.reserveSelected("selected-booking"))
       .resolves.toMatchObject({ status: "CONFIRMED" });

@@ -155,14 +155,18 @@ function createWaitlistRepository(dataSource: DataSource): WaitlistRepository {
   )(dataSource);
 }
 
-async function createFixture(prefix = "waitlist_") {
+async function createFixture(prefix = "waitlist_", throughMigration?: number) {
   const namespace = typeormAdapter.createDatabaseNamespace({
     dialect: "sqlite",
     tablePrefix: prefix,
   });
-  const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(
+  const fullConfiguration = typeormAdapter.createReserbaseDataSourceConfiguration(
     namespace,
   );
+  const configuration = {
+    ...fullConfiguration,
+    migrations: fullConfiguration.migrations.slice(0, throughMigration),
+  };
   const dataSource = new DataSource({
     type: "better-sqlite3",
     database: ":memory:",
@@ -612,7 +616,7 @@ describe("TypeORM waitlist repository", () => {
   });
 
   test("applies and exactly reverses migration 9", async () => {
-    const fixture = await createFixture("waitlist_migration_");
+    const fixture = await createFixture("waitlist_migration_", 10);
     expect(fixture.configuration.migrations.at(-2)?.name)
       .toMatch(/0000000000009$/);
     const tableName = namespaceTableName(fixture.namespace, "waitlist_entry");

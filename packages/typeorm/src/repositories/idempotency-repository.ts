@@ -1,14 +1,14 @@
 import {
   StableError,
   createStoredIdempotencyOutcome,
+  requireCreatedOperationScope,
   requireIdentifier,
-  requireTrustedOrganizationId,
   type IdempotencyClaim,
   type IdempotencyCompletionInput,
   type IdempotencyStore,
   type IdempotencyStoreClaimInput,
+  type OperationScope,
   type StoredIdempotencyOutcome,
-  type TrustedOrganizationContext,
 } from "@reserbase/core";
 import type { DataSource, EntityManager } from "typeorm";
 
@@ -24,20 +24,25 @@ import {
 
 const SHA256_DIGEST = /^[a-f0-9]{64}$/;
 
-function requireActor(context: TrustedOrganizationContext): Readonly<{
+function requireActor(scope: OperationScope): Readonly<{
   organizationId: string;
   principalId: string;
 }> {
-  const organizationId = requireTrustedOrganizationId(context);
-  if (context.principal.kind !== "principal") {
+  const operationScope = requireCreatedOperationScope(scope);
+  if (operationScope.kind !== "ORGANIZATION") {
+    throw new TypeError(
+      "The organization idempotency repository requires ORGANIZATION scope.",
+    );
+  }
+  if (operationScope.principal.kind !== "principal") {
     throw new StableError(
       "AUTHENTICATED_PRINCIPAL_REQUIRED",
       "An authenticated principal is required.",
     );
   }
   return Object.freeze({
-    organizationId,
-    principalId: requireIdentifier(context.principal.principalId),
+    organizationId: operationScope.organizationId,
+    principalId: requireIdentifier(operationScope.principal.principalId),
   });
 }
 
@@ -66,8 +71,11 @@ function validateClaimInput(
   }
   return Object.freeze({
     claimId: requireIdentifier(input.claimId),
-    operation: requireText(input.operation, "Idempotency operation", 128),
-    route: requireText(input.route, "Idempotency route", 255),
+    operationId: requireText(
+      input.operationId,
+      "Idempotency operation identifier",
+      128,
+    ),
     keyDigest: input.keyDigest,
     requestFingerprint: input.requestFingerprint,
     retentionSeconds: input.retentionSeconds,
@@ -86,7 +94,41 @@ function parseOutcome(value: string | null): StoredIdempotencyOutcome {
       cause: error,
     });
   }
-  return createStoredIdempotencyOutcome(parsed as never);
+  if (
+    typeof parsed === "object"
+    && parsed !== null
+    && Object.hasOwn(parsed, "category")
+  ) {
+    return createStoredIdempotencyOutcome(parsed as never);
+  }
+  if (
+    typeof parsed === "object"
+    && parsed !== null
+    && Object.hasOwn(parsed, "status")
+    && Object.hasOwn(parsed, "headers")
+    && Object.hasOwn(parsed, "body")
+  ) {
+    const legacy = parsed as Readonly<{
+      status: unknown;
+      headers: unknown;
+      body: unknown;
+    }>;
+    if (!Number.isSafeInteger(legacy.status)) {
+      throw new TypeError("Stored legacy idempotency status is invalid.");
+    }
+    const category = legacy.status === 201
+      ? "CREATED"
+      : legacy.status === 202
+        ? "ACCEPTED"
+        : legacy.status === 204
+          ? "EMPTY"
+          : "VALUE";
+    return createStoredIdempotencyOutcome({
+      category,
+      payload: category === "EMPTY" ? null : legacy.body,
+    });
+  }
+  throw new TypeError("Stored idempotency outcome shape is invalid.");
 }
 
 function inProgress(): StableError {
@@ -143,27 +185,36 @@ function scopeWhere(
   return Object.freeze({
     organizationId: actor.organizationId,
     principalId: actor.principalId,
-    operation: input.operation,
-    route: input.route,
+    operation: input.operationId,
+    route: input.operationId,
     keyDigest: input.keyDigest,
   });
 }
 
-async function findClaimRow(
+async function findClaimRows(
   manager: EntityManager,
-  where: ReturnType<typeof scopeWhere>,
+  actor: Readonly<{ organizationId: string; principalId: string }>,
+  input: IdempotencyStoreClaimInput,
   lockingRead: boolean,
 ) {
   const repository = manager.getRepository(idempotencyRecordEntityName);
-  return lockingRead && (
+  const query = repository.createQueryBuilder("record")
+    .where({
+      organizationId: actor.organizationId,
+      principalId: actor.principalId,
+      operation: input.operationId,
+      keyDigest: input.keyDigest,
+    })
+    .orderBy("record.createdAt", "ASC")
+    .addOrderBy("record.claimId", "ASC")
+    .take(2);
+  if (lockingRead && (
     manager.connection.options.type === "postgres"
     || manager.connection.options.type === "mysql"
-  )
-    ? repository.createQueryBuilder("record")
-        .setLock("pessimistic_write")
-        .where(where)
-        .getOne()
-    : repository.findOneBy(where);
+  )) {
+    query.setLock("pessimistic_write");
+  }
+  return query.getMany() as unknown as IdempotencyRecordRow[];
 }
 
 function completionWhere(
@@ -211,13 +262,27 @@ export function createTypeOrmIdempotencyRepository(
     const repository = activeManager.getRepository(idempotencyRecordEntityName);
     const now = await readDatabaseTime(activeManager);
     const where = scopeWhere(actor, input);
-    const existing = await findClaimRow(activeManager, where, lockingRead);
-    if (existing !== null) {
-      const row = existing as unknown as IdempotencyRecordRow;
-      if (row.expiresAt.getTime() > now.getTime()) {
-        return existingClaim(row, input);
-      }
-      await repository.delete({ claimId: row.claimId, ...where });
+    const candidates = await findClaimRows(
+      activeManager,
+      actor,
+      input,
+      lockingRead,
+    );
+    const activeCandidates = candidates.filter(
+      ({ expiresAt }) => expiresAt.getTime() > now.getTime(),
+    );
+    if (activeCandidates.length > 1) {
+      throw conflict();
+    }
+    if (activeCandidates.length === 1) {
+      return existingClaim(activeCandidates[0] as IdempotencyRecordRow, input);
+    }
+    for (const row of candidates) {
+      await repository.delete({
+        organizationId: actor.organizationId,
+        principalId: actor.principalId,
+        claimId: row.claimId,
+      });
     }
     const expiresAt = new Date(
       now.getTime() + input.retentionSeconds * 1_000,

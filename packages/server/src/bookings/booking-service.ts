@@ -1,39 +1,78 @@
+import { randomUUID } from "node:crypto";
+
 import {
   StableError,
   approveBooking,
   cancelBooking,
   changeBookingPartySize,
+  completeBooking,
+  createApplicationResult,
   createAuditAppendInput,
+  createBookingLifecyclePolicySnapshot,
+  createInventoryAllocationInputs,
+  createOrganizationOperationScope,
+  planResourceAllocations,
   requireIdentifier,
   requireTrustedOrganizationId,
+  rejectBooking,
   rescheduleBooking,
   resourceAssignmentConflict,
   satisfyBookingRequirement,
   startBooking,
+  markBookingNoShow,
   type Booking,
+  type BookingCommandSourceSnapshot,
   type BookingStartInput,
   type InventoryAllocationInput,
+  type JsonCompatibleValue,
+  type ResolvedInheritedPolicy,
+  type ResourceAllocationCandidate,
+  type ResourceAllocationRequest,
   type StoredIdempotencyOutcome,
   type TrustedOrganizationContext,
 } from "@reserbase/core";
 import {
   createTypeOrmAuditRepository,
+  createTypeOrmBookingCommandSourceRepository,
   createTypeOrmBookingTransitionRepository,
   createTypeOrmIdempotencyRepository,
+  readDatabaseTime,
   retryInventoryTransaction,
   runTypeOrmBookingTransitionTransaction,
   type InventoryRetryOptions,
   type TypeOrmBookingTransitionRepository,
 } from "@reserbase/typeorm";
-import type { DataSource } from "typeorm";
+import type { DataSource, EntityManager } from "typeorm";
 
 import { createAuditService } from "../audit/audit-service.js";
 import { createIdempotencyService } from "../idempotency/idempotency-service.js";
+import {
+  createPublicBookingApproveCommand,
+  createPublicBookingAssignCommand,
+  createPublicBookingCancelCommand,
+  createPublicBookingCompleteCommand,
+  createPublicBookingCreateCommand,
+  createPublicBookingNoShowCommand,
+  createPublicBookingPartySizeCommand,
+  createPublicBookingReassignCommand,
+  createPublicBookingRejectCommand,
+  createPublicBookingRescheduleCommand,
+  type PublicBookingApproveCommand,
+  type PublicBookingAssignCommand,
+  type PublicBookingCancelCommand,
+  type PublicBookingCreateCommand,
+  type PublicBookingPartySizeCommand,
+  type PublicBookingReassignCommand,
+  type PublicBookingRejectCommand,
+  type PublicBookingRescheduleCommand,
+  type PublicBookingTerminalCommand,
+  type PublicResourceSelection,
+} from "../operations/commands/booking-command.js";
 
 type MutationIdentity = Readonly<{
   auditEntryId: string;
   bookingId: string;
-  idempotencyKey: string;
+  idempotencyKey: string | null;
 }>;
 
 export interface BookingCreateInput {
@@ -78,11 +117,36 @@ export interface BookingCancelInput extends MutationIdentity {
   readonly reason: string | null;
 }
 
+export interface BookingRejectInput extends MutationIdentity {
+  readonly rejectedInstant: string;
+}
+
+export interface BookingCompleteInput extends MutationIdentity {
+  readonly completedInstant: string;
+}
+
+export interface BookingNoShowInput extends MutationIdentity {
+  readonly noShowInstant: string;
+}
+
 export interface BookingService {
   create(
     context: TrustedOrganizationContext,
     input: BookingCreateInput,
   ): Promise<StoredIdempotencyOutcome>;
+  createPublic(
+    context: TrustedOrganizationContext,
+    input: PublicBookingCreateCommand,
+  ): Promise<StoredIdempotencyOutcome>;
+  approvePublic(context: TrustedOrganizationContext, input: PublicBookingApproveCommand): Promise<StoredIdempotencyOutcome>;
+  rejectPublic(context: TrustedOrganizationContext, input: PublicBookingRejectCommand): Promise<StoredIdempotencyOutcome>;
+  assignPublic(context: TrustedOrganizationContext, input: PublicBookingAssignCommand): Promise<StoredIdempotencyOutcome>;
+  reassignPublic(context: TrustedOrganizationContext, input: PublicBookingReassignCommand): Promise<StoredIdempotencyOutcome>;
+  reschedulePublic(context: TrustedOrganizationContext, input: PublicBookingRescheduleCommand): Promise<StoredIdempotencyOutcome>;
+  changePartySizePublic(context: TrustedOrganizationContext, input: PublicBookingPartySizeCommand): Promise<StoredIdempotencyOutcome>;
+  cancelPublic(context: TrustedOrganizationContext, input: PublicBookingCancelCommand): Promise<StoredIdempotencyOutcome>;
+  completePublic(context: TrustedOrganizationContext, input: PublicBookingTerminalCommand): Promise<StoredIdempotencyOutcome>;
+  markNoShowPublic(context: TrustedOrganizationContext, input: PublicBookingTerminalCommand): Promise<StoredIdempotencyOutcome>;
   approve(
     context: TrustedOrganizationContext,
     input: BookingApproveInput,
@@ -106,6 +170,18 @@ export interface BookingService {
   cancel(
     context: TrustedOrganizationContext,
     input: BookingCancelInput,
+  ): Promise<StoredIdempotencyOutcome>;
+  reject(
+    context: TrustedOrganizationContext,
+    input: BookingRejectInput,
+  ): Promise<StoredIdempotencyOutcome>;
+  complete(
+    context: TrustedOrganizationContext,
+    input: BookingCompleteInput,
+  ): Promise<StoredIdempotencyOutcome>;
+  markNoShow(
+    context: TrustedOrganizationContext,
+    input: BookingNoShowInput,
   ): Promise<StoredIdempotencyOutcome>;
 }
 
@@ -152,10 +228,9 @@ async function requireParticipantOrManager(
 }
 
 function outcome(booking: Booking, creating: boolean) {
-  return Object.freeze({
-    status: creating ? 201 : 200,
-    headers: Object.freeze({ "content-type": "application/json" }),
-    body: Object.freeze({
+  return createApplicationResult({
+    category: creating ? "CREATED" : "VALUE",
+    payload: Object.freeze({
       allocationIds: Object.freeze(booking.allocations.map(
         ({ bookingAllocationId }) => bookingAllocationId,
       )),
@@ -172,12 +247,324 @@ type MutationPlan = Readonly<{
   action: string;
   auditEntryId: string;
   bookingId: string;
-  idempotencyKey: string;
+  idempotencyKey: string | null;
   operation: string;
   requestValue: unknown;
-  route: string;
-  run(repository: TypeOrmBookingTransitionRepository): Promise<Booking>;
+  run(
+    repository: TypeOrmBookingTransitionRepository,
+    manager: EntityManager,
+  ): Promise<Booking>;
 }>;
+
+function resolvedPolicyValue(
+  policies: readonly ResolvedInheritedPolicy[],
+  policyKey: string,
+): JsonCompatibleValue | undefined {
+  const policy = policies.find((candidate) => candidate.policyKey === policyKey);
+  return policy?.state === "VALUE" ? policy.value : undefined;
+}
+
+function policyRequirementId(
+  policies: readonly ResolvedInheritedPolicy[],
+  policyKey: string,
+): string | null {
+  const value = resolvedPolicyValue(policies, policyKey);
+  if (value === true) return policyKey;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Readonly<Record<string, JsonCompatibleValue>>;
+  if (record.required !== true) return null;
+  return record.requirementId === undefined
+    ? policyKey
+    : requireIdentifier(record.requirementId);
+}
+
+function nonnegativePolicyMinutes(
+  policies: readonly ResolvedInheritedPolicy[],
+  policyKey: string,
+): number | null {
+  const value = resolvedPolicyValue(policies, policyKey);
+  if (value === undefined || value === null) return null;
+  if (!Number.isSafeInteger(value) || (value as number) < 0) {
+    throw new TypeError(`${policyKey} policy must be nonnegative minutes.`);
+  }
+  return value as number;
+}
+
+function paymentTiming(
+  policies: readonly ResolvedInheritedPolicy[],
+): "BEFORE_APPROVAL" | "AFTER_APPROVAL" | null {
+  const value = resolvedPolicyValue(policies, "payment");
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Readonly<Record<string, JsonCompatibleValue>>;
+  if (record.timing === "BEFORE_APPROVAL" || record.timing === "AFTER_APPROVAL") {
+    return record.timing;
+  }
+  return null;
+}
+
+function selectedResources(
+  requirementId: string,
+  selections: readonly PublicResourceSelection[],
+) {
+  return selections.filter((selection) => (
+    selection.requirementId === requirementId
+    && selection.targetKind === "RESOURCE"
+  )).map(({ targetId }) => targetId);
+}
+
+function allocationInputs(
+  source: BookingCommandSourceSnapshot,
+  selections: readonly PublicResourceSelection[],
+  startInstant: string,
+  endInstant: string,
+  timeZone: string,
+) {
+  if (source.resourceRequirements.length === 0) {
+    if (selections.length > 0) {
+      throw resourceAssignmentConflict();
+    }
+    return createInventoryAllocationInputs([]);
+  }
+  const assignmentPolicy = source.assignmentPolicy;
+  if (assignmentPolicy === null) {
+    throw resourceAssignmentConflict();
+  }
+  const requirementIds = new Set(source.resourceRequirements.map(
+    ({ resourceRequirementId }) => resourceRequirementId,
+  ));
+  if (selections.some((selection) => !requirementIds.has(selection.requirementId))) {
+    throw resourceAssignmentConflict();
+  }
+  const candidates: ResourceAllocationCandidate[] = source.eligibleResources.map(
+    (resource) => Object.freeze({
+      organizationId: resource.organizationId,
+      resourceId: resource.resourceId,
+      scopeNodeIds: Object.freeze([resource.primaryScopeNodeId]),
+      resourcePoolIds: Object.freeze(source.resourceRequirements.flatMap(
+        (requirement) => (
+          requirement.targetKind === "RESOURCE_POOL"
+          && requirement.eligibleResourceIds.includes(resource.resourceId)
+            ? [requirement.targetId]
+            : []
+        ),
+      )),
+      assignmentEligible: true,
+      state: resource.state,
+      capacity: resource.capacity,
+    }),
+  );
+  const requests: ResourceAllocationRequest[] =
+    assignmentPolicy.assignmentPolicy === "MANUAL_ASSIGNMENT"
+      ? []
+      : source.resourceRequirements.map((requirement) => {
+          const matching = selections.filter(({ requirementId }) => (
+            requirementId === requirement.resourceRequirementId
+          ));
+          if (matching.some((selection) => (
+            selection.targetKind === "RESOURCE_POOL"
+            && (
+              requirement.targetKind !== "RESOURCE_POOL"
+              || selection.targetId !== requirement.targetId
+            )
+          ))) {
+            throw resourceAssignmentConflict();
+          }
+          const selectedResourceIds = selectedResources(
+            requirement.resourceRequirementId,
+            selections,
+          );
+          return Object.freeze({
+            resourceRequirementId: requirement.resourceRequirementId,
+            bookingAllocationIds: Object.freeze(Array.from(
+              {
+                length: assignmentPolicy.assignmentPolicy
+                    === "ASSIGN_AT_APPROVAL"
+                  ? 1
+                  : requirement.resourceCount,
+              },
+              () => randomUUID(),
+            )),
+            selectedResourceIds: Object.freeze(selectedResourceIds),
+          });
+        });
+  if (
+    assignmentPolicy.assignmentPolicy === "MANUAL_ASSIGNMENT"
+    && selections.length > 0
+  ) {
+    throw resourceAssignmentConflict();
+  }
+  const proposal = planResourceAllocations({
+    organizationId: source.offering.organizationId,
+    serviceOfferingId: source.offering.serviceOfferingId,
+    scopeNodeId: source.offering.scopeNodeId,
+    assignmentPolicy,
+    requirements: source.resourceRequirements,
+    candidates,
+    requests,
+  });
+  return createInventoryAllocationInputs(proposal.allocations.map((allocation) => ({
+    ...allocation,
+    allocationStartInstant: startInstant,
+    allocationEndInstant: endInstant,
+    timeZone,
+  })));
+}
+
+export function preparePublicBookingStartInput(
+  context: TrustedOrganizationContext,
+  command: PublicBookingCreateCommand,
+  source: BookingCommandSourceSnapshot,
+  bookingId: string,
+): BookingStartInput {
+  const principalId = authenticatedPrincipalId(context);
+  const requested = command.requestedTime;
+  const occurrence = requested.kind === "FIXED_OCCURRENCE"
+    ? source.occurrence
+    : null;
+  if (
+    (requested.kind === "FIXED_OCCURRENCE"
+      && (
+        source.offering.inventoryMode !== "FIXED_OCCURRENCE"
+        || occurrence === null
+        || occurrence.occurrenceId !== requested.occurrenceId
+      ))
+    || (requested.kind === "ON_DEMAND"
+      && (
+        source.offering.inventoryMode !== "ON_DEMAND"
+        || source.occurrence !== null
+      ))
+  ) {
+    throw tenantRecordNotFound();
+  }
+  const startInstant = occurrence?.startInstant
+    ?? (requested.kind === "ON_DEMAND" ? requested.startInstant : "");
+  const endInstant = occurrence?.endInstant
+    ?? (requested.kind === "ON_DEMAND" ? requested.endInstant : "");
+  const timeZone = occurrence?.timeZone
+    ?? (requested.kind === "ON_DEMAND" ? requested.timeZone : "");
+  const approvalRequirementId = policyRequirementId(
+    source.resolvedPolicies,
+    "approval",
+  );
+  const paymentRequirementId = policyRequirementId(
+    source.resolvedPolicies,
+    "payment",
+  );
+  const assignmentRequirementIds = source.resourceRequirements.map(
+    ({ resourceRequirementId }) => resourceRequirementId,
+  );
+  const holdMinutes = nonnegativePolicyMinutes(
+    source.resolvedPolicies,
+    "holdMinutes",
+  );
+  return Object.freeze({
+    organizationId: source.offering.organizationId,
+    bookingId,
+    serviceOfferingId: source.offering.serviceOfferingId,
+    scopeNodeId: source.offering.scopeNodeId,
+    createdByPrincipalId: principalId,
+    occurrenceId: occurrence?.occurrenceId ?? null,
+    bookingSeriesId: null,
+    recurrenceId: null,
+    startInstant,
+    endInstant,
+    timeZone,
+    partySize: command.partySize,
+    participantIds: Object.freeze([
+      principalId,
+      ...command.participantIds.filter((id) => id !== principalId),
+    ]),
+    policySnapshot: createBookingLifecyclePolicySnapshot({
+      approvalRequirementId,
+      paymentRequirementId,
+      paymentTiming: paymentRequirementId === null
+        ? null
+        : paymentTiming(source.resolvedPolicies),
+      assignmentRequirementIds,
+      assignmentPolicy: source.assignmentPolicy?.assignmentPolicy ?? null,
+      cancellationCutoffMinutes: nonnegativePolicyMinutes(
+        source.resolvedPolicies,
+        "cancellationCutoffMinutes",
+      ),
+      reschedulingCutoffMinutes: nonnegativePolicyMinutes(
+        source.resolvedPolicies,
+        "reschedulingCutoffMinutes",
+      ),
+    }),
+    priceSnapshot: source.offering.priceDefinition,
+    unmetRequirements: Object.freeze([
+      approvalRequirementId,
+      paymentRequirementId,
+      ...assignmentRequirementIds,
+    ].filter((id): id is string => id !== null)),
+    holdExpiresInstant: holdMinutes === null
+      ? null
+      : new Date(
+          new Date(source.databaseTime).getTime() + holdMinutes * 60_000,
+        ).toISOString(),
+    externalIdentifiers: Object.freeze({}),
+    metadata: Object.freeze({}),
+    createdInstant: source.databaseTime,
+    allocations: allocationInputs(
+      source,
+      command.resourceSelections,
+      startInstant,
+      endInstant,
+      timeZone,
+    ),
+  });
+}
+
+export function preparePublicOperationalAllocations(
+  source: BookingCommandSourceSnapshot,
+  selections: readonly PublicResourceSelection[],
+  startInstant: string,
+  endInstant: string,
+  timeZone: string,
+) {
+  const requirements = new Map(source.resourceRequirements.map((requirement) => [
+    requirement.resourceRequirementId,
+    requirement,
+  ]));
+  if (selections.some(({ requirementId }) => !requirements.has(requirementId))) {
+    throw resourceAssignmentConflict();
+  }
+  return createInventoryAllocationInputs(source.resourceRequirements.flatMap(
+    (requirement) => {
+      const selected = selections.filter((selection) => (
+        selection.requirementId === requirement.resourceRequirementId
+        && selection.targetKind === "RESOURCE"
+      )).map(({ targetId }) => targetId);
+      const eligible = requirement.targetKind === "RESOURCE"
+        ? [requirement.targetId]
+        : [...requirement.eligibleResourceIds];
+      const resourceIds = selected.length === 0
+        ? eligible.slice(0, requirement.resourceCount)
+        : selected;
+      if (
+        resourceIds.length !== requirement.resourceCount
+        || new Set(resourceIds).size !== resourceIds.length
+        || resourceIds.some((resourceId) => !eligible.includes(resourceId))
+      ) {
+        throw resourceAssignmentConflict();
+      }
+      return resourceIds.map((resourceId) => ({
+        bookingAllocationId: randomUUID(),
+        resourceRequirementId: requirement.resourceRequirementId,
+        targetKind: "RESOURCE" as const,
+        targetId: resourceId,
+        quantity: requirement.capacityUnitsPerResource,
+        allocationStartInstant: startInstant,
+        allocationEndInstant: endInstant,
+        timeZone,
+      }));
+    },
+  ));
+}
 
 export function createBookingService(config: Readonly<{
   dataSource: DataSource;
@@ -203,24 +590,26 @@ export function createBookingService(config: Readonly<{
     () => runTypeOrmBookingTransitionTransaction(
       dataSource,
       async (manager) => {
-        const idempotency = createIdempotencyService({
-          store: createTypeOrmIdempotencyRepository(dataSource, manager),
-        });
-        const claim = await idempotency.claim(context, {
-          operation: plan.operation,
-          route: plan.route,
-          key: plan.idempotencyKey,
-          requestValue: plan.requestValue,
-        });
-        if (claim.state === "REPLAY") {
-          return claim.outcome;
-        }
+        const operationScope = createOrganizationOperationScope(context);
+        const idempotency = plan.idempotencyKey === null
+          ? null
+          : createIdempotencyService({
+              store: createTypeOrmIdempotencyRepository(dataSource, manager),
+            });
+        const claim = idempotency === null
+          ? null
+          : await idempotency.claim(operationScope, {
+              operationId: plan.operation,
+              key: plan.idempotencyKey as string,
+              requestValue: plan.requestValue,
+            });
+        if (claim?.state === "REPLAY") return claim.outcome;
 
         const repository = createTypeOrmBookingTransitionRepository(
           dataSource,
           manager,
         );
-        const booking = await plan.run(repository);
+        const booking = await plan.run(repository, manager);
         const storedOutcome = outcome(booking, creating);
         const audit = createAuditService({
           store: createTypeOrmAuditRepository(dataSource, manager),
@@ -237,7 +626,13 @@ export function createBookingService(config: Readonly<{
             status: booking.status,
           },
         }));
-        return idempotency.complete(context, claim.claimId, storedOutcome);
+        return idempotency === null || claim === null
+          ? storedOutcome
+          : idempotency.complete(
+              operationScope,
+              claim.claimId,
+              storedOutcome,
+            );
       },
     ),
     retryOptions,
@@ -255,7 +650,422 @@ export function createBookingService(config: Readonly<{
     return booking;
   };
 
+  const loadCommandSource = (
+    manager: EntityManager,
+    context: TrustedOrganizationContext,
+    booking: Booking,
+    occurrenceId: string | null,
+    selections: readonly PublicResourceSelection[],
+  ) => createTypeOrmBookingCommandSourceRepository(dataSource, manager).load(
+    createOrganizationOperationScope(context),
+    {
+      serviceOfferingId: booking.serviceOfferingId,
+      occurrenceId,
+      requestedResourceIds: Object.freeze(selections.flatMap((selection) => (
+        selection.targetKind === "RESOURCE" ? [selection.targetId] : []
+      ))),
+    },
+  );
+
+  const currentInstant = async (manager: EntityManager) => (
+    (await readDatabaseTime(manager)).toISOString()
+  );
+
   return Object.freeze<BookingService>({
+    createPublic(context, suppliedInput) {
+      const input = createPublicBookingCreateCommand(suppliedInput);
+      const bookingId = randomUUID();
+      return mutate(context, {
+        action: "booking.created",
+        auditEntryId: randomUUID(),
+        bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.create",
+        requestValue: input,
+        async run(repository, manager) {
+          const scope = createOrganizationOperationScope(context);
+          const source = await createTypeOrmBookingCommandSourceRepository(
+            dataSource,
+            manager,
+          ).load(scope, {
+            serviceOfferingId: input.serviceOfferingId,
+            occurrenceId: input.requestedTime.kind === "FIXED_OCCURRENCE"
+              ? input.requestedTime.occurrenceId
+              : null,
+            requestedResourceIds: Object.freeze(input.resourceSelections.flatMap(
+              (selection) => selection.targetKind === "RESOURCE"
+                ? [selection.targetId]
+                : [],
+            )),
+          });
+          return repository.apply(
+            context,
+            startBooking(preparePublicBookingStartInput(
+              context,
+              input,
+              source,
+              bookingId,
+            )),
+          );
+        },
+      }, true);
+    },
+
+    approvePublic(context, suppliedInput) {
+      const input = createPublicBookingApproveCommand(suppliedInput);
+      return mutate(context, {
+        action: "booking.approved",
+        auditEntryId: randomUUID(),
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.approve",
+        requestValue: input,
+        async run(repository, manager) {
+          const booking = await find(repository, context, input.bookingId);
+          const source = await loadCommandSource(
+            manager,
+            context,
+            booking,
+            booking.occurrenceId,
+            input.resourceSelections,
+          );
+          const replacements = preparePublicOperationalAllocations(
+            source,
+            input.resourceSelections,
+            booking.startInstant,
+            booking.endInstant,
+            booking.timeZone,
+          );
+          await repository.requireApprovalAuthority(
+            context,
+            booking,
+            resourceIds([...booking.allocations, ...replacements]),
+          );
+          return repository.apply(
+            context,
+            approveBooking(booking, {
+              approvedInstant: await currentInstant(manager),
+              requirementId: input.requirementId,
+            }),
+            replacements.length === 0
+              ? undefined
+              : {
+                  allowOperationalSelection: true,
+                  operation: "APPROVAL",
+                  replacementAllocations: replacements,
+                },
+          );
+        },
+      });
+    },
+
+    rejectPublic(context, suppliedInput) {
+      const input = createPublicBookingRejectCommand(suppliedInput);
+      return mutate(context, {
+        action: "booking.rejected",
+        auditEntryId: randomUUID(),
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.reject",
+        requestValue: input,
+        async run(repository, manager) {
+          const booking = await find(repository, context, input.bookingId);
+          await repository.requireManagementAuthority(
+            context,
+            booking,
+            resourceIds(booking.allocations),
+          );
+          return repository.apply(
+            context,
+            rejectBooking(booking, await currentInstant(manager)),
+          );
+        },
+      });
+    },
+
+    assignPublic(context, suppliedInput) {
+      const input = createPublicBookingAssignCommand(suppliedInput);
+      return mutate(context, {
+        action: "booking.assigned",
+        auditEntryId: randomUUID(),
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.assign",
+        requestValue: input,
+        async run(repository, manager) {
+          const booking = await find(repository, context, input.bookingId);
+          const source = await loadCommandSource(
+            manager,
+            context,
+            booking,
+            booking.occurrenceId,
+            input.resourceSelections,
+          );
+          const replacements = preparePublicOperationalAllocations(
+            source,
+            input.resourceSelections,
+            booking.startInstant,
+            booking.endInstant,
+            booking.timeZone,
+          );
+          await repository.requireManagementAuthority(
+            context,
+            booking,
+            resourceIds([...booking.allocations, ...replacements]),
+          );
+          if (!booking.policySnapshot.assignmentRequirementIds.includes(
+            input.requirementId,
+          )) {
+            throw new TypeError(
+              "Assignment operation requires an assignment requirement.",
+            );
+          }
+          return repository.apply(
+            context,
+            satisfyBookingRequirement(booking, {
+              requirementId: input.requirementId,
+              satisfiedInstant: await currentInstant(manager),
+            }),
+            {
+              allowOperationalSelection: true,
+              operation: "ASSIGNMENT",
+              replacementAllocations: replacements,
+            },
+          );
+        },
+      });
+    },
+
+    reassignPublic(context, suppliedInput) {
+      const input = createPublicBookingReassignCommand(suppliedInput);
+      return mutate(context, {
+        action: "booking.reassigned",
+        auditEntryId: randomUUID(),
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.reassign",
+        requestValue: input,
+        async run(repository, manager) {
+          const booking = await find(repository, context, input.bookingId);
+          const source = await loadCommandSource(
+            manager,
+            context,
+            booking,
+            booking.occurrenceId,
+            input.resourceSelections,
+          );
+          const replacements = preparePublicOperationalAllocations(
+            source,
+            input.resourceSelections,
+            booking.startInstant,
+            booking.endInstant,
+            booking.timeZone,
+          );
+          await repository.requireManagementAuthority(
+            context,
+            booking,
+            resourceIds([...booking.allocations, ...replacements]),
+          );
+          return repository.apply(
+            context,
+            rescheduleBooking(booking, {
+              allocations: replacements,
+              startInstant: booking.startInstant,
+              endInstant: booking.endInstant,
+              timeZone: booking.timeZone,
+              rescheduledInstant: await currentInstant(manager),
+            }),
+            { allowOperationalSelection: true, operation: "REASSIGNMENT" },
+          );
+        },
+      });
+    },
+
+    reschedulePublic(context, suppliedInput) {
+      const input = createPublicBookingRescheduleCommand(suppliedInput);
+      return mutate(context, {
+        action: "booking.rescheduled",
+        auditEntryId: randomUUID(),
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.reschedule",
+        requestValue: input,
+        async run(repository, manager) {
+          const booking = await find(repository, context, input.bookingId);
+          const occurrenceId = input.requestedTime.kind === "FIXED_OCCURRENCE"
+            ? input.requestedTime.occurrenceId
+            : null;
+          const source = await loadCommandSource(
+            manager,
+            context,
+            booking,
+            occurrenceId,
+            input.resourceSelections,
+          );
+          const startInstant = source.occurrence?.startInstant
+            ?? (input.requestedTime.kind === "ON_DEMAND"
+              ? input.requestedTime.startInstant
+              : "");
+          const endInstant = source.occurrence?.endInstant
+            ?? (input.requestedTime.kind === "ON_DEMAND"
+              ? input.requestedTime.endInstant
+              : "");
+          const timeZone = source.occurrence?.timeZone
+            ?? (input.requestedTime.kind === "ON_DEMAND"
+              ? input.requestedTime.timeZone
+              : "");
+          const replacements = preparePublicOperationalAllocations(
+            source,
+            input.resourceSelections,
+            startInstant,
+            endInstant,
+            timeZone,
+          );
+          const authority = await requireParticipantOrManager(
+            repository,
+            context,
+            booking,
+            resourceIds([...booking.allocations, ...replacements]),
+          );
+          return repository.apply(
+            context,
+            rescheduleBooking(booking, {
+              allocations: replacements,
+              startInstant,
+              endInstant,
+              timeZone,
+              rescheduledInstant: await currentInstant(manager),
+            }),
+            {
+              allowOperationalSelection: true,
+              operation: "RESCHEDULE",
+              preserveResourceTargets: authority === "PARTICIPANT",
+            },
+          );
+        },
+      });
+    },
+
+    changePartySizePublic(context, suppliedInput) {
+      const input = createPublicBookingPartySizeCommand(suppliedInput);
+      return mutate(context, {
+        action: "booking.party_size.changed",
+        auditEntryId: randomUUID(),
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.changePartySize",
+        requestValue: input,
+        async run(repository, manager) {
+          const booking = await find(repository, context, input.bookingId);
+          const source = await loadCommandSource(
+            manager,
+            context,
+            booking,
+            booking.occurrenceId,
+            input.resourceSelections,
+          );
+          const replacements = preparePublicOperationalAllocations(
+            source,
+            input.resourceSelections,
+            booking.startInstant,
+            booking.endInstant,
+            booking.timeZone,
+          );
+          await requireParticipantOrManager(
+            repository,
+            context,
+            booking,
+            resourceIds([...booking.allocations, ...replacements]),
+          );
+          return repository.apply(
+            context,
+            changeBookingPartySize(booking, {
+              allocations: replacements,
+              changedInstant: await currentInstant(manager),
+              partySize: input.partySize,
+            }),
+            { allowOperationalSelection: true, operation: "PARTY_SIZE" },
+          );
+        },
+      });
+    },
+
+    cancelPublic(context, suppliedInput) {
+      const input = createPublicBookingCancelCommand(suppliedInput);
+      const principalId = authenticatedPrincipalId(context);
+      return mutate(context, {
+        action: "booking.cancelled",
+        auditEntryId: randomUUID(),
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.cancel",
+        requestValue: input,
+        async run(repository, manager) {
+          const booking = await find(repository, context, input.bookingId);
+          await requireParticipantOrManager(
+            repository,
+            context,
+            booking,
+            resourceIds(booking.allocations),
+          );
+          return repository.apply(context, cancelBooking(booking, {
+            cancelledByPrincipalId: principalId,
+            cancelledInstant: await currentInstant(manager),
+            reason: input.reason,
+          }));
+        },
+      });
+    },
+
+    completePublic(context, suppliedInput) {
+      const input = createPublicBookingCompleteCommand(suppliedInput);
+      const principalId = authenticatedPrincipalId(context);
+      return mutate(context, {
+        action: "booking.completed",
+        auditEntryId: randomUUID(),
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.complete",
+        requestValue: input,
+        async run(repository, manager) {
+          const booking = await find(repository, context, input.bookingId);
+          await repository.requireManagementAuthority(
+            context,
+            booking,
+            resourceIds(booking.allocations),
+          );
+          return repository.apply(context, completeBooking(booking, {
+            completedByPrincipalId: principalId,
+            completedInstant: await currentInstant(manager),
+          }));
+        },
+      });
+    },
+
+    markNoShowPublic(context, suppliedInput) {
+      const input = createPublicBookingNoShowCommand(suppliedInput);
+      return mutate(context, {
+        action: "booking.no_show.marked",
+        auditEntryId: randomUUID(),
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.markNoShow",
+        requestValue: input,
+        async run(repository, manager) {
+          const booking = await find(repository, context, input.bookingId);
+          await repository.requireManagementAuthority(
+            context,
+            booking,
+            resourceIds(booking.allocations),
+          );
+          return repository.apply(
+            context,
+            markBookingNoShow(booking, await currentInstant(manager)),
+          );
+        },
+      });
+    },
+
     create(context, input) {
       const principalId = authenticatedPrincipalId(context);
       const organizationId = requireTrustedOrganizationId(context);
@@ -265,7 +1075,6 @@ export function createBookingService(config: Readonly<{
         bookingId: input.booking.bookingId,
         idempotencyKey: input.idempotencyKey,
         operation: "booking.create",
-        route: "/bookings",
         requestValue: input.booking,
         async run(repository) {
           if (
@@ -286,7 +1095,6 @@ export function createBookingService(config: Readonly<{
         bookingId: input.bookingId,
         idempotencyKey: input.idempotencyKey,
         operation: "booking.approve",
-        route: `/bookings/${input.bookingId}/approval`,
         requestValue: {
           approvedInstant: input.approvedInstant,
           bookingId: input.bookingId,
@@ -339,7 +1147,6 @@ export function createBookingService(config: Readonly<{
         bookingId: input.bookingId,
         idempotencyKey: input.idempotencyKey,
         operation: "booking.assign",
-        route: `/bookings/${input.bookingId}/assignment`,
         requestValue: {
           assignedInstant: input.assignedInstant,
           bookingId: input.bookingId,
@@ -388,7 +1195,6 @@ export function createBookingService(config: Readonly<{
         bookingId: input.bookingId,
         idempotencyKey: input.idempotencyKey,
         operation: "booking.reassign",
-        route: `/bookings/${input.bookingId}/reassignment`,
         requestValue: {
           bookingId: input.bookingId,
           reassignedInstant: input.reassignedInstant,
@@ -429,7 +1235,6 @@ export function createBookingService(config: Readonly<{
         bookingId: input.bookingId,
         idempotencyKey: input.idempotencyKey,
         operation: "booking.reschedule",
-        route: `/bookings/${input.bookingId}/reschedule`,
         requestValue: {
           allocations: input.allocations,
           bookingId: input.bookingId,
@@ -471,8 +1276,7 @@ export function createBookingService(config: Readonly<{
         auditEntryId: input.auditEntryId,
         bookingId: input.bookingId,
         idempotencyKey: input.idempotencyKey,
-        operation: "booking.party-size",
-        route: `/bookings/${input.bookingId}/party-size`,
+        operation: "booking.changePartySize",
         requestValue: {
           allocations: input.allocations,
           bookingId: input.bookingId,
@@ -511,7 +1315,6 @@ export function createBookingService(config: Readonly<{
         bookingId: input.bookingId,
         idempotencyKey: input.idempotencyKey,
         operation: "booking.cancel",
-        route: `/bookings/${input.bookingId}/cancellation`,
         requestValue: {
           bookingId: input.bookingId,
           cancelledInstant: input.cancelledInstant,
@@ -530,6 +1333,85 @@ export function createBookingService(config: Readonly<{
             cancelledInstant: input.cancelledInstant,
             reason: input.reason,
           }));
+        },
+      });
+    },
+
+    reject(context, input) {
+      return mutate(context, {
+        action: "booking.rejected",
+        auditEntryId: input.auditEntryId,
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.reject",
+        requestValue: {
+          bookingId: input.bookingId,
+          rejectedInstant: input.rejectedInstant,
+        },
+        async run(repository) {
+          const booking = await find(repository, context, input.bookingId);
+          await repository.requireManagementAuthority(
+            context,
+            booking,
+            resourceIds(booking.allocations),
+          );
+          return repository.apply(
+            context,
+            rejectBooking(booking, input.rejectedInstant),
+          );
+        },
+      });
+    },
+
+    complete(context, input) {
+      const principalId = authenticatedPrincipalId(context);
+      return mutate(context, {
+        action: "booking.completed",
+        auditEntryId: input.auditEntryId,
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.complete",
+        requestValue: {
+          bookingId: input.bookingId,
+          completedInstant: input.completedInstant,
+        },
+        async run(repository) {
+          const booking = await find(repository, context, input.bookingId);
+          await repository.requireManagementAuthority(
+            context,
+            booking,
+            resourceIds(booking.allocations),
+          );
+          return repository.apply(context, completeBooking(booking, {
+            completedByPrincipalId: principalId,
+            completedInstant: input.completedInstant,
+          }));
+        },
+      });
+    },
+
+    markNoShow(context, input) {
+      return mutate(context, {
+        action: "booking.no_show.marked",
+        auditEntryId: input.auditEntryId,
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.markNoShow",
+        requestValue: {
+          bookingId: input.bookingId,
+          noShowInstant: input.noShowInstant,
+        },
+        async run(repository) {
+          const booking = await find(repository, context, input.bookingId);
+          await repository.requireManagementAuthority(
+            context,
+            booking,
+            resourceIds(booking.allocations),
+          );
+          return repository.apply(
+            context,
+            markBookingNoShow(booking, input.noShowInstant),
+          );
         },
       });
     },

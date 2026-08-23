@@ -49,7 +49,10 @@ describe("meeting-room reservation engine evidence", () => {
       startInstant: "2026-07-20T13:10:00.000Z",
     });
 
-    expect(valid).toMatchObject({ status: 201, body: { status: "CONFIRMED" } });
+    expect(valid).toMatchObject({
+      category: "CREATED",
+      payload: { status: "CONFIRMED" },
+    });
     expect(room.meetingPurpose("booking-valid-duration")).toBe("Design review");
     await expect(room.reserve({
       bookingId: "booking-invalid-duration",
@@ -97,7 +100,7 @@ describe("meeting-room reservation engine evidence", () => {
       durationMinutes: 30,
       idempotencyKey: "buffer-boundary",
       startInstant: "2026-07-20T14:10:00.000Z",
-    })).resolves.toMatchObject({ status: 201 });
+    })).resolves.toMatchObject({ category: "CREATED" });
   });
 
   test("MR-04 and CX-01 engine evidence: manager scope and organization identifiers stay isolated", async () => {
@@ -188,7 +191,7 @@ describe("meeting-room reservation engine evidence", () => {
       durationMinutes: 30,
       idempotencyKey: "after-cancellation",
       startInstant: "2026-07-20T13:10:00.000Z",
-    })).resolves.toMatchObject({ status: 201 });
+    })).resolves.toMatchObject({ category: "CREATED" });
   });
 
   test("CC-01 engine evidence: ten simultaneous requests never exceed room capacity", async () => {

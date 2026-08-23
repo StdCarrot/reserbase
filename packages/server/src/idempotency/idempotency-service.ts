@@ -4,41 +4,39 @@ import {
   StableError,
   createIdempotencyClaimInput,
   createStoredIdempotencyOutcome,
-  requireTrustedOrganizationId,
+  requireCreatedOperationScope,
+  type ApplicationResultInput,
   type IdempotencyClaim,
   type IdempotencyClaimInput,
   type IdempotencyStore,
   type JsonCompatibleValue,
+  type OperationScope,
   type StoredIdempotencyOutcome,
-  type TrustedOrganizationContext,
 } from "@reserbase/core";
 
 const DEFAULT_RETENTION_SECONDS = 86_400;
 
 export interface IdempotencyService {
   claim(
-    context: TrustedOrganizationContext,
+    scope: OperationScope,
     input: IdempotencyClaimInput,
   ): Promise<IdempotencyClaim>;
   complete(
-    context: TrustedOrganizationContext,
+    scope: OperationScope,
     claimId: string,
-    outcome: Readonly<{
-      status: number;
-      headers: Readonly<Record<string, string>>;
-      body: unknown;
-    }>,
+    outcome: ApplicationResultInput,
   ): Promise<StoredIdempotencyOutcome>;
 }
 
-function requireAuthenticated(context: TrustedOrganizationContext): void {
-  requireTrustedOrganizationId(context);
-  if (context.principal.kind !== "principal") {
+function requireAuthenticated(scope: OperationScope): OperationScope {
+  const operationScope = requireCreatedOperationScope(scope);
+  if (operationScope.principal.kind !== "principal") {
     throw new StableError(
       "AUTHENTICATED_PRINCIPAL_REQUIRED",
       "An authenticated principal is required.",
     );
   }
+  return operationScope;
 }
 
 function canonicalJson(value: JsonCompatibleValue): string {
@@ -85,14 +83,13 @@ export function createIdempotencyService(
   const store = config.store;
 
   return Object.freeze<IdempotencyService>({
-    async claim(context, suppliedInput) {
-      requireAuthenticated(context);
+    async claim(scope, suppliedInput) {
+      const operationScope = requireAuthenticated(scope);
       const input = createIdempotencyClaimInput(suppliedInput);
       const normalizedKey = input.key.normalize("NFC").trim();
-      return store.claim(context, Object.freeze({
+      return store.claim(operationScope, Object.freeze({
         claimId: randomUUID(),
-        operation: input.operation,
-        route: input.route,
+        operationId: input.operationId,
         keyDigest: digest(normalizedKey),
         requestFingerprint: digest(canonicalJson(
           input.requestValue as JsonCompatibleValue,
@@ -101,10 +98,10 @@ export function createIdempotencyService(
       }));
     },
 
-    async complete(context, claimId, suppliedOutcome) {
-      requireAuthenticated(context);
+    async complete(scope, claimId, suppliedOutcome) {
+      const operationScope = requireAuthenticated(scope);
       const outcome = createStoredIdempotencyOutcome(suppliedOutcome);
-      return store.complete(context, Object.freeze({ claimId, outcome }));
+      return store.complete(operationScope, Object.freeze({ claimId, outcome }));
     },
   });
 }

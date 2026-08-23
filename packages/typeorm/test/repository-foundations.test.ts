@@ -1,4 +1,5 @@
 import {
+  createOrganizationOperationScope,
   requireOrganizationContext,
   type IdempotencyStoreClaimInput,
 } from "@reserbase/core";
@@ -12,8 +13,7 @@ type ClaimTestDialect = "postgres" | "mysql" | "better-sqlite3";
 function claimPersistenceInput(): IdempotencyStoreClaimInput {
   return Object.freeze({
     claimId: "claim-one",
-    operation: "booking.create",
-    route: "/api/reserbase/v1/bookings",
+    operationId: "booking.create",
     keyDigest: "a".repeat(64),
     requestFingerprint: "b".repeat(64),
     retentionSeconds: 86_400,
@@ -21,14 +21,14 @@ function claimPersistenceInput(): IdempotencyStoreClaimInput {
 }
 
 function claimContext() {
-  return requireOrganizationContext({
+  return createOrganizationOperationScope(requireOrganizationContext({
     principal: { kind: "principal", principalId: "principal-one" },
     organizationId: "organization-one",
     locale: "en",
     timeZone: "UTC",
     permissions: Object.freeze([]),
     requestId: "request-one",
-  });
+  }));
 }
 
 function uniqueCollision(dialect: ClaimTestDialect): Error {
@@ -55,8 +55,8 @@ function createClaimReadFixture(
     claimId: "claim-winner",
     organizationId: "organization-one",
     principalId: "principal-one",
-    operation: input.operation,
-    route: input.route,
+    operation: input.operationId,
+    route: input.operationId,
     keyDigest: input.keyDigest,
     requestFingerprint: input.requestFingerprint,
     status: "PENDING",
@@ -65,14 +65,19 @@ function createClaimReadFixture(
     outcome: null,
   } as const;
   let insertAttempted = false;
-  const findOneBy = vi.fn(async () => insertAttempted ? winner : null);
-  const getOne = vi.fn(async () => insertAttempted ? winner : null);
+  const getMany = vi.fn(async () => insertAttempted ? [winner] : []);
   const queryBuilder = {
+    addOrderBy: vi.fn(),
+    getMany,
+    orderBy: vi.fn(),
     setLock: vi.fn(),
+    take: vi.fn(),
     where: vi.fn(),
-    getOne,
   };
+  queryBuilder.addOrderBy.mockReturnValue(queryBuilder);
+  queryBuilder.orderBy.mockReturnValue(queryBuilder);
   queryBuilder.setLock.mockReturnValue(queryBuilder);
+  queryBuilder.take.mockReturnValue(queryBuilder);
   queryBuilder.where.mockReturnValue(queryBuilder);
   const createQueryBuilder = vi.fn(() => queryBuilder);
   const insert = vi.fn(async () => {
@@ -80,7 +85,6 @@ function createClaimReadFixture(
     throw insertError;
   });
   const repository = {
-    findOneBy,
     createQueryBuilder,
     insert,
   };
@@ -118,7 +122,7 @@ function createClaimReadFixture(
   return {
     createQueryBuilder,
     dataSource,
-    findOneBy,
+    getMany,
     insert,
     manager,
     queryBuilder,
@@ -168,12 +172,8 @@ describe("repository persistence foundations", () => {
 
       expect(fixture.insert).toHaveBeenCalledOnce();
       expect(fixture.transaction).toHaveBeenCalledTimes(2);
-      expect(fixture.findOneBy).toHaveBeenCalledTimes(
-        supportsLockingRead ? 1 : 2,
-      );
-      expect(fixture.createQueryBuilder).toHaveBeenCalledTimes(
-        supportsLockingRead ? 1 : 0,
-      );
+      expect(fixture.createQueryBuilder).toHaveBeenCalledTimes(2);
+      expect(fixture.getMany).toHaveBeenCalledTimes(2);
       expect(fixture.queryBuilder.setLock).toHaveBeenCalledTimes(
         supportsLockingRead ? 1 : 0,
       );
@@ -182,7 +182,7 @@ describe("repository persistence foundations", () => {
           "pessimistic_write",
         );
       }
-      expect(fixture.findOneBy.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(fixture.getMany.mock.invocationCallOrder[0]).toBeLessThan(
         fixture.insert.mock.invocationCallOrder[0] ?? 0,
       );
     },
@@ -201,7 +201,7 @@ describe("repository persistence foundations", () => {
       claimPersistenceInput(),
     )).rejects.toBe(deadlock);
     expect(fixture.transaction).toHaveBeenCalledOnce();
-    expect(fixture.findOneBy).toHaveBeenCalledOnce();
-    expect(fixture.createQueryBuilder).not.toHaveBeenCalled();
+    expect(fixture.createQueryBuilder).toHaveBeenCalledOnce();
+    expect(fixture.getMany).toHaveBeenCalledOnce();
   });
 });

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 
 import {
+  academyEvidenceDates,
   createAcademyFixture,
   type AcademyFixture,
 } from "../src/fixture.js";
@@ -16,6 +17,14 @@ async function fixture() {
   const created = await createAcademyFixture();
   openFixtures.add(created);
   return created;
+}
+
+function addMinutes(instant: string, minutes: number) {
+  return new Date(new Date(instant).getTime() + minutes * 60_000).toISOString();
+}
+
+function recurrenceFragment(instant: string) {
+  return `${instant.slice(0, 10).replaceAll("-", "")}T100000[UTC]`;
 }
 
 describe("academy reservation engine evidence", () => {
@@ -55,12 +64,14 @@ describe("academy reservation engine evidence", () => {
 
     await expect(academy.scheduleExceptionEvidence()).resolves.toEqual({
       existingBookingRecurrenceId: expect.stringContaining(
-        "20260727T100000[UTC]",
+        recurrenceFragment(academyEvidenceDates.occurrenceStarts[1]!),
       ),
-      existingBookingStart: "2026-07-27T10:00:00.000Z",
+      existingBookingStart: academyEvidenceDates.occurrenceStarts[1],
       closedStarts: [],
-      existingOccurrenceStart: "2026-07-27T10:00:00.000Z",
-      movedStarts: ["2026-07-27T13:00:00.000Z"],
+      existingOccurrenceStart: academyEvidenceDates.occurrenceStarts[1],
+      movedStarts: [
+        `${academyEvidenceDates.localDates[1]}T13:00:00.000Z`,
+      ],
     });
   });
 
@@ -90,11 +101,15 @@ describe("academy reservation engine evidence", () => {
         members: [
           {
             bookingId: "editable-series-occurrence-replacement",
-            recurrenceId: expect.stringContaining("20260727T100000[UTC]"),
+            recurrenceId: expect.stringContaining(recurrenceFragment(
+              academyEvidenceDates.occurrenceStarts[1]!,
+            )),
           },
           {
             bookingId: "editable-series-booking-3",
-            recurrenceId: expect.stringContaining("20260803T100000[UTC]"),
+            recurrenceId: expect.stringContaining(recurrenceFragment(
+              academyEvidenceDates.occurrenceStarts[2]!,
+            )),
           },
         ],
         stableRecurrenceIds: true,
@@ -102,21 +117,27 @@ describe("academy reservation engine evidence", () => {
       occurrenceReplacement: {
         allocations: [
           {
-            allocationEndInstant: "2026-08-10T11:00:00.000Z",
-            allocationStartInstant: "2026-08-10T10:00:00.000Z",
+            allocationEndInstant: addMinutes(
+              academyEvidenceDates.occurrenceStarts[3]!,
+              60,
+            ),
+            allocationStartInstant: academyEvidenceDates.occurrenceStarts[3],
             targetId: "classroom",
           },
           {
-            allocationEndInstant: "2026-08-10T11:00:00.000Z",
-            allocationStartInstant: "2026-08-10T10:00:00.000Z",
+            allocationEndInstant: addMinutes(
+              academyEvidenceDates.occurrenceStarts[3]!,
+              60,
+            ),
+            allocationStartInstant: academyEvidenceDates.occurrenceStarts[3],
             targetId: "instructor",
           },
         ],
         bookingId: "editable-series-occurrence-replacement",
-        endInstant: "2026-08-10T11:00:00.000Z",
+        endInstant: addMinutes(academyEvidenceDates.occurrenceStarts[3]!, 60),
         occurrenceId: "math-occurrence-4",
         overrideKind: "REPLACEMENT",
-        startInstant: "2026-08-10T10:00:00.000Z",
+        startInstant: academyEvidenceDates.occurrenceStarts[3],
       },
       wholeEdit: {
         durationMinutes: 45,
@@ -124,38 +145,56 @@ describe("academy reservation engine evidence", () => {
           {
             allocations: [
               {
-                allocationEndInstant: "2026-08-17T10:45:00.000Z",
-                allocationStartInstant: "2026-08-17T10:00:00.000Z",
+                allocationEndInstant: addMinutes(
+                  academyEvidenceDates.occurrenceStarts[4]!,
+                  45,
+                ),
+                allocationStartInstant: academyEvidenceDates.occurrenceStarts[4],
                 targetId: "classroom",
               },
               {
-                allocationEndInstant: "2026-08-17T10:45:00.000Z",
-                allocationStartInstant: "2026-08-17T10:00:00.000Z",
+                allocationEndInstant: addMinutes(
+                  academyEvidenceDates.occurrenceStarts[4]!,
+                  45,
+                ),
+                allocationStartInstant: academyEvidenceDates.occurrenceStarts[4],
                 targetId: "instructor",
               },
             ],
             bookingId: "editable-series-whole-1",
-            endInstant: "2026-08-17T10:45:00.000Z",
+            endInstant: addMinutes(
+              academyEvidenceDates.occurrenceStarts[4]!,
+              45,
+            ),
             occurrenceId: "math-occurrence-5",
-            startInstant: "2026-08-17T10:00:00.000Z",
+            startInstant: academyEvidenceDates.occurrenceStarts[4],
           },
           {
             allocations: [
               {
-                allocationEndInstant: "2026-08-24T10:45:00.000Z",
-                allocationStartInstant: "2026-08-24T10:00:00.000Z",
+                allocationEndInstant: addMinutes(
+                  academyEvidenceDates.occurrenceStarts[5]!,
+                  45,
+                ),
+                allocationStartInstant: academyEvidenceDates.occurrenceStarts[5],
                 targetId: "classroom",
               },
               {
-                allocationEndInstant: "2026-08-24T10:45:00.000Z",
-                allocationStartInstant: "2026-08-24T10:00:00.000Z",
+                allocationEndInstant: addMinutes(
+                  academyEvidenceDates.occurrenceStarts[5]!,
+                  45,
+                ),
+                allocationStartInstant: academyEvidenceDates.occurrenceStarts[5],
                 targetId: "instructor",
               },
             ],
             bookingId: "editable-series-whole-2",
-            endInstant: "2026-08-24T10:45:00.000Z",
+            endInstant: addMinutes(
+              academyEvidenceDates.occurrenceStarts[5]!,
+              45,
+            ),
             occurrenceId: "math-occurrence-6",
-            startInstant: "2026-08-24T10:00:00.000Z",
+            startInstant: academyEvidenceDates.occurrenceStarts[5],
           },
         ],
       },

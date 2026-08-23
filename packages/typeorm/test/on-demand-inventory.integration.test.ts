@@ -639,12 +639,12 @@ describe("TypeORM on-demand inventory", () => {
     });
     const configuration = createReserbaseDataSourceConfiguration(namespace);
 
-    expect(configuration.migrations.at(-6)?.name).toMatch(/0000000000005$/);
+    expect(configuration.migrations.at(4)?.name).toMatch(/0000000000005$/);
     const dataSource = new DataSource({
       type: "better-sqlite3",
       database: ":memory:",
       entities: [...configuration.entities],
-      migrations: [...configuration.migrations.slice(0, -5)],
+      migrations: [...configuration.migrations.slice(0, 5)],
       synchronize: false,
     });
     openDataSources.add(dataSource);

@@ -53,6 +53,8 @@ export * from "./ports/auth-adapter.js";
 export * from "./ports/audit-store.js";
 export * from "./ports/idempotency-store.js";
 export * from "./ports/organization-context.js";
+export * from "./ports/operation-scope.js";
+export * from "./ports/public-operation-repositories.js";
 export * from "./ports/reservation-repositories.js";
 export * from "./ports/tenancy-repositories.js";
 export * from "./principal.js";

@@ -35,6 +35,14 @@ type SeriesReplacement = Readonly<{
 }>;
 
 type SeriesService = Readonly<{
+  createPublic(
+    context: core.TrustedOrganizationContext,
+    input: unknown,
+  ): Promise<core.StoredIdempotencyOutcome>;
+  editOccurrencePublic(
+    context: core.TrustedOrganizationContext,
+    input: unknown,
+  ): Promise<core.StoredIdempotencyOutcome>;
   create(context: core.TrustedOrganizationContext, input: Readonly<{
     auditEntryId: string;
     idempotencyKey: string;
@@ -826,6 +834,141 @@ function createInput(plan: SeriesPlan, occurrenceIds: readonly string[]) {
 }
 
 describe("atomic booking series persistence", () => {
+  test("derives a public on-demand series from current command state", async () => {
+    const fixture = await createFixture();
+    const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(
+      fixture.dataSource,
+    );
+    await tenancy.serviceOfferings.insert(fixture.activeContext, {
+      serviceOfferingId: "offering-public-series",
+      serviceId: "service-math",
+      scopeNodeId: "location",
+      displayName: "Public series",
+      inventoryMode: "ON_DEMAND",
+      ownership: { kind: "ORGANIZATION" },
+      visibility: "ORGANIZATION",
+      priceDefinition: null,
+      state: "ACTIVE",
+    });
+    await typeormAdapter.createTypeOrmScheduleRepository(fixture.dataSource)
+      .replace(
+        fixture.activeContext,
+        core.createScheduleOwnerReference({
+          kind: "OFFERING",
+          ownerId: "offering-public-series",
+        }),
+        schedule(),
+      );
+    await typeormAdapter.createTypeOrmResourceRequirementRepository(
+      fixture.dataSource,
+    ).replace(
+      fixture.activeContext,
+      core.createOfferingAssignmentPolicy({
+        organizationId: "organization-a",
+        serviceOfferingId: "offering-public-series",
+        assignmentPolicy: "ASSIGN_AT_HOLD",
+      }),
+      [core.createResourceRequirement({
+        organizationId: "organization-a",
+        resourceRequirementId: "classroom-requirement",
+        serviceOfferingId: "offering-public-series",
+        targetKind: "RESOURCE",
+        targetId: "classroom",
+        resourceCount: 1,
+        capacityUnitsPerResource: 1,
+        customerSelectionAllowed: true,
+        deferredPoolCapacity: null,
+        eligibleResourceIds: [],
+      })],
+    );
+
+    const result = await serviceFactory()({
+      dataSource: fixture.dataSource,
+    }).createPublic(fixture.activeContext, {
+      serviceOfferingId: "offering-public-series",
+      firstLocalDate: "2026-07-20",
+      localStartTime: "10:00",
+      durationMinutes: 60,
+      timeZone: "UTC",
+      recurrence: {
+        frequency: "WEEKLY",
+        intervalWeeks: 1,
+        byWeekday: [1],
+        boundary: { kind: "COUNT", count: 2 },
+      },
+      exclusionRecurrenceIds: [],
+      occurrenceIds: [],
+      partySize: 1,
+      participantIds: [],
+      resourceSelections: [{
+        requirementId: "classroom-requirement",
+        targetKind: "RESOURCE",
+        targetId: "classroom",
+      }],
+      idempotencyKey: "public-series",
+    });
+
+    expect(result).toMatchObject({
+      category: "CREATED",
+      payload: { bookingIds: expect.any(Array) },
+    });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .countBy({ serviceOfferingId: "offering-public-series" }))
+      .resolves.toBe(2);
+    const payload = result.payload as Readonly<{
+      bookingSeriesId: string;
+      recurrenceIds: readonly string[];
+    }>;
+    await expect(serviceFactory()({ dataSource: fixture.dataSource })
+      .editOccurrencePublic(fixture.activeContext, {
+        bookingSeriesId: payload.bookingSeriesId,
+        selectedRecurrenceId: payload.recurrenceIds[0],
+        replacement: null,
+        resourceSelections: [],
+        idempotencyKey: "public-series-exclusion",
+      })).resolves.toMatchObject({ category: "VALUE" });
+  });
+
+  test("derives a public fixed-occurrence series from verified occurrences", async () => {
+    const fixture = await createFixture();
+
+    const result = await serviceFactory()({
+      dataSource: fixture.dataSource,
+    }).createPublic(fixture.activeContext, {
+      serviceOfferingId: "offering-fixed",
+      firstLocalDate: "2026-07-20",
+      localStartTime: "10:00",
+      durationMinutes: 60,
+      timeZone: "UTC",
+      recurrence: {
+        frequency: "WEEKLY",
+        intervalWeeks: 1,
+        byWeekday: [1],
+        boundary: { kind: "COUNT", count: 2 },
+      },
+      exclusionRecurrenceIds: [],
+      occurrenceIds: ["occurrence-1", "occurrence-2"],
+      partySize: 1,
+      participantIds: [],
+      resourceSelections: [],
+      idempotencyKey: "public-fixed-series",
+    });
+
+    expect(result).toMatchObject({
+      category: "CREATED",
+      payload: { bookingIds: expect.any(Array) },
+    });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .countBy({ serviceOfferingId: "offering-fixed" })).resolves.toBe(2);
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence").find({
+      where: { occurrenceId: In(["occurrence-1", "occurrence-2"]) },
+      order: { occurrenceId: "ASC" },
+    })).resolves.toEqual([
+      expect.objectContaining({ occurrenceId: "occurrence-1", reservedQuantity: 1 }),
+      expect.objectContaining({ occurrenceId: "occurrence-2", reservedQuantity: 1 }),
+    ]);
+  });
+
   test("rolls back every fragment when one member conflicts", async () => {
     const fixture = await createFixture();
     await fixture.dataSource.getRepository("ReserbaseOccurrence").update({
@@ -897,8 +1040,8 @@ describe("atomic booking series persistence", () => {
       input,
     );
     expect(maximumOutcome).toEqual(expect.objectContaining({
-      status: 201,
-      body: {
+      category: "CREATED",
+      payload: {
         bookingSeriesId: plan.bookingSeriesId,
         bookingIds: input.bookings.map(({ bookingId }) => bookingId),
         recurrenceIds: plan.occurrences.map(({ recurrenceId }) => recurrenceId),
@@ -966,7 +1109,7 @@ describe("atomic booking series persistence", () => {
       .findOneByOrFail({ organizationId: "organization-a" });
     expect(idempotency.status).toBe("COMPLETED");
     expect(JSON.parse(idempotency.outcome)).toEqual(expect.objectContaining({
-      body: expect.objectContaining({
+      payload: expect.objectContaining({
         bookingSeriesId: plan.bookingSeriesId,
         bookingCount: 366,
         bookingIdsDigest: expect.stringMatching(/^[a-f\d]{64}$/),
@@ -1062,7 +1205,7 @@ describe("atomic booking series persistence", () => {
       bookingId: "mutated-booking",
     });
 
-    await expect(pending).resolves.toMatchObject({ status: 201 });
+    await expect(pending).resolves.toMatchObject({ category: "CREATED" });
     await expect(fixture.dataSource.getRepository("ReserbaseBooking")
       .findBy({
         organizationId: "organization-a",
@@ -1187,7 +1330,7 @@ describe("atomic booking series persistence", () => {
       bookings: reversedBookings,
     } as const;
     const created = await service.create(fixture.activeContext, input);
-    expect(created).toMatchObject({ status: 201 });
+    expect(created).toMatchObject({ category: "CREATED" });
 
     const seriesInsert = queries.findIndex(({ sql }) => (
       /INSERT INTO .*booking_series_booking_series/.test(sql)
@@ -1298,7 +1441,7 @@ describe("atomic booking series persistence", () => {
         automaticBooking(plan, 0, "auto-occurrence-1"),
         automaticBooking(plan, 1, "auto-occurrence-overlap-2"),
       ],
-    })).resolves.toMatchObject({ status: 201 });
+    })).resolves.toMatchObject({ category: "CREATED" });
 
     const allocations = await fixture.dataSource.getRepository(
       "ReserbaseBookingAllocation",
@@ -1398,7 +1541,7 @@ describe("atomic booking series persistence", () => {
           "auto-occurrence-1",
           assignmentPolicy,
         ),
-      })).resolves.toMatchObject({ status: 200 });
+      })).resolves.toMatchObject({ category: "VALUE" });
 
       await expect(fixture.dataSource.getRepository("ReserbaseBooking")
         .findOneByOrFail({
@@ -1489,7 +1632,7 @@ describe("atomic booking series persistence", () => {
             assignmentPolicy,
           )
         )),
-      })).resolves.toMatchObject({ status: 200 });
+      })).resolves.toMatchObject({ category: "VALUE" });
 
       const replacementRows = await fixture.dataSource.getRepository(
         "ReserbaseBooking",
@@ -1604,7 +1747,7 @@ describe("atomic booking series persistence", () => {
       durationMinutes: 60,
       idempotencyKey: "mixed-assignment-phase",
       replacements: [pendingReplacement, concreteReplacement],
-    })).resolves.toMatchObject({ status: 200 });
+    })).resolves.toMatchObject({ category: "VALUE" });
 
     await expect(fixture.dataSource.getRepository("ReserbaseBooking")
       .findOneByOrFail({
@@ -1716,7 +1859,7 @@ describe("atomic booking series persistence", () => {
     });
 
     await expect(service.create(fixture.activeContext, input)).resolves
-      .toMatchObject({ status: 201 });
+      .toMatchObject({ category: "CREATED" });
     expect(probes).toBe(2);
     await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries")
       .count()).resolves.toBe(1);
@@ -1825,7 +1968,7 @@ describe("atomic booking series persistence", () => {
         "occurrence-1",
         "2026-07-20T10:00:00.000Z",
       ),
-    })).resolves.toMatchObject({ status: 200 });
+    })).resolves.toMatchObject({ category: "VALUE" });
 
     await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
       .findOneByOrFail({
@@ -1868,7 +2011,7 @@ describe("atomic booking series persistence", () => {
         "occurrence-1",
         "2026-07-20T10:00:00.000Z",
       ),
-    })).resolves.toMatchObject({ status: 200 });
+    })).resolves.toMatchObject({ category: "VALUE" });
 
     await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
       .countBy({ organizationId: "organization-a" })).resolves.toBe(2);
@@ -2053,7 +2196,7 @@ describe("atomic booking series persistence", () => {
         "occurrence-4",
         "2026-08-10T10:00:00.000Z",
       ),
-    })).resolves.toMatchObject({ status: 200 });
+    })).resolves.toMatchObject({ category: "VALUE" });
 
     const rejectedPlan = createPlan(
       "series-rescheduling-cutoff",
@@ -2664,7 +2807,7 @@ describe("atomic booking series persistence", () => {
           45,
         ),
       ],
-    })).resolves.toMatchObject({ status: 200 });
+    })).resolves.toMatchObject({ category: "VALUE" });
 
     await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
       .countBy({ organizationId: "organization-a" })).resolves.toBe(4);
@@ -3106,7 +3249,7 @@ describe("atomic booking series persistence", () => {
       overrideId: "override-participant",
       recurrenceId: participantPlan.occurrences[0]!.recurrenceId,
       replacement: null,
-    })).resolves.toMatchObject({ status: 200 });
+    })).resolves.toMatchObject({ category: "VALUE" });
 
     const managerPlan = createPlan(
       "series-manager-edit",
@@ -3126,7 +3269,7 @@ describe("atomic booking series persistence", () => {
       overrideId: "override-manager",
       recurrenceId: managerPlan.occurrences[0]!.recurrenceId,
       replacement: null,
-    })).resolves.toMatchObject({ status: 200 });
+    })).resolves.toMatchObject({ category: "VALUE" });
 
     const administratorPlan = createPlan(
       "series-administrator-edit",
@@ -3146,7 +3289,7 @@ describe("atomic booking series persistence", () => {
       overrideId: "override-administrator",
       recurrenceId: administratorPlan.occurrences[0]!.recurrenceId,
       replacement: null,
-    })).resolves.toMatchObject({ status: 200 });
+    })).resolves.toMatchObject({ category: "VALUE" });
 
     const distantManagerPlan = createPlan(
       "series-distant-manager-edit",
@@ -3272,7 +3415,7 @@ describe("atomic booking series persistence", () => {
     await expect(service.editOccurrence(context("manager"), {
       ...edit,
       idempotencyKey: "resource-authority-manager",
-    })).resolves.toMatchObject({ status: 200 });
+    })).resolves.toMatchObject({ category: "VALUE" });
     await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
       .findOneByOrFail({
         organizationId: "organization-a",
@@ -3320,13 +3463,13 @@ describe("atomic booking series persistence", () => {
       ...wholeInput,
       auditEntryId: "audit-exhausted-administrator",
       idempotencyKey: "exhausted-administrator",
-    })).resolves.toMatchObject({ status: 200 });
+    })).resolves.toMatchObject({ category: "VALUE" });
     await expect(service.editWhole(fixture.activeContext, {
       ...wholeInput,
       auditEntryId: "audit-exhausted-creator",
       durationMinutes: 30,
       idempotencyKey: "exhausted-creator",
-    })).resolves.toMatchObject({ status: 200 });
+    })).resolves.toMatchObject({ category: "VALUE" });
   });
 
   test("persists occurrence, forward, and whole-series edits with audit records", async () => {

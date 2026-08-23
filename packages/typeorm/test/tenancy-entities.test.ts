@@ -61,6 +61,11 @@ const reservationEntities = [
   ["ReserbaseWaitlistEntry", "waitlist_entry"],
 ] as const;
 
+const systemOperationEntities = [
+  ["ReserbaseSystemAuditEntry", "system_audit_entry"],
+  ["ReserbaseSystemIdempotencyRecord", "system_idempotency_record"],
+] as const;
+
 const tenantKeys = new Map<string, readonly string[]>([
   ["ReserbaseOrganization", ["organizationId"]],
   ["ReserbaseScopeNode", ["organizationId", "scopeNodeId"]],
@@ -333,7 +338,12 @@ describe("tenancy entity schemas", () => {
     expect(Object.isFrozen(entities)).toBe(true);
     expect(stageOneEntities).toHaveLength(16);
     expect(reservationEntities).toHaveLength(12);
-    for (const entityGroup of [stageOneEntities, reservationEntities]) {
+    expect(systemOperationEntities).toHaveLength(2);
+    for (const entityGroup of [
+      stageOneEntities,
+      reservationEntities,
+      systemOperationEntities,
+    ]) {
       for (const [entityName, baseTableName] of entityGroup) {
         expect(options.get(entityName)).toMatchObject({
           name: entityName,
@@ -367,6 +377,12 @@ describe("tenancy entity schemas", () => {
       .toContainEqual(["principalId"]);
     expect(primaryOrUniqueColumns(options.get("ReserbasePrincipalSystemRole")!))
       .toContainEqual(["principalId", "role"]);
+    for (const [entityName] of systemOperationEntities) {
+      expect(options.get(entityName)?.columns.organizationId).toBeUndefined();
+    }
+    expect(primaryOrUniqueColumns(
+      options.get("ReserbaseSystemIdempotencyRecord")!,
+    )).toContainEqual(["principalId", "operationId", "keyDigest"]);
   });
 
   test.each([
@@ -398,6 +414,9 @@ describe("tenancy entity schemas", () => {
         auditColumns?.timestamp,
         idempotencyColumns?.createdAt,
         idempotencyColumns?.expiresAt,
+        options.get("ReserbaseSystemAuditEntry")?.columns.timestamp,
+        options.get("ReserbaseSystemIdempotencyRecord")?.columns.createdAt,
+        options.get("ReserbaseSystemIdempotencyRecord")?.columns.expiresAt,
       ];
       for (const column of timestampColumns) {
         expect(column?.type).toBe(expectedType);
@@ -464,6 +483,7 @@ describe("tenancy entity schemas", () => {
       "0000000000008",
       "0000000000009",
       "0000000000010",
+      "0000000000011",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -475,6 +495,7 @@ describe("tenancy entity schemas", () => {
       "0000000000008",
       "0000000000009",
       "0000000000010",
+      "0000000000011",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -487,6 +508,7 @@ describe("tenancy entity schemas", () => {
       "0000000000008",
       "0000000000009",
       "0000000000010",
+      "0000000000011",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const names = createReserbaseMigrations(createDatabaseNamespace(config))
@@ -557,6 +579,8 @@ describe("tenancy entity schemas", () => {
 
     expect(columns?.operation?.collation).toBe("utf8mb4_0900_as_cs");
     expect(columns?.route?.collation).toBe("utf8mb4_0900_as_cs");
+    expect(options.get("ReserbaseSystemIdempotencyRecord")
+      ?.columns.operationId?.collation).toBe("utf8mb4_0900_as_cs");
   });
 
   test("creates case-sensitive MySQL idempotency scope columns", async () => {
@@ -636,15 +660,19 @@ describe("tenancy entity schemas", () => {
         "0000000000008",
         "0000000000009",
         "0000000000010",
+        "0000000000011",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
         .map(([, tableName]) => `tenant_${tableName}`);
       const expectedReservationTableNames = reservationEntities
         .map(([, tableName]) => `tenant_${tableName}`);
+      const expectedSystemOperationTableNames = systemOperationEntities
+        .map(([, tableName]) => `tenant_${tableName}`);
       const expectedTableNames = [
         ...expectedStageOneTableNames,
         ...expectedReservationTableNames,
+        ...expectedSystemOperationTableNames,
       ];
       expect(await sqliteTableNames(dataSource)).toEqual(
         expect.arrayContaining(expectedTableNames),
@@ -729,6 +757,8 @@ describe("tenancy entity schemas", () => {
           "organization_id",
           "waitlist_entry_id",
         ]],
+        ["system_audit_entry", ["audit_entry_id"]],
+        ["system_idempotency_record", ["claim_id"]],
       ]);
       for (const [tableName, columns] of expectedPrimaryKeys) {
         await expect(sqlitePrimaryKey(dataSource, `tenant_${tableName}`))
@@ -831,6 +861,8 @@ describe("tenancy entity schemas", () => {
           "created_at",
           "waitlist_entry_id",
         ]]],
+        ["system_audit_entry", [["timestamp", "audit_entry_id"]]],
+        ["system_idempotency_record", [["expires_at", "claim_id"]]],
       ]);
       for (const [tableName, expectedIndices] of expectedLookupIndices) {
         const actualIndices = await sqliteIndexColumns(
@@ -985,6 +1017,24 @@ describe("tenancy entity schemas", () => {
         `INSERT INTO "tenant_policy_assignment" VALUES (`
           + `'org', 'ORGANIZATION', 'org', 'lead-time', 'INHERIT', '{}')`,
       )).rejects.toThrow();
+
+      expect(await sqliteForeignKeyColumns(
+        dataSource,
+        "tenant_system_audit_entry",
+      )).toEqual([["actor_principal_id"]]);
+      expect(await sqliteForeignKeyColumns(
+        dataSource,
+        "tenant_system_idempotency_record",
+      )).toEqual([["principal_id"]]);
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterSystemOperationDown = await sqliteTableNames(dataSource);
+      expect(tablesAfterSystemOperationDown)
+        .not.toContain("tenant_system_audit_entry");
+      expect(tablesAfterSystemOperationDown)
+        .not.toContain("tenant_system_idempotency_record");
+      expect(tablesAfterSystemOperationDown).toContain("tenant_waitlist_entry");
 
       await dataSource.undoLastMigration();
 

@@ -33,6 +33,10 @@ const stageOneEntityNames = [
   "ReserbaseServiceOffering",
   "ReserbasePolicyAssignment",
 ] as const;
+const systemOperationEntityNames = [
+  "ReserbaseSystemAuditEntry",
+  "ReserbaseSystemIdempotencyRecord",
+] as const;
 
 type SchemaLog = Readonly<{
   upQueries: readonly Readonly<{ query: string }>[];
@@ -82,11 +86,14 @@ function unexpectedSchemaBuilderQueries(
     dataSource,
     allowedProtocolEntityNames,
   );
-  const stageOneTables = entityTableMarkers(dataSource, stageOneEntityNames);
+  const ownedTables = entityTableMarkers(dataSource, [
+    ...stageOneEntityNames,
+    ...systemOperationEntityNames,
+  ]);
   const tableOwnership = (query: string) => {
     const identifiers = quotedIdentifiers(query);
-    if (identifiers.some((identifier) => stageOneTables.has(identifier))) {
-      return "stage-one";
+    if (identifiers.some((identifier) => ownedTables.has(identifier))) {
+      return "owned";
     }
     if (identifiers.some((identifier) => protocolTables.has(identifier))) {
       return "protocol";
@@ -98,7 +105,7 @@ function unexpectedSchemaBuilderQueries(
     .map(({ query }) => query)
     .filter((query) => {
       const ownership = tableOwnership(query);
-      if (ownership === "stage-one") {
+      if (ownership === "owned") {
         return true;
       }
       if (ownership === "protocol") {
@@ -204,7 +211,7 @@ async function seedScope(dataSource: DataSource) {
 
 describe("tenancy schema stability", () => {
   test.each(dialects)(
-    "has no Stage 1 schema-builder changes after %s migrations",
+    "has no protected schema-builder changes after %s migrations",
     async (dialect) => {
       const fixture = await createDatabaseFixture(dialect);
       const namespace = namespaceFor(dialect);

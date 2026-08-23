@@ -520,12 +520,12 @@ describe("TypeORM fixed-occurrence inventory", () => {
     const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(
       namespace,
     );
-    expect(configuration.migrations.at(-5)?.name).toMatch(/0000000000006$/);
+    expect(configuration.migrations.at(5)?.name).toMatch(/0000000000006$/);
     const dataSource = new DataSource({
       type: "better-sqlite3",
       database: ":memory:",
       entities: [...configuration.entities],
-      migrations: [...configuration.migrations.slice(0, -4)],
+      migrations: [...configuration.migrations.slice(0, 6)],
       synchronize: false,
     });
     openDataSources.add(dataSource);
