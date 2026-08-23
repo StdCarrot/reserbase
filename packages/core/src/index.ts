@@ -1,5 +1,6 @@
 export * from "./errors.js";
 export * from "./authorization/permission-id.js";
+export * from "./authorization/public-permission.js";
 export * from "./instance.js";
 export * from "./catalog/resource.js";
 export * from "./catalog/resource-pool.js";
