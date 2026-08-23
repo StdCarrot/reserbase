@@ -8,7 +8,10 @@ import {
   composeReserbaseProxy,
   createNextReserbase,
 } from "@reserbase/next";
-import { createReserbaseServer } from "@reserbase/server";
+import {
+  createPublicMountPaths,
+  createReserbaseServer,
+} from "@reserbase/server";
 
 import {
   getReferenceDataSource,
@@ -26,6 +29,7 @@ function available(componentName: string): ProbeResult {
 function createReferenceReserbase() {
   const dataSource = getReferenceDataSource();
   const compositionId = crypto.randomUUID();
+  const publicMountPaths = createPublicMountPaths();
   const authAdapter = createAuthAdapter({
     credentialProtectionKey: getCredentialProtectionKey(),
     dataSource,
@@ -78,6 +82,7 @@ function createReferenceReserbase() {
   const server = createReserbaseServer({
     core,
     dataSource,
+    publicMountPaths,
     decorateResponse(response) {
       response.headers.set(
         "x-reserbase-reference-composition",
@@ -95,6 +100,7 @@ function createReferenceReserbase() {
     core,
     coreConfig,
     dataSource,
+    publicMountPaths,
     server,
     next,
     proxy,

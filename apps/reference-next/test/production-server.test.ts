@@ -157,6 +157,17 @@ describe("reference host composition", () => {
     expect(referenceReserbase.server).toBe(referenceServerReserbase);
     expect(referenceReserbase.next).toBe(referenceNextReserbase);
     expect(referenceReserbase.proxy).toBe(referenceProxy);
+    expect(referenceReserbase.publicMountPaths).toBe(
+      referenceServerReserbase.publicMountPaths,
+    );
+    expect(referenceNextReserbase.publicMountPaths).toBe(
+      referenceReserbase.publicMountPaths,
+    );
+    expect(referenceReserbase.publicMountPaths).toEqual({
+      apiPath: "/api/reserbase/v1",
+      administrationPath: "/admin/reserbase",
+      caldavPath: "/reserbase/dav",
+    });
     expect(referenceServerReserbase.core).toBe(coreReserbase);
     expect(referenceServerReserbase.dataSource).toBe(referenceDataSource);
     expect(referenceNextReserbase.server).toBe(referenceServerReserbase);

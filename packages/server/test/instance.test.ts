@@ -7,6 +7,7 @@ import { describe, expect, expectTypeOf, test, vi } from "vitest";
 
 import {
   CORE_OPERATION_IDS,
+  createPublicMountPaths,
   createReserbaseServer,
   type ReserbaseServerInstance,
 } from "../src/index.js";
@@ -43,57 +44,35 @@ function createCoreInstance() {
 }
 
 describe("framework-neutral server construction", () => {
-  test.each([
-    "/reserbase/dav",
-    "/calendar",
-    "/calendar/v1",
-    "/.well-known/caldav",
-  ])("retains reachable canonical DAV root %s", (davPath) => {
+  test("retains one immutable default public mount contract", () => {
     const server = createReserbaseServer({
       core: createCoreInstance(),
       dataSource: { isInitialized: false },
-      davPath,
     });
 
-    expect(server.config.davPath).toBe(davPath);
+    expect(server.publicMountPaths).toBe(server.config.publicMountPaths);
+    expect(server.publicMountPaths).toEqual({
+      apiPath: "/api/reserbase/v1",
+      administrationPath: "/admin/reserbase",
+      caldavPath: "/reserbase/dav",
+    });
+    expect(Object.isFrozen(server.publicMountPaths)).toBe(true);
   });
 
-  test.each([
-    "reserbase/dav",
-    "/",
-    "/reserbase/dav/",
-    "/reserbase/dav?depth=1",
-    "/reserbase/dav#collection",
-    "/reserbase/./dav",
-    "/reserbase/../dav",
-    "/reserbase/%2e/dav",
-    "/reserbase/%2E/dav",
-    "/reserbase/%2e%2e/dav",
-    "/reserbase/%2E%2E/dav",
-    "/reserbase//dav",
-    "/reserbase///dav",
-    String.raw`/reserbase\dav`,
-    String.raw`\\other.example/dav`,
-    "//other.example/dav",
-    "https://other.example/dav",
-  ])("rejects non-canonical DAV root %s", (davPath) => {
-    expect(() => createReserbaseServer({
+  test("retains one supplied immutable custom public mount contract", () => {
+    const publicMountPaths = createPublicMountPaths({
+      apiPath: "/booking/v2",
+      administrationPath: "/operations",
+      caldavPath: "/calendar",
+    });
+    const server = createReserbaseServer({
       core: createCoreInstance(),
       dataSource: { isInitialized: false },
-      davPath,
-    })).toThrowError(new TypeError(
-      "The Reserbase DAV path must be a canonical absolute path without a trailing slash",
-    ));
-  });
+      publicMountPaths,
+    });
 
-  test("rejects a non-string DAV root with the canonical path error", () => {
-    expect(() => createReserbaseServer({
-      core: createCoreInstance(),
-      dataSource: { isInitialized: false },
-      davPath: 7 as never,
-    })).toThrowError(new TypeError(
-      "The Reserbase DAV path must be a canonical absolute path without a trailing slash",
-    ));
+    expect(server.publicMountPaths).toBe(publicMountPaths);
+    expect(server.config.publicMountPaths).toBe(publicMountPaths);
   });
 
   test.each([

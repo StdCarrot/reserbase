@@ -8,8 +8,8 @@ import type { NextReserbaseInstance } from "./create-next-reserbase.js";
 
 export type { NextProxy } from "next/server.js";
 
-function isDavPath(pathname: string, davPath: string) {
-  return pathname === davPath || pathname.startsWith(`${davPath}/`);
+function isDavPath(pathname: string, caldavPath: string) {
+  return pathname === caldavPath || pathname.startsWith(`${caldavPath}/`);
 }
 
 export function composeReserbaseProxy(
@@ -17,13 +17,13 @@ export function composeReserbaseProxy(
   existingProxy?: NextProxy,
 ): NextProxy {
   const server = next.server;
-  const davPath = server.config.davPath;
+  const caldavPath = next.publicMountPaths.caldavPath;
 
   return async function composedProxy(
     request: NextRequest,
     context: NextFetchEvent,
   ) {
-    if (isDavPath(new URL(request.url).pathname, davPath)) {
+    if (isDavPath(new URL(request.url).pathname, caldavPath)) {
       return server.handle(request);
     }
 

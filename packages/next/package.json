@@ -17,7 +17,7 @@
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "test": "vitest run --config ../../vitest.config.ts --project unit packages/next/test --passWithNoTests",
     "test:integration": "vitest run --config ../../vitest.config.ts --project integration packages/next/test --passWithNoTests",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types vite/client test/compose-proxy.test.ts"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types vite/client test/*.test.ts"
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"

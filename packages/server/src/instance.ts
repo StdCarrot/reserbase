@@ -5,6 +5,7 @@ import {
   type ResolvedReserbaseServerConfig,
 } from "./config.js";
 import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
+import type { PublicMountPaths } from "./public-mount-paths.js";
 
 export interface ReserbaseServerInstance<
   TDataSource extends ReserbaseDataSource = ReserbaseDataSource,
@@ -13,6 +14,7 @@ export interface ReserbaseServerInstance<
   readonly core: ResolvedReserbaseServerConfig<TDataSource>["core"];
   readonly dataSource: TDataSource;
   readonly operations?: AuthorizedCoreOperationServices;
+  readonly publicMountPaths: PublicMountPaths;
   handle(request: Request): Promise<Response>;
 }
 
@@ -36,8 +38,8 @@ function jsonResponse(value: unknown, init?: ResponseInit) {
   return new Response(JSON.stringify(value), { ...init, headers });
 }
 
-function isDavPath(pathname: string, davPath: string) {
-  return pathname === davPath || pathname.startsWith(`${davPath}/`);
+function isDavPath(pathname: string, caldavPath: string) {
+  return pathname === caldavPath || pathname.startsWith(`${caldavPath}/`);
 }
 
 function davResponse() {
@@ -76,12 +78,16 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     config,
     core: config.core,
     dataSource: config.dataSource,
+    publicMountPaths: config.publicMountPaths,
     ...(config.operations === undefined
       ? {}
       : { operations: config.operations }),
     async handle(request: Request) {
       const pathname = new URL(request.url).pathname;
-      const isDavRequest = isDavPath(pathname, config.davPath)
+      const isDavRequest = isDavPath(
+        pathname,
+        config.publicMountPaths.caldavPath,
+      )
         && DAV_METHODS.has(request.method);
       const isHealthRequest = pathname === "/api/reserbase/health";
 
