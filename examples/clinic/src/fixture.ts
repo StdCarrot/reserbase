@@ -25,8 +25,18 @@ const organizationId = "organization-a";
 const locationId = "clinic-location";
 const offeringId = "consultation-offering";
 const timeZone = "UTC";
-const startInstant = "2026-07-20T10:00:00.000Z";
-const endInstant = "2026-07-20T11:00:00.000Z";
+const evidenceDate = (() => {
+  const value = new Date();
+  value.setUTCHours(0, 0, 0, 0);
+  value.setUTCDate(value.getUTCDate() + 14);
+  return value.toISOString().slice(0, 10);
+})();
+export const clinicEvidenceInstants = Object.freeze({
+  start: `${evidenceDate}T10:00:00.000Z`,
+  end: `${evidenceDate}T11:00:00.000Z`,
+});
+const startInstant = clinicEvidenceInstants.start;
+const endInstant = clinicEvidenceInstants.end;
 
 type SpecialtyId = "cardiology" | "dermatology" | "general";
 

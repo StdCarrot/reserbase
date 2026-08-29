@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 
 import {
+  clinicEvidenceInstants,
   createClinicFixture,
   type ClinicFixture,
 } from "../src/fixture.js";
@@ -27,7 +28,7 @@ describe("clinic reservation engine evidence", () => {
       practitionerId: "practitioner-cardiology",
       specialtyId: "cardiology",
     })).resolves.toMatchObject({
-      outcome: { body: { status: "CONFIRMED" } },
+      outcome: { category: "CREATED", payload: { status: "CONFIRMED" } },
       practitionerId: "practitioner-cardiology",
       specialtyId: "cardiology",
     });
@@ -103,14 +104,14 @@ describe("clinic reservation engine evidence", () => {
     await expect(clinic.bookingSnapshot("minimal-scheduling-data"))
       .resolves.toEqual({
         createdByPrincipalId: "customer",
-        endInstant: "2026-07-20T11:00:00.000Z",
+        endInstant: clinicEvidenceInstants.end,
         externalIdentifiers: { clinicIntakeId: "intake-minimal-scheduling-data" },
         metadata: {
           practitionerId: "practitioner-general",
           schedulingFields: { visitType: "INITIAL" },
           specialtyId: "general",
         },
-        startInstant: "2026-07-20T10:00:00.000Z",
+        startInstant: clinicEvidenceInstants.start,
         timeZone: "UTC",
       });
     const serializedEvidence = JSON.stringify({
