@@ -25,5 +25,19 @@ export {
   type ReservationProcessEvidence,
   type ReservationRetryAttempt,
 } from "./reservation-engine-contract.js";
+export {
+  startProductionHost,
+  withProductionHost,
+  type ProductionHost,
+  type ProductionHostCommand,
+  type ProductionHostContext,
+  type ProductionHostOptions,
+} from "./browser/production-host.js";
+export {
+  runAgentBrowserSmoke,
+  type AgentBrowserCommandEvidence,
+  type AgentBrowserSmokeEvidence,
+  type AgentBrowserSmokeOptions,
+} from "./browser/agent-browser.js";
 
 export const packageName = "@reserbase/testing" as const;

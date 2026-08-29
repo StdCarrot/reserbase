@@ -23,13 +23,14 @@ export default defineConfig({
           ],
           exclude: [
             "**/node_modules/**",
+            "**/*.browser.ts",
             "**/*.integration.test.ts",
           ],
         },
       },
       {
         test: {
-          exclude: ["**/node_modules/**"],
+          exclude: ["**/node_modules/**", "**/*.browser.ts"],
           name: "integration",
           include: ["**/*.integration.test.ts"],
         },

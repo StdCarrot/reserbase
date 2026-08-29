@@ -126,22 +126,43 @@ importers:
       '@reserbase/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@reserbase/next':
+        specifier: workspace:*
+        version: link:../../packages/next
       '@reserbase/server':
         specifier: workspace:*
         version: link:../../packages/server
       '@reserbase/typeorm':
         specifier: workspace:*
         version: link:../../packages/typeorm
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 22.20.1
       better-sqlite3:
         specifier: 'catalog:'
         version: 12.11.1
+      next:
+        specifier: 'catalog:'
+        version: 16.2.10(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
+      react:
+        specifier: 'catalog:'
+        version: 19.2.0
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.2.0(react@19.2.0)
       typeorm:
         specifier: 'catalog:'
         version: 1.1.0(better-sqlite3@12.11.1)(mysql2@3.22.6(@types/node@22.20.1))(pg@8.22.0)
+    devDependencies:
+      '@reserbase/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.1
+      '@types/react':
+        specifier: 'catalog:'
+        version: 19.2.2
+      '@types/react-dom':
+        specifier: 'catalog:'
+        version: 19.2.2(@types/react@19.2.2)
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
@@ -241,22 +262,43 @@ importers:
       '@reserbase/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@reserbase/next':
+        specifier: workspace:*
+        version: link:../../packages/next
       '@reserbase/server':
         specifier: workspace:*
         version: link:../../packages/server
       '@reserbase/typeorm':
         specifier: workspace:*
         version: link:../../packages/typeorm
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 22.20.1
       better-sqlite3:
         specifier: 'catalog:'
         version: 12.11.1
+      next:
+        specifier: 'catalog:'
+        version: 16.2.10(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
+      react:
+        specifier: 'catalog:'
+        version: 19.2.0
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.2.0(react@19.2.0)
       typeorm:
         specifier: 'catalog:'
         version: 1.1.0(better-sqlite3@12.11.1)(mysql2@3.22.6(@types/node@22.20.1))(pg@8.22.0)
+    devDependencies:
+      '@reserbase/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.1
+      '@types/react':
+        specifier: 'catalog:'
+        version: 19.2.2
+      '@types/react-dom':
+        specifier: 'catalog:'
+        version: 19.2.2(@types/react@19.2.2)
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
@@ -269,22 +311,43 @@ importers:
       '@reserbase/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@reserbase/next':
+        specifier: workspace:*
+        version: link:../../packages/next
       '@reserbase/server':
         specifier: workspace:*
         version: link:../../packages/server
       '@reserbase/typeorm':
         specifier: workspace:*
         version: link:../../packages/typeorm
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 22.20.1
       better-sqlite3:
         specifier: 'catalog:'
         version: 12.11.1
+      next:
+        specifier: 'catalog:'
+        version: 16.2.10(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
+      react:
+        specifier: 'catalog:'
+        version: 19.2.0
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.2.0(react@19.2.0)
       typeorm:
         specifier: 'catalog:'
         version: 1.1.0(better-sqlite3@12.11.1)(mysql2@3.22.6(@types/node@22.20.1))(pg@8.22.0)
+    devDependencies:
+      '@reserbase/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.1
+      '@types/react':
+        specifier: 'catalog:'
+        version: 19.2.2
+      '@types/react-dom':
+        specifier: 'catalog:'
+        version: 19.2.2(@types/react@19.2.2)
       typescript:
         specifier: 'catalog:'
         version: 5.9.3

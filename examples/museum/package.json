@@ -4,8 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "next build",
     "build-dependencies": "pnpm --filter @reserbase/core build && pnpm --filter @reserbase/typeorm build && pnpm --filter @reserbase/server build",
+    "prebuild": "pnpm --filter @reserbase/example-museum^... build",
+    "start": "next start",
     "test": "pnpm run build-dependencies && vitest run --root . --config package.json test/reservation.test.ts",
+    "test:browser": "pnpm --filter @reserbase/testing build && node --experimental-strip-types test/browser/host-smoke.browser.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "engines": {
@@ -13,13 +17,20 @@
   },
   "dependencies": {
     "@reserbase/core": "workspace:*",
+    "@reserbase/next": "workspace:*",
     "@reserbase/server": "workspace:*",
-    "@reserbase/typeorm": "workspace:*"
+    "@reserbase/typeorm": "workspace:*",
+    "better-sqlite3": "catalog:",
+    "next": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "typeorm": "catalog:"
   },
   "devDependencies": {
+    "@reserbase/testing": "workspace:*",
     "@types/node": "catalog:",
-    "better-sqlite3": "catalog:",
-    "typeorm": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }
