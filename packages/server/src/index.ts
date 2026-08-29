@@ -4,6 +4,8 @@ export * from "./authorization/authorization-service.js";
 export * from "./bookings/booking-service.js";
 export * from "./bookings/booking-series-service.js";
 export * from "./config.js";
+export * from "./extensions/extension-definition.js";
+export * from "./extensions/extension-openapi.js";
 export * from "./idempotency/idempotency-service.js";
 export * from "./instance.js";
 export * from "./operations/core-operation-catalog.js";

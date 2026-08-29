@@ -161,6 +161,9 @@ importers:
         specifier: workspace:*
         version: link:../../packages/typeorm
     devDependencies:
+      '@reserbase/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.1

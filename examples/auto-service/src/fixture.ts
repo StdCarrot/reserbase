@@ -1,5 +1,4 @@
 import {
-  StableError,
   createBookingLifecyclePolicySnapshot,
   createInventoryAllocationInputs,
   createInventoryGuardKeys,
@@ -22,31 +21,31 @@ import {
   createTypeOrmTenancyRepositories,
   runTypeOrmBookingTransitionTransaction,
 } from "@reserbase/typeorm";
+import { DataSource } from "typeorm";
+
 import {
-  DataSource,
-  EntitySchema,
-  type MigrationInterface,
-  type QueryRunner,
-} from "typeorm";
+  autoServiceVehicleEntityName,
+  createAutoServiceVehicleEntity,
+  createAutoServiceVehicleMigration,
+  validateAutoServiceVehicleCompatibility,
+  type AutoServiceKind,
+  type VehicleInput,
+} from "./extension.js";
+
+export type { AutoServiceKind, VehicleInput } from "./extension.js";
 
 const organizationId = "organization-a";
 const locationId = "service-center";
 const offeringId = "auto-service-offering";
 const timeZone = "UTC";
-const startInstant = "2026-07-20T10:00:00.000Z";
-const endInstant = "2026-07-20T11:00:00.000Z";
-
-export type AutoServiceKind =
-  | "GENERIC_INSPECTION"
-  | "CATEGORY_SERVICE"
-  | "MANUFACTURER_SERVICE";
-
-export interface VehicleInput {
-  readonly vehicleId: string;
-  readonly category?: string;
-  readonly manufacturer?: string;
-  readonly model?: string;
-}
+const evidenceDate = (() => {
+  const value = new Date();
+  value.setUTCHours(0, 0, 0, 0);
+  value.setUTCDate(value.getUTCDate() + 14);
+  return value.toISOString().slice(0, 10);
+})();
+const startInstant = `${evidenceDate}T10:00:00.000Z`;
+const endInstant = `${evidenceDate}T11:00:00.000Z`;
 
 export interface AutoServiceReservationInput {
   readonly bookingId: string;
@@ -54,63 +53,6 @@ export interface AutoServiceReservationInput {
   readonly selectedTechnicianId?: string;
   readonly serviceKind: AutoServiceKind;
   readonly vehicle: VehicleInput;
-}
-
-interface HostVehicleRecord {
-  readonly organizationId: string;
-  readonly vehicleId: string;
-  readonly bookingId: string;
-  readonly category: string | null;
-  readonly manufacturer: string | null;
-  readonly model: string | null;
-}
-
-const hostVehicleEntityName = "AutoServiceHostVehicle";
-const hostVehicleTableName = "auto_service_host_vehicle";
-
-const hostVehicleEntity = new EntitySchema<HostVehicleRecord>({
-  name: hostVehicleEntityName,
-  tableName: hostVehicleTableName,
-  columns: {
-    organizationId: {
-      name: "organization_id",
-      type: String,
-      length: 64,
-      primary: true,
-    },
-    vehicleId: {
-      name: "vehicle_id",
-      type: String,
-      length: 64,
-      primary: true,
-    },
-    bookingId: { name: "booking_id", type: String, length: 64 },
-    category: { type: String, length: 64, nullable: true },
-    manufacturer: { type: String, length: 64, nullable: true },
-    model: { type: String, length: 128, nullable: true },
-  },
-});
-
-class CreateAutoServiceVehicle0000000000010 implements MigrationInterface {
-  readonly name = "CreateAutoServiceVehicle0000000000010";
-
-  async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`
-      CREATE TABLE "${hostVehicleTableName}" (
-        "organization_id" varchar(64) NOT NULL,
-        "vehicle_id" varchar(64) NOT NULL,
-        "booking_id" varchar(64) NOT NULL,
-        "category" varchar(64),
-        "manufacturer" varchar(64),
-        "model" varchar(128),
-        PRIMARY KEY ("organization_id", "vehicle_id")
-      )
-    `);
-  }
-
-  async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP TABLE "${hostVehicleTableName}"`);
-  }
 }
 
 export interface AutoServiceFixture {
@@ -200,31 +142,6 @@ function lifecyclePolicy() {
   });
 }
 
-function compatibilityFailure() {
-  return new StableError(
-    "VEHICLE_COMPATIBILITY_REJECTED",
-    "Vehicle facts are not compatible with the selected service.",
-  );
-}
-
-function validateVehicle(
-  serviceKind: AutoServiceKind,
-  vehicle: VehicleInput,
-) {
-  if (
-    (serviceKind === "CATEGORY_SERVICE" && vehicle.category !== "CAR")
-    || (
-      serviceKind === "MANUFACTURER_SERVICE"
-      && (
-        vehicle.category !== "CAR"
-        || vehicle.manufacturer !== "ACME"
-      )
-    )
-  ) {
-    throw compatibilityFailure();
-  }
-}
-
 function allocationInput(
   bookingAllocationId: string,
   resourceRequirementId: string,
@@ -277,10 +194,13 @@ export async function createAutoServiceFixture(): Promise<AutoServiceFixture> {
   const dataSource = new DataSource({
     type: "better-sqlite3",
     database: ":memory:",
-    entities: [...configuration.entities, hostVehicleEntity],
+    entities: [
+      ...configuration.entities,
+      createAutoServiceVehicleEntity(namespace),
+    ],
     migrations: [
       ...configuration.migrations,
-      CreateAutoServiceVehicle0000000000010,
+      createAutoServiceVehicleMigration(namespace),
     ],
     synchronize: false,
   });
@@ -421,7 +341,7 @@ export async function createAutoServiceFixture(): Promise<AutoServiceFixture> {
   );
 
   const bookingService = createBookingService({ dataSource });
-  const vehicles = dataSource.getRepository(hostVehicleEntityName);
+  const vehicles = dataSource.getRepository(autoServiceVehicleEntityName);
   await vehicles.insert({
     organizationId: "organization-b",
     vehicleId: "other-vehicle",
@@ -476,7 +396,10 @@ export async function createAutoServiceFixture(): Promise<AutoServiceFixture> {
   });
 
   const reserve = async (input: AutoServiceReservationInput) => {
-    validateVehicle(input.serviceKind, input.vehicle);
+    validateAutoServiceVehicleCompatibility({
+      serviceKind: input.serviceKind,
+      vehicle: input.vehicle,
+    });
     const proposal = plan(input);
     const allocations = createInventoryAllocationInputs(
       proposal.allocations.map((allocation) => ({
@@ -518,7 +441,7 @@ export async function createAutoServiceFixture(): Promise<AutoServiceFixture> {
       },
     });
     await runTypeOrmBookingTransitionTransaction(dataSource, async (manager) => {
-      await manager.getRepository(hostVehicleEntityName).insert({
+      await manager.getRepository(autoServiceVehicleEntityName).insert({
         organizationId,
         vehicleId: input.vehicle.vehicleId,
         bookingId: input.bookingId,
@@ -540,7 +463,7 @@ export async function createAutoServiceFixture(): Promise<AutoServiceFixture> {
   return Object.freeze<AutoServiceFixture>({
     evidenceSurface: "ENGINE_EVIDENCE",
     evidenceLimitations: Object.freeze([
-      "REST, extension registration, and browser administration remain Stage 3 evidence",
+      "REST dispatch and browser administration remain Stage 3 evidence",
       "Host vehicle linking follows the booking commit in a separate local transaction",
       "SQLite does not claim cross-process safety",
       "PostgreSQL and MySQL namespace matrices remain M2-T12 evidence",

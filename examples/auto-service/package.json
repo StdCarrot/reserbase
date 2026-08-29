@@ -6,6 +6,7 @@
   "scripts": {
     "build-dependencies": "pnpm --filter @reserbase/core build && pnpm --filter @reserbase/typeorm build && pnpm --filter @reserbase/server build",
     "test": "pnpm run build-dependencies && vitest run --root . --config package.json test/reservation.test.ts",
+    "test:extension": "vitest run --root . --config package.json test/extension-contract.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "engines": {
@@ -17,6 +18,7 @@
     "@reserbase/typeorm": "workspace:*"
   },
   "devDependencies": {
+    "@reserbase/testing": "workspace:*",
     "@types/node": "catalog:",
     "better-sqlite3": "catalog:",
     "typeorm": "catalog:",

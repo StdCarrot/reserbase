@@ -31,7 +31,7 @@ describe("auto-service reservation engine evidence", () => {
         manufacturer: "ACME",
         model: "Roadster",
       },
-    })).resolves.toMatchObject({ body: { status: "CONFIRMED" } });
+    })).resolves.toMatchObject({ payload: { status: "CONFIRMED" } });
 
     await expect(autoService.vehicle("vehicle-accepted")).resolves.toEqual({
       bookingId: "accepted-vehicle",
@@ -101,7 +101,7 @@ describe("auto-service reservation engine evidence", () => {
       serviceKind: "GENERIC_INSPECTION",
       vehicle: { vehicleId: "vehicle-complete" },
     })).resolves.toMatchObject({
-      body: {
+      payload: {
         allocationIds: [
           "complete-combination-bay",
           "complete-combination-technician",
@@ -217,12 +217,12 @@ describe("auto-service reservation engine evidence", () => {
       "auto_service_host_vehicle",
     ]));
     expect(evidence.migrationNames).toContain(
-      "CreateAutoServiceVehicle0000000000010",
+      "AutoServiceVehicle1000000000001",
     );
     expect(evidence.sqliteCrossProcessSafetyClaimed).toBe(false);
     expect(autoService.evidenceSurface).toBe("ENGINE_EVIDENCE");
     expect(autoService.evidenceLimitations).toContain(
-      "REST, extension registration, and browser administration remain Stage 3 evidence",
+      "REST dispatch and browser administration remain Stage 3 evidence",
     );
   });
 });
