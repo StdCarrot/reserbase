@@ -39,5 +39,16 @@ export {
   type AgentBrowserSmokeEvidence,
   type AgentBrowserSmokeOptions,
 } from "./browser/agent-browser.js";
+export {
+  STAGE_2_1_EXTENSION_CAPABILITIES,
+  STAGE_2_1_FIXTURE_SCENARIOS,
+  STAGE_2_1_PRODUCTION_HOSTS,
+  STAGE_2_1_READINESS_IDS,
+  assertStage21Readiness,
+  type Stage21HostObservation,
+  type Stage21ReadinessId,
+  type Stage21ReadinessObservation,
+  type Stage21ReadinessRow,
+} from "./stage-2-1/readiness-matrix.js";
 
 export const packageName = "@reserbase/testing" as const;

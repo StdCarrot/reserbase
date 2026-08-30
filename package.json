@@ -16,7 +16,10 @@
     "test:browser": "pnpm --filter @reserbase/example-salon test:browser && pnpm --filter @reserbase/example-museum test:browser && pnpm --filter @reserbase/example-academy test:browser",
     "typecheck": "pnpm --recursive --if-present run typecheck",
     "check:boundaries": "node scripts/check-package-boundaries.mjs",
-    "verify": "pnpm build && pnpm typecheck && pnpm test && pnpm check:boundaries"
+    "verify": "pnpm build && pnpm typecheck && pnpm test && pnpm check:boundaries",
+    "verify:stage-2-1": "node scripts/verify-stage-2-1.mjs",
+    "verify:stage-2-1:minimum": "node scripts/verify-stage-2-1-minimum-runtime.mjs",
+    "verify:stage-2-1:source": "pnpm build && pnpm typecheck && pnpm test && pnpm --filter @reserbase/example-meeting-room test && pnpm --filter @reserbase/example-auto-service test && pnpm --filter @reserbase/example-auto-service test:extension && pnpm --filter @reserbase/example-clinic test && pnpm --filter @reserbase/example-salon test && pnpm --filter @reserbase/example-museum test && pnpm --filter @reserbase/example-academy test && pnpm --filter @reserbase/testing test && pnpm --filter @reserbase/testing test:readiness && pnpm exec vitest run --project unit tests/stage-2-1-verification.test.ts && pnpm check:boundaries"
   },
   "devDependencies": {
     "typescript": "catalog:",
