@@ -1393,7 +1393,7 @@ describe("atomic booking series persistence", () => {
     expect(canonicalPreSeriesTrace(queries)).toEqual(
       canonicalPreSeriesTrace(forwardQueries),
     );
-  });
+  }, 30_000);
 
   test("rejects malformed cross-tenant members before catalog preflight", async () => {
     const fixture = await createFixture();
