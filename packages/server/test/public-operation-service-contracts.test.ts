@@ -1,0 +1,765 @@
+import {
+  createApplicationResult,
+  createFixedOccurrenceWaitlistTarget,
+  createPublicCursorQuery,
+  createWaitlistEntry,
+  requireOrganizationContext,
+  type ApplicationResult,
+  type OperationScope,
+  type TrustedOrganizationContext,
+} from "@reserbase/core";
+import { describe, expect, test, vi } from "vitest";
+
+import {
+  CORE_OPERATION_IDS,
+  createBookingQueryService,
+  createCatalogService,
+  createCoreOperationServices,
+  createMembershipService,
+  createOccurrenceService,
+  createPolicyService,
+  createScheduleAvailabilityService,
+  createScopeService,
+  createWaitlistService,
+  type CoreOperationId,
+  type OrganizationMutationInput,
+  type OrganizationMutationSupport,
+  type PublicOperationHandler,
+} from "../src/index.js";
+
+const principalId = "principal-contract";
+const context = requireOrganizationContext({
+  principal: { kind: "principal", principalId },
+  organizationId: "organization-contract",
+  locale: "en",
+  timeZone: "UTC",
+  permissions: [],
+  requestId: "request-contract",
+});
+const query = createPublicCursorQuery({ limit: 2 });
+
+const PREVIOUSLY_PROVEN_OPERATION_IDS = Object.freeze([
+  "systemOrganization.list",
+  "systemOrganization.read",
+  "systemOrganization.create",
+  "systemOrganization.update",
+  "systemOrganization.deactivate",
+  "organization.read",
+  "organization.update",
+  "booking.create",
+  "booking.approve",
+  "booking.reject",
+  "booking.assign",
+  "booking.reassign",
+  "booking.reschedule",
+  "booking.changePartySize",
+  "booking.cancel",
+  "booking.complete",
+  "booking.markNoShow",
+  "bookingSeries.create",
+  "bookingSeries.editOccurrence",
+  "bookingSeries.splitForward",
+  "bookingSeries.editWhole",
+  "audit.list",
+  "audit.read",
+] as const satisfies readonly CoreOperationId[]);
+
+const CORRECTIVE_OPERATION_IDS = Object.freeze([
+  "scope.list",
+  "scope.read",
+  "scope.create",
+  "scope.update",
+  "scope.move",
+  "scope.deactivate",
+  "membership.list",
+  "membership.read",
+  "membership.create",
+  "membership.update",
+  "membership.deactivate",
+  "resource.list",
+  "resource.read",
+  "resource.create",
+  "resource.update",
+  "resource.deactivate",
+  "resourcePool.list",
+  "resourcePool.read",
+  "resourcePool.create",
+  "resourcePool.update",
+  "resourcePool.deactivate",
+  "service.list",
+  "service.read",
+  "service.create",
+  "service.update",
+  "service.deactivate",
+  "serviceOffering.list",
+  "serviceOffering.read",
+  "serviceOffering.create",
+  "serviceOffering.update",
+  "serviceOffering.deactivate",
+  "policy.readResolved",
+  "policy.putOverride",
+  "policy.removeOverride",
+  "schedule.read",
+  "schedule.replace",
+  "availability.read",
+  "occurrence.list",
+  "occurrence.read",
+  "occurrence.create",
+  "occurrence.update",
+  "occurrence.deactivate",
+  "booking.list",
+  "booking.read",
+  "bookingSeries.read",
+  "waitlist.join",
+  "waitlist.readOwn",
+  "waitlist.leave",
+  "waitlist.listManaged",
+] as const satisfies readonly CoreOperationId[]);
+
+const CORRECTIVE_MUTATION_IDS = Object.freeze([
+  "scope.create",
+  "scope.update",
+  "scope.move",
+  "scope.deactivate",
+  "membership.create",
+  "membership.update",
+  "membership.deactivate",
+  "resource.create",
+  "resource.update",
+  "resource.deactivate",
+  "resourcePool.create",
+  "resourcePool.update",
+  "resourcePool.deactivate",
+  "service.create",
+  "service.update",
+  "service.deactivate",
+  "serviceOffering.create",
+  "serviceOffering.update",
+  "serviceOffering.deactivate",
+  "policy.putOverride",
+  "policy.removeOverride",
+  "schedule.replace",
+  "occurrence.create",
+  "occurrence.update",
+  "occurrence.deactivate",
+  "waitlist.join",
+  "waitlist.leave",
+] as const satisfies readonly CoreOperationId[]);
+
+function value(label: string) {
+  return Object.freeze({ label });
+}
+
+function page(label: string) {
+  return Object.freeze({
+    items: Object.freeze([value(label)]),
+    nextCursor: null,
+  });
+}
+
+function requireOrganizationScope(scope: OperationScope) {
+  expect(scope).toMatchObject({
+    kind: "ORGANIZATION",
+    organizationId: context.organizationId,
+  });
+}
+
+function provenElsewhere(): PublicOperationHandler {
+  return async () => createApplicationResult({
+    category: "VALUE",
+    payload: null,
+  });
+}
+
+function mutationHarness() {
+  const inputs: OrganizationMutationInput[] = [];
+  const support: OrganizationMutationSupport = Object.freeze({
+    async execute(
+      suppliedContext: TrustedOrganizationContext,
+      input: OrganizationMutationInput,
+    ) {
+      expect(suppliedContext).toBe(context);
+      inputs.push(input);
+      const payload = await input.run();
+      return createApplicationResult({
+        category: input.category,
+        payload: input.category === "EMPTY" ? null : payload,
+      });
+    },
+  });
+  return { inputs, support };
+}
+
+function mutableRepository(label: string) {
+  return {
+    insert: vi.fn(async () => value(`${label}.created`)),
+    update: vi.fn(async () => value(`${label}.updated`)),
+    deactivate: vi.fn(async () => value(`${label}.deactivated`)),
+  };
+}
+
+describe("public operation service contracts", () => {
+  test("executes the 49 previously unproven entries through concrete factories", async () => {
+    const mutation = mutationHarness();
+    const scopeQueries = {
+      list: vi.fn(async (scope: OperationScope) => {
+        requireOrganizationScope(scope);
+        return page("scope.list");
+      }),
+      findById: vi.fn(async (scope: OperationScope) => {
+        requireOrganizationScope(scope);
+        return value("scope.read");
+      }),
+    };
+    const scopeRecords = {
+      updateDetails: vi.fn(async () => value("scope.updated")),
+    };
+    const scopeHierarchy = {
+      createScope: vi.fn(async () => value("scope.created")),
+      moveScope: vi.fn(async () => value("scope.moved")),
+    };
+    const scope = createScopeService({
+      queries: scopeQueries,
+      records: scopeRecords,
+      hierarchy: scopeHierarchy,
+      mutationSupport: mutation.support,
+    } as never);
+
+    const membershipQueries = {
+      list: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return page("membership.list");
+      }),
+      findById: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("membership.read");
+      }),
+    };
+    const membershipMutations = {
+      insert: vi.fn(async () => value("membership.created")),
+      update: vi.fn(async () => value("membership.updated")),
+      deactivate: vi.fn(async () => value("membership.deactivated")),
+    };
+    const membership = createMembershipService({
+      queries: membershipQueries,
+      mutations: membershipMutations,
+      mutationSupport: mutation.support,
+    } as never);
+
+    const catalogQueries = {
+      listResources: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return page("resource.list");
+      }),
+      findResource: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("resource.read");
+      }),
+      listResourcePools: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return page("resourcePool.list");
+      }),
+      findResourcePool: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("resourcePool.read");
+      }),
+      listServices: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return page("service.list");
+      }),
+      findService: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("service.read");
+      }),
+      listServiceOfferings: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return page("serviceOffering.list");
+      }),
+      findServiceOffering: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("serviceOffering.read");
+      }),
+    };
+    const resources = mutableRepository("resource");
+    const resourcePools = mutableRepository("resourcePool");
+    const catalogServices = mutableRepository("service");
+    const serviceOfferings = mutableRepository("serviceOffering");
+    const catalog = createCatalogService({
+      queries: catalogQueries,
+      resources,
+      resourcePools,
+      services: catalogServices,
+      serviceOfferings,
+      mutationSupport: mutation.support,
+    } as never);
+
+    const policyQueries = {
+      readResolved: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("policy.readResolved");
+      }),
+    };
+    const policyMutations = {
+      put: vi.fn(async () => value("policy.putOverride")),
+      remove: vi.fn(async () => value("policy.removeOverride")),
+    };
+    const policy = createPolicyService({
+      queries: policyQueries,
+      mutations: policyMutations,
+      mutationSupport: mutation.support,
+    } as never);
+
+    const scheduleQueries = {
+      readSchedule: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("schedule.read");
+      }),
+      readAvailability: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return [value("availability.read")];
+      }),
+    };
+    const scheduleMutations = {
+      replace: vi.fn(async () => value("schedule.replace")),
+    };
+    const scheduleAvailability = createScheduleAvailabilityService({
+      queries: scheduleQueries,
+      mutations: scheduleMutations,
+      mutationSupport: mutation.support,
+    } as never);
+
+    const occurrenceRepository = {
+      list: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return page("occurrence.list");
+      }),
+      findById: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("occurrence.read");
+      }),
+      insert: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("occurrence.created");
+      }),
+      update: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("occurrence.updated");
+      }),
+      deactivate: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("occurrence.deactivated");
+      }),
+    };
+    const occurrence = createOccurrenceService({
+      repository: occurrenceRepository,
+      mutationSupport: mutation.support,
+    } as never);
+
+    const bookingQueries = {
+      list: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return page("booking.list");
+      }),
+      findById: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("booking.read");
+      }),
+      findSeriesById: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return value("bookingSeries.read");
+      }),
+    };
+    const bookingQuery = createBookingQueryService({
+      repository: bookingQueries,
+    } as never);
+
+    const waitlistTarget = createFixedOccurrenceWaitlistTarget({
+      kind: "FIXED_OCCURRENCE",
+      serviceOfferingId: "offering-contract",
+      scopeNodeId: "scope-contract",
+      occurrenceId: "occurrence-contract",
+      bookingSeriesId: null,
+      recurrenceId: null,
+      capacityState: "FINITE",
+    });
+    const existingWaitlistEntry = createWaitlistEntry({
+      organizationId: context.organizationId,
+      waitlistEntryId: "waitlist-existing",
+      createdByPrincipalId: principalId,
+      target: waitlistTarget,
+      quantity: 1,
+      promotionPolicy: "FIFO_HOLD",
+      state: "WAITING",
+      eligibility: { status: "ELIGIBLE" },
+      offerExpiresAt: null,
+      promotionClaim: null,
+      createdAt: "2026-07-21T00:00:00.000Z",
+      updatedAt: "2026-07-21T00:00:00.000Z",
+    });
+    const waitlistQueries = {
+      findById: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return existingWaitlistEntry;
+      }),
+      listManaged: vi.fn(async (operationScope: OperationScope) => {
+        requireOrganizationScope(operationScope);
+        return page("waitlist.listManaged");
+      }),
+    };
+    const waitlistMutations = {
+      insert: vi.fn(async (_trustedContext: unknown, entry: unknown) => entry),
+      compareAndSetRemoved: vi.fn(async (
+        _trustedContext: unknown,
+        input: Readonly<{ removedEntry: unknown }>,
+      ) => input.removedEntry),
+    };
+    const waitlist = createWaitlistService({
+      queries: waitlistQueries,
+      mutations: waitlistMutations,
+      databaseTime: vi.fn(async () => "2026-07-21T00:01:00.000Z"),
+      mutationSupport: mutation.support,
+    } as never);
+
+    const operations = createCoreOperationServices({
+      systemOrganization: {
+        list: provenElsewhere(),
+        read: provenElsewhere(),
+        create: provenElsewhere(),
+        update: provenElsewhere(),
+        deactivate: provenElsewhere(),
+      },
+      organization: {
+        read: provenElsewhere(),
+        update: provenElsewhere(),
+      },
+      scope,
+      membership,
+      resource: catalog.resource,
+      resourcePool: catalog.resourcePool,
+      service: catalog.service,
+      serviceOffering: catalog.serviceOffering,
+      policy,
+      schedule: scheduleAvailability.schedule,
+      availability: scheduleAvailability.availability,
+      occurrence,
+      booking: {
+        list: bookingQuery.list,
+        read: bookingQuery.read,
+        create: provenElsewhere(),
+        approve: provenElsewhere(),
+        reject: provenElsewhere(),
+        assign: provenElsewhere(),
+        reassign: provenElsewhere(),
+        reschedule: provenElsewhere(),
+        changePartySize: provenElsewhere(),
+        cancel: provenElsewhere(),
+        complete: provenElsewhere(),
+        markNoShow: provenElsewhere(),
+      },
+      bookingSeries: {
+        read: bookingQuery.readSeries,
+        create: provenElsewhere(),
+        editOccurrence: provenElsewhere(),
+        splitForward: provenElsewhere(),
+        editWhole: provenElsewhere(),
+      },
+      waitlist,
+      audit: {
+        list: provenElsewhere(),
+        read: provenElsewhere(),
+      },
+    });
+    const executed: CoreOperationId[] = [];
+    const invoke = async (
+      operationId: (typeof CORRECTIVE_OPERATION_IDS)[number],
+      ...arguments_: readonly unknown[]
+    ): Promise<ApplicationResult> => {
+      executed.push(operationId);
+      const handler = operations[operationId] as unknown as (
+        ...values: readonly unknown[]
+      ) => Promise<ApplicationResult>;
+      return handler(context, ...arguments_);
+    };
+
+    await invoke("scope.list", query);
+    await invoke("scope.read", "scope-contract");
+    await invoke("scope.create", {
+      scopeNodeId: "scope-created",
+      displayName: "Created scope",
+      kind: "LOCATION",
+      parentScopeNodeId: null,
+      state: "ACTIVE",
+      idempotencyKey: "scope-create-key",
+    });
+    await invoke("scope.update", {
+      scopeNodeId: "scope-contract",
+      displayName: "Updated scope",
+      idempotencyKey: "scope-update-key",
+    });
+    await invoke("scope.move", {
+      scopeNodeId: "scope-contract",
+      newParentScopeNodeId: "scope-parent",
+      idempotencyKey: "scope-move-key",
+    });
+    await invoke("scope.deactivate", {
+      scopeNodeId: "scope-contract",
+      idempotencyKey: "scope-deactivate-key",
+    });
+
+    await invoke("membership.list", query);
+    await invoke("membership.read", "membership-contract");
+    await invoke("membership.create", {
+      membershipId: "membership-created",
+      principalId: "principal-created",
+      roles: ["EMPLOYEE"],
+      assignedScopeNodeIds: [],
+      permissionIds: [],
+      state: "ACTIVE",
+      idempotencyKey: "membership-create-key",
+    });
+    await invoke("membership.update", {
+      membershipId: "membership-contract",
+      roles: ["MANAGER"],
+      assignedScopeNodeIds: ["scope-contract"],
+      permissionIds: ["reserbase.catalog.read"],
+      idempotencyKey: "membership-update-key",
+    });
+    await invoke("membership.deactivate", {
+      membershipId: "membership-contract",
+      idempotencyKey: "membership-deactivate-key",
+    });
+
+    const catalogInputs = [
+      ["resource", { resourceId: "resource-created" }],
+      ["resourcePool", { resourcePoolId: "pool-created" }],
+      ["service", { serviceId: "service-created" }],
+      ["serviceOffering", { serviceOfferingId: "offering-created" }],
+    ] as const;
+    for (const [family, createValue] of catalogInputs) {
+      await invoke(`${family}.list`, query);
+      await invoke(`${family}.read`, `${family}-contract`);
+      await invoke(`${family}.create`, {
+        value: createValue,
+        idempotencyKey: `${family}-create-key`,
+      });
+      await invoke(`${family}.update`, {
+        id: `${family}-contract`,
+        value: { displayName: `${family} updated` },
+        idempotencyKey: `${family}-update-key`,
+      });
+      await invoke(`${family}.deactivate`, {
+        id: `${family}-contract`,
+        idempotencyKey: `${family}-deactivate-key`,
+      });
+    }
+
+    const policyOwner = {
+      organizationId: context.organizationId,
+      kind: "ORGANIZATION",
+      ownerId: context.organizationId,
+    } as const;
+    await invoke("policy.readResolved", {
+      owner: policyOwner,
+      policyKey: "approval",
+    });
+    await invoke("policy.putOverride", {
+      assignment: {
+        owner: policyOwner,
+        policyKey: "approval",
+        value: { state: "VALUE", value: { required: true } },
+      },
+      idempotencyKey: "policy-put-key",
+    });
+    await invoke("policy.removeOverride", {
+      owner: policyOwner,
+      policyKey: "approval",
+      idempotencyKey: "policy-remove-key",
+    });
+
+    const scheduleOwner = { kind: "OFFERING", ownerId: "offering-contract" };
+    await invoke("schedule.read", scheduleOwner);
+    await invoke("schedule.replace", {
+      owner: scheduleOwner,
+      schedule: value("schedule-value"),
+      idempotencyKey: "schedule-replace-key",
+    });
+    await invoke("availability.read", {
+      serviceOfferingId: "offering-contract",
+      startLocalDate: "2026-07-22",
+      endLocalDate: "2026-07-23",
+      durationMinutes: 60,
+      displayTimeZone: "UTC",
+    });
+
+    const occurrenceValue = {
+      serviceOfferingId: "offering-contract",
+      scopeNodeId: "scope-contract",
+      startInstant: "2026-07-22T10:00:00.000Z",
+      endInstant: "2026-07-22T11:00:00.000Z",
+      timeZone: "UTC",
+      capacityState: "FINITE",
+      capacity: 2,
+    } as const;
+    await invoke("occurrence.list", query);
+    await invoke("occurrence.read", "occurrence-contract");
+    await invoke("occurrence.create", {
+      occurrenceId: "occurrence-created",
+      ...occurrenceValue,
+      idempotencyKey: "occurrence-create-key",
+    });
+    await invoke("occurrence.update", {
+      occurrenceId: "occurrence-contract",
+      ...occurrenceValue,
+      idempotencyKey: "occurrence-update-key",
+    });
+    await invoke("occurrence.deactivate", {
+      occurrenceId: "occurrence-contract",
+      idempotencyKey: "occurrence-deactivate-key",
+    });
+
+    await invoke("booking.list", query);
+    await invoke("booking.read", "booking-contract");
+    await invoke("bookingSeries.read", "series-contract");
+    await invoke("waitlist.join", {
+      target: waitlistTarget,
+      quantity: 1,
+      promotionPolicy: "FIFO_HOLD",
+      idempotencyKey: "waitlist-join-key",
+    });
+    await invoke("waitlist.readOwn", "waitlist-existing");
+    await invoke("waitlist.leave", {
+      waitlistEntryId: "waitlist-existing",
+      idempotencyKey: "waitlist-leave-key",
+    });
+    await invoke("waitlist.listManaged", query);
+
+    expect(executed).toEqual(CORRECTIVE_OPERATION_IDS);
+    expect(new Set([
+      ...PREVIOUSLY_PROVEN_OPERATION_IDS,
+      ...executed,
+    ])).toEqual(new Set(CORE_OPERATION_IDS));
+    expect(mutation.inputs.map(({ operationId }) => operationId))
+      .toEqual(CORRECTIVE_MUTATION_IDS);
+    expect(mutation.inputs.every(({ idempotencyKey }) => (
+      typeof idempotencyKey === "string" && idempotencyKey.endsWith("-key")
+    ))).toBe(true);
+    expect(mutation.inputs.map(({ category }) => category)).toEqual([
+      "CREATED", "VALUE", "VALUE", "EMPTY",
+      "CREATED", "VALUE", "EMPTY",
+      "CREATED", "VALUE", "EMPTY",
+      "CREATED", "VALUE", "EMPTY",
+      "CREATED", "VALUE", "EMPTY",
+      "CREATED", "VALUE", "EMPTY",
+      "VALUE", "EMPTY",
+      "VALUE",
+      "CREATED", "VALUE", "EMPTY",
+      "CREATED", "EMPTY",
+    ]);
+    expect(mutation.inputs.every(({ action, target }) => (
+      action.length > 0 && target.type.length > 0 && target.id.length > 0
+    ))).toBe(true);
+
+    expect(scopeHierarchy.createScope).toHaveBeenCalledOnce();
+    expect(scopeHierarchy.moveScope).toHaveBeenCalledOnce();
+    expect(scopeRecords.updateDetails).toHaveBeenCalledTimes(2);
+    expect(membershipMutations.insert).toHaveBeenCalledOnce();
+    expect(membershipMutations.update).toHaveBeenCalledOnce();
+    expect(membershipMutations.deactivate).toHaveBeenCalledOnce();
+    for (const repository of [
+      resources,
+      resourcePools,
+      catalogServices,
+      serviceOfferings,
+    ]) {
+      expect(repository.insert).toHaveBeenCalledOnce();
+      expect(repository.update).toHaveBeenCalledOnce();
+      expect(repository.deactivate).toHaveBeenCalledOnce();
+    }
+    expect(policyMutations.put).toHaveBeenCalledOnce();
+    expect(policyMutations.remove).toHaveBeenCalledOnce();
+    expect(scheduleMutations.replace).toHaveBeenCalledOnce();
+    expect(occurrenceRepository.insert).toHaveBeenCalledOnce();
+    expect(occurrenceRepository.update).toHaveBeenCalledOnce();
+    expect(occurrenceRepository.deactivate).toHaveBeenCalledOnce();
+    expect(waitlistMutations.insert).toHaveBeenCalledOnce();
+    expect(waitlistMutations.compareAndSetRemoved).toHaveBeenCalledOnce();
+  });
+
+  test("returns the stable non-disclosing error for every nullable query family", async () => {
+    const mutation = mutationHarness();
+    const missing = vi.fn(async () => null);
+    const scope = createScopeService({
+      queries: { list: vi.fn(), findById: missing },
+      records: {},
+      hierarchy: {},
+      mutationSupport: mutation.support,
+    } as never);
+    const membership = createMembershipService({
+      queries: { list: vi.fn(), findById: missing },
+      mutations: {},
+      mutationSupport: mutation.support,
+    } as never);
+    const catalog = createCatalogService({
+      queries: {
+        listResources: vi.fn(),
+        findResource: missing,
+        listResourcePools: vi.fn(),
+        findResourcePool: missing,
+        listServices: vi.fn(),
+        findService: missing,
+        listServiceOfferings: vi.fn(),
+        findServiceOffering: missing,
+      },
+      resources: {},
+      resourcePools: {},
+      services: {},
+      serviceOfferings: {},
+      mutationSupport: mutation.support,
+    } as never);
+    const scheduleAvailability = createScheduleAvailabilityService({
+      queries: { readSchedule: missing, readAvailability: vi.fn() },
+      mutations: {},
+      mutationSupport: mutation.support,
+    } as never);
+    const occurrence = createOccurrenceService({
+      repository: { list: vi.fn(), findById: missing },
+      mutationSupport: mutation.support,
+    } as never);
+    const booking = createBookingQueryService({
+      repository: {
+        list: vi.fn(),
+        findById: missing,
+        findSeriesById: missing,
+      },
+    } as never);
+    const waitlist = createWaitlistService({
+      queries: { findById: missing, listManaged: vi.fn() },
+      mutations: {},
+      databaseTime: vi.fn(),
+      mutationSupport: mutation.support,
+    } as never);
+
+    const reads = [
+      scope.read(context, "missing"),
+      membership.read(context, "missing"),
+      catalog.resource.read(context, "missing"),
+      catalog.resourcePool.read(context, "missing"),
+      catalog.service.read(context, "missing"),
+      catalog.serviceOffering.read(context, "missing"),
+      scheduleAvailability.schedule.read(context, {
+        kind: "OFFERING",
+        ownerId: "missing",
+      }),
+      occurrence.read(context, "missing"),
+      booking.read(context, "missing"),
+      booking.readSeries(context, "missing"),
+      waitlist.readOwn(context, "missing"),
+    ];
+    for (const read of reads) {
+      await expect(read).rejects.toMatchObject({
+        code: "TENANT_RECORD_NOT_FOUND",
+        message: "The requested record was not found.",
+      });
+    }
+  });
+});
