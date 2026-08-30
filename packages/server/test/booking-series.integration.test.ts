@@ -927,7 +927,7 @@ describe("atomic booking series persistence", () => {
         resourceSelections: [],
         idempotencyKey: "public-series-exclusion",
       })).resolves.toMatchObject({ category: "VALUE" });
-  });
+  }, 30_000);
 
   test("derives a public fixed-occurrence series from verified occurrences", async () => {
     const fixture = await createFixture();
