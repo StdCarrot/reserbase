@@ -57,6 +57,7 @@ export interface Stage21ReadinessObservation {
   readonly operationCatalogIds: readonly string[];
   readonly authorizationOperationIds: readonly string[];
   readonly serviceOperationIds: readonly string[];
+  readonly serviceContractOperationIds: readonly string[];
   readonly idempotencyRequirements: Readonly<Record<string, boolean>>;
   readonly operationScopeKinds: readonly string[];
   readonly applicationResultCategories: readonly string[];
@@ -172,9 +173,17 @@ export function assertStage21Readiness(
   rows.push(ready("operation-scope-and-outcome"));
 
   assert(
-    sameValues(observation.serviceOperationIds, operationIds),
+    sameValues(observation.serviceOperationIds, operationIds)
+    && observation.serviceContractOperationIds.length === operationIds.length
+    && new Set(observation.serviceContractOperationIds).size
+      === operationIds.length
+    && sameValues(
+      sorted(observation.serviceContractOperationIds),
+      sorted(operationIds),
+    ),
     "public-operation-services",
-    "the exhaustive service registry must match the operation catalog",
+    "the exhaustive service registry and concrete service contracts must "
+      + "match the operation catalog",
   );
   rows.push(ready("public-operation-services"));
 

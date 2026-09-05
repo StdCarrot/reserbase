@@ -23,6 +23,7 @@ function observation(): Stage21ReadinessObservation {
     operationCatalogIds: operationIds,
     authorizationOperationIds: operationIds,
     serviceOperationIds: operationIds,
+    serviceContractOperationIds: operationIds,
     idempotencyRequirements: Object.freeze(Object.fromEntries(
       operationIds.map((operationId, index) => [operationId, index < 18]),
     )),
@@ -79,6 +80,10 @@ describe("Stage 2.1 readiness matrix", () => {
       ...valid,
       operationCatalogIds: valid.operationCatalogIds.slice(1),
     })).toThrow("operation-catalog");
+    expect(() => assertStage21Readiness({
+      ...valid,
+      serviceContractOperationIds: valid.serviceContractOperationIds.slice(1),
+    })).toThrow("public-operation-services");
     expect(() => assertStage21Readiness({
       ...valid,
       catalogAuthorizationMigrations: ["postgres:10", "sqlite:10"],

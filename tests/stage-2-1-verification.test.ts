@@ -89,11 +89,27 @@ function extractServiceOperationIds(value: string) {
   return [...value.matchAll(/^\s{4}"([^"]+)": f\./gm)].map((match) => match[1]!);
 }
 
+function extractStringArray(value: string, declarationName: string) {
+  const declaration = value.match(new RegExp(
+    `const ${declarationName} = Object\\.freeze\\(\\[([\\s\\S]*?)\\] as const`,
+  ))?.[1] ?? "";
+  return [...declaration.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
+}
+
+function extractServiceContractOperationIds(value: string) {
+  return [
+    ...extractStringArray(value, "PREVIOUSLY_PROVEN_OPERATION_IDS"),
+    ...extractStringArray(value, "CORRECTIVE_OPERATION_IDS"),
+  ];
+}
+
 async function actualReadinessObservation(): Promise<Stage21ReadinessObservation> {
-  const [serviceSource, mutationSource, idempotencySource, scopeSource,
+  const [serviceSource, serviceContractSource, mutationSource,
+    idempotencySource, scopeSource,
     autoServiceSource, productionHostSource, agentBrowserSource,
     applicationResultSource] = await Promise.all([
     source("packages/server/src/operations/core-operation-services.ts"),
+    source("packages/server/test/public-operation-service-contracts.test.ts"),
     source("packages/server/src/operations/public-mutation-executor.ts"),
     source("packages/core/src/ports/idempotency-store.ts"),
     source("packages/core/src/ports/operation-scope.ts"),
@@ -169,6 +185,9 @@ async function actualReadinessObservation(): Promise<Stage21ReadinessObservation
       .filter(({ authorization }) => authorization.alternatives.length > 0)
       .map(({ operationId }) => operationId),
     serviceOperationIds: extractServiceOperationIds(serviceSource),
+    serviceContractOperationIds: extractServiceContractOperationIds(
+      serviceContractSource,
+    ),
     idempotencyRequirements: CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS,
     operationScopeKinds: [organizationScope.kind, systemScope.kind],
     applicationResultCategories: extractApplicationResultCategories(
