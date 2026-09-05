@@ -9,6 +9,7 @@ export * from "./extensions/extension-openapi.js";
 export * from "./idempotency/idempotency-service.js";
 export * from "./http/api-error.js";
 export * from "./http/core-routes.js";
+export * from "./http/openapi.js";
 export * from "./http/rate-limit.js";
 export * from "./http/request-schema.js";
 export * from "./http/rest-router.js";

@@ -9,6 +9,7 @@
   "scripts": {
     "build": "pnpm --recursive --if-present run build",
     "build:browser-hosts": "pnpm --filter @reserbase/example-salon build && pnpm --filter @reserbase/example-museum build && pnpm --filter @reserbase/example-academy build",
+    "generate:sdk": "node scripts/generate-sdk.mjs",
     "compatibility:stage-2-1": "node scripts/run-stage-2-1-compatibility.mjs",
     "test": "pnpm exec vitest run",
     "test:unit": "pnpm exec vitest run --project unit",

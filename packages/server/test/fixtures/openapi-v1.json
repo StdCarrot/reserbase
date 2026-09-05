@@ -1,0 +1,6896 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Reserbase Public API",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/system/organizations": {
+      "get": {
+        "operationId": "systemOrganization.list",
+        "tags": [
+          "systemOrganization"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The systemOrganization.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-01"
+        ]
+      },
+      "post": {
+        "operationId": "systemOrganization.create",
+        "tags": [
+          "systemOrganization"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "organizationId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "state": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "organizationId",
+                  "displayName",
+                  "state"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The systemOrganization.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-01"
+        ]
+      }
+    },
+    "/system/organizations/{organizationId}": {
+      "get": {
+        "operationId": "systemOrganization.read",
+        "tags": [
+          "systemOrganization"
+        ],
+        "parameters": [
+          {
+            "name": "organizationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The systemOrganization.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-01"
+        ]
+      },
+      "patch": {
+        "operationId": "systemOrganization.update",
+        "tags": [
+          "systemOrganization"
+        ],
+        "parameters": [
+          {
+            "name": "organizationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "displayName"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The systemOrganization.update operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-01"
+        ]
+      },
+      "delete": {
+        "operationId": "systemOrganization.deactivate",
+        "tags": [
+          "systemOrganization"
+        ],
+        "parameters": [
+          {
+            "name": "organizationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-01"
+        ]
+      }
+    },
+    "/organization": {
+      "get": {
+        "operationId": "organization.read",
+        "tags": [
+          "organization"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The organization.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "ORGANIZATION_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "CX-01",
+          "CX-02"
+        ]
+      },
+      "patch": {
+        "operationId": "organization.update",
+        "tags": [
+          "organization"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "displayName"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The organization.update operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "ORGANIZATION_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "CX-01",
+          "CX-02"
+        ]
+      }
+    },
+    "/scopes": {
+      "get": {
+        "operationId": "scope.list",
+        "tags": [
+          "scope"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The scope.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-04",
+          "CX-01",
+          "CX-02"
+        ]
+      },
+      "post": {
+        "operationId": "scope.create",
+        "tags": [
+          "scope"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "scopeNodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "state": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "parentScopeNodeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "scopeNodeId",
+                  "kind",
+                  "displayName",
+                  "state",
+                  "parentScopeNodeId"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The scope.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "SCOPE_CYCLE",
+          "SCOPE_PARENT_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-04",
+          "CX-01",
+          "CX-02"
+        ]
+      }
+    },
+    "/scopes/{scopeNodeId}": {
+      "get": {
+        "operationId": "scope.read",
+        "tags": [
+          "scope"
+        ],
+        "parameters": [
+          {
+            "name": "scopeNodeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The scope.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-04",
+          "CX-01",
+          "CX-02"
+        ]
+      },
+      "patch": {
+        "operationId": "scope.update",
+        "tags": [
+          "scope"
+        ],
+        "parameters": [
+          {
+            "name": "scopeNodeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "state": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "displayName",
+                  "state"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The scope.update operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-04",
+          "CX-01",
+          "CX-02"
+        ]
+      },
+      "delete": {
+        "operationId": "scope.deactivate",
+        "tags": [
+          "scope"
+        ],
+        "parameters": [
+          {
+            "name": "scopeNodeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-04",
+          "CX-01",
+          "CX-02"
+        ]
+      }
+    },
+    "/scopes/{scopeNodeId}/move": {
+      "post": {
+        "operationId": "scope.move",
+        "tags": [
+          "scope"
+        ],
+        "parameters": [
+          {
+            "name": "scopeNodeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "newParentScopeNodeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "newParentScopeNodeId"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The scope.move operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "SCOPE_CYCLE",
+          "SCOPE_PARENT_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-04",
+          "CX-01",
+          "CX-02"
+        ]
+      }
+    },
+    "/memberships": {
+      "get": {
+        "operationId": "membership.list",
+        "tags": [
+          "membership"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The membership.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "CX-01"
+        ]
+      },
+      "post": {
+        "operationId": "membership.create",
+        "tags": [
+          "membership"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "membershipId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "principalId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "roles": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "assignedScopeNodeIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "permissionIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "state": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "membershipId",
+                  "principalId",
+                  "roles",
+                  "assignedScopeNodeIds",
+                  "permissionIds",
+                  "state"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The membership.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "CX-01"
+        ]
+      }
+    },
+    "/memberships/{membershipId}": {
+      "get": {
+        "operationId": "membership.read",
+        "tags": [
+          "membership"
+        ],
+        "parameters": [
+          {
+            "name": "membershipId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The membership.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "CX-01"
+        ]
+      },
+      "patch": {
+        "operationId": "membership.update",
+        "tags": [
+          "membership"
+        ],
+        "parameters": [
+          {
+            "name": "membershipId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "roles": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "assignedScopeNodeIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "permissionIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "roles",
+                  "assignedScopeNodeIds",
+                  "permissionIds"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The membership.update operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "CX-01"
+        ]
+      },
+      "delete": {
+        "operationId": "membership.deactivate",
+        "tags": [
+          "membership"
+        ],
+        "parameters": [
+          {
+            "name": "membershipId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "CX-01"
+        ]
+      }
+    },
+    "/resources": {
+      "get": {
+        "operationId": "resource.list",
+        "tags": [
+          "resource"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resource.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "post": {
+        "operationId": "resource.create",
+        "tags": [
+          "resource"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "resourceId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "primaryScopeNodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "additionalScopeNodeIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "capacity": {},
+                  "ownership": {},
+                  "state": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "resourceId",
+                  "primaryScopeNodeId",
+                  "additionalScopeNodeIds",
+                  "displayName",
+                  "capacity",
+                  "ownership",
+                  "state"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The resource.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      }
+    },
+    "/resources/{resourceId}": {
+      "get": {
+        "operationId": "resource.read",
+        "tags": [
+          "resource"
+        ],
+        "parameters": [
+          {
+            "name": "resourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resource.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "patch": {
+        "operationId": "resource.update",
+        "tags": [
+          "resource"
+        ],
+        "parameters": [
+          {
+            "name": "resourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "primaryScopeNodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "additionalScopeNodeIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "capacity": {},
+                  "ownership": {}
+                },
+                "required": [
+                  "primaryScopeNodeId",
+                  "additionalScopeNodeIds",
+                  "displayName",
+                  "capacity",
+                  "ownership"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The resource.update operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "delete": {
+        "operationId": "resource.deactivate",
+        "tags": [
+          "resource"
+        ],
+        "parameters": [
+          {
+            "name": "resourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      }
+    },
+    "/resource-pools": {
+      "get": {
+        "operationId": "resourcePool.list",
+        "tags": [
+          "resourcePool"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resourcePool.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "post": {
+        "operationId": "resourcePool.create",
+        "tags": [
+          "resourcePool"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "resourcePoolId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "resourceIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "state": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "resourcePoolId",
+                  "displayName",
+                  "resourceIds",
+                  "state"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The resourcePool.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      }
+    },
+    "/resource-pools/{resourcePoolId}": {
+      "get": {
+        "operationId": "resourcePool.read",
+        "tags": [
+          "resourcePool"
+        ],
+        "parameters": [
+          {
+            "name": "resourcePoolId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resourcePool.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "patch": {
+        "operationId": "resourcePool.update",
+        "tags": [
+          "resourcePool"
+        ],
+        "parameters": [
+          {
+            "name": "resourcePoolId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "resourceIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "displayName",
+                  "resourceIds"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The resourcePool.update operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "delete": {
+        "operationId": "resourcePool.deactivate",
+        "tags": [
+          "resourcePool"
+        ],
+        "parameters": [
+          {
+            "name": "resourcePoolId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      }
+    },
+    "/services": {
+      "get": {
+        "operationId": "service.list",
+        "tags": [
+          "service"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "post": {
+        "operationId": "service.create",
+        "tags": [
+          "service"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "serviceId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "state": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "serviceId",
+                  "displayName",
+                  "state"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The service.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      }
+    },
+    "/services/{serviceId}": {
+      "get": {
+        "operationId": "service.read",
+        "tags": [
+          "service"
+        ],
+        "parameters": [
+          {
+            "name": "serviceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "patch": {
+        "operationId": "service.update",
+        "tags": [
+          "service"
+        ],
+        "parameters": [
+          {
+            "name": "serviceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "displayName"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The service.update operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "delete": {
+        "operationId": "service.deactivate",
+        "tags": [
+          "service"
+        ],
+        "parameters": [
+          {
+            "name": "serviceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      }
+    },
+    "/service-offerings": {
+      "get": {
+        "operationId": "serviceOffering.list",
+        "tags": [
+          "serviceOffering"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The serviceOffering.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "post": {
+        "operationId": "serviceOffering.create",
+        "tags": [
+          "serviceOffering"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "serviceOfferingId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "serviceId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "scopeNodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "inventoryMode": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ownership": {},
+                  "visibility": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "priceDefinition": {},
+                  "state": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "serviceOfferingId",
+                  "serviceId",
+                  "scopeNodeId",
+                  "displayName",
+                  "inventoryMode",
+                  "ownership",
+                  "visibility",
+                  "priceDefinition",
+                  "state"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The serviceOffering.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      }
+    },
+    "/service-offerings/{serviceOfferingId}": {
+      "get": {
+        "operationId": "serviceOffering.read",
+        "tags": [
+          "serviceOffering"
+        ],
+        "parameters": [
+          {
+            "name": "serviceOfferingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The serviceOffering.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "patch": {
+        "operationId": "serviceOffering.update",
+        "tags": [
+          "serviceOffering"
+        ],
+        "parameters": [
+          {
+            "name": "serviceOfferingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "serviceId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "scopeNodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "inventoryMode": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ownership": {},
+                  "visibility": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "priceDefinition": {}
+                },
+                "required": [
+                  "serviceId",
+                  "scopeNodeId",
+                  "displayName",
+                  "inventoryMode",
+                  "ownership",
+                  "visibility",
+                  "priceDefinition"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The serviceOffering.update operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      },
+      "delete": {
+        "operationId": "serviceOffering.deactivate",
+        "tags": [
+          "serviceOffering"
+        ],
+        "parameters": [
+          {
+            "name": "serviceOfferingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "CX-01",
+          "CX-02",
+          "CX-11"
+        ]
+      }
+    },
+    "/policies/resolved": {
+      "get": {
+        "operationId": "policy.readResolved",
+        "tags": [
+          "policy"
+        ],
+        "parameters": [
+          {
+            "name": "policyKey",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "scopeNodeId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "localOwnerKind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "localOwnerId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The policy.readResolved operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "POLICY_VALUE_UNRESOLVED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "CX-02"
+        ]
+      }
+    },
+    "/policies/override": {
+      "put": {
+        "operationId": "policy.putOverride",
+        "tags": [
+          "policy"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "ownerKind": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ownerId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "policyKey": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "value": {}
+                },
+                "required": [
+                  "ownerKind",
+                  "ownerId",
+                  "policyKey",
+                  "value"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The policy.putOverride operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "CX-02"
+        ]
+      }
+    },
+    "/policies/override/remove": {
+      "post": {
+        "operationId": "policy.removeOverride",
+        "tags": [
+          "policy"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "ownerKind": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ownerId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "policyKey": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "ownerKind",
+                  "ownerId",
+                  "policyKey"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "CX-02"
+        ]
+      }
+    },
+    "/schedules/{ownerKind}/{ownerId}": {
+      "get": {
+        "operationId": "schedule.read",
+        "tags": [
+          "schedule"
+        ],
+        "parameters": [
+          {
+            "name": "ownerKind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "ownerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The schedule.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "AC-03",
+          "CX-03"
+        ]
+      },
+      "put": {
+        "operationId": "schedule.replace",
+        "tags": [
+          "schedule"
+        ],
+        "parameters": [
+          {
+            "name": "ownerKind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "ownerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "schedule": {}
+                },
+                "required": [
+                  "schedule"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The schedule.replace operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "AC-03",
+          "CX-03"
+        ]
+      }
+    },
+    "/availability": {
+      "get": {
+        "operationId": "availability.read",
+        "tags": [
+          "availability"
+        ],
+        "parameters": [
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "startLocalDate",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "endLocalDate",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "durationMinutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "displayTimeZone",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The availability.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "POLICY_VALUE_UNRESOLVED",
+          "SCHEDULE_NOT_AVAILABLE"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-01",
+          "MR-02",
+          "MR-03",
+          "AC-03",
+          "CX-03"
+        ]
+      }
+    },
+    "/occurrences": {
+      "get": {
+        "operationId": "occurrence.list",
+        "tags": [
+          "occurrence"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The occurrence.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MU-01",
+          "MU-02",
+          "AC-01",
+          "AC-03"
+        ]
+      },
+      "post": {
+        "operationId": "occurrence.create",
+        "tags": [
+          "occurrence"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "occurrenceId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "serviceOfferingId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "scopeNodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "startInstant": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "endInstant": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "timeZone": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "capacityState": {},
+                  "capacity": {}
+                },
+                "required": [
+                  "occurrenceId",
+                  "serviceOfferingId",
+                  "scopeNodeId",
+                  "startInstant",
+                  "endInstant",
+                  "timeZone",
+                  "capacityState",
+                  "capacity"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The occurrence.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MU-01",
+          "MU-02",
+          "AC-01",
+          "AC-03"
+        ]
+      }
+    },
+    "/occurrences/{occurrenceId}": {
+      "get": {
+        "operationId": "occurrence.read",
+        "tags": [
+          "occurrence"
+        ],
+        "parameters": [
+          {
+            "name": "occurrenceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The occurrence.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MU-01",
+          "MU-02",
+          "AC-01",
+          "AC-03"
+        ]
+      },
+      "patch": {
+        "operationId": "occurrence.update",
+        "tags": [
+          "occurrence"
+        ],
+        "parameters": [
+          {
+            "name": "occurrenceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "serviceOfferingId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "scopeNodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "startInstant": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "endInstant": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "timeZone": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "capacityState": {},
+                  "capacity": {}
+                },
+                "required": [
+                  "serviceOfferingId",
+                  "scopeNodeId",
+                  "startInstant",
+                  "endInstant",
+                  "timeZone",
+                  "capacityState",
+                  "capacity"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The occurrence.update operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MU-01",
+          "MU-02",
+          "AC-01",
+          "AC-03"
+        ]
+      },
+      "delete": {
+        "operationId": "occurrence.deactivate",
+        "tags": [
+          "occurrence"
+        ],
+        "parameters": [
+          {
+            "name": "occurrenceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MU-01",
+          "MU-02",
+          "AC-01",
+          "AC-03"
+        ]
+      }
+    },
+    "/bookings": {
+      "get": {
+        "operationId": "booking.list",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The booking.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      },
+      "post": {
+        "operationId": "booking.create",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "serviceOfferingId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "requestedTime": {},
+                  "partySize": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "participantIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "resourceSelections": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "serviceOfferingId",
+                  "requestedTime",
+                  "partySize",
+                  "participantIds",
+                  "resourceSelections"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The booking.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "POLICY_VALUE_UNRESOLVED",
+          "SCHEDULE_NOT_AVAILABLE",
+          "INVENTORY_CAPACITY_CONFLICT",
+          "INVENTORY_CONTENTION",
+          "RESOURCE_ASSIGNMENT_CONFLICT",
+          "OCCURRENCE_NOT_ELIGIBLE"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/bookings/{bookingId}": {
+      "get": {
+        "operationId": "booking.read",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The booking.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/bookings/{bookingId}/approve": {
+      "post": {
+        "operationId": "booking.approve",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "requirementId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "resourceSelections": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "requirementId",
+                  "resourceSelections"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The booking.approve operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "SCHEDULE_NOT_AVAILABLE",
+          "INVENTORY_CAPACITY_CONFLICT",
+          "INVENTORY_CONTENTION",
+          "RESOURCE_ASSIGNMENT_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/bookings/{bookingId}/reject": {
+      "post": {
+        "operationId": "booking.reject",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The booking.reject operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "INVENTORY_CONTENTION",
+          "OCCURRENCE_INVENTORY_ALREADY_RELEASED",
+          "OCCURRENCE_INVENTORY_RELEASE_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/bookings/{bookingId}/assign": {
+      "post": {
+        "operationId": "booking.assign",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "requirementId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "resourceSelections": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "requirementId",
+                  "resourceSelections"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The booking.assign operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "SCHEDULE_NOT_AVAILABLE",
+          "INVENTORY_CAPACITY_CONFLICT",
+          "INVENTORY_CONTENTION",
+          "RESOURCE_ASSIGNMENT_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/bookings/{bookingId}/reassign": {
+      "post": {
+        "operationId": "booking.reassign",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "resourceSelections": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "resourceSelections"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The booking.reassign operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "SCHEDULE_NOT_AVAILABLE",
+          "INVENTORY_CAPACITY_CONFLICT",
+          "INVENTORY_CONTENTION",
+          "RESOURCE_ASSIGNMENT_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/bookings/{bookingId}/reschedule": {
+      "post": {
+        "operationId": "booking.reschedule",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "requestedTime": {},
+                  "resourceSelections": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "requestedTime",
+                  "resourceSelections"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The booking.reschedule operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "POLICY_VALUE_UNRESOLVED",
+          "SCHEDULE_NOT_AVAILABLE",
+          "INVENTORY_CAPACITY_CONFLICT",
+          "INVENTORY_CONTENTION",
+          "RESOURCE_ASSIGNMENT_CONFLICT",
+          "OCCURRENCE_NOT_ELIGIBLE",
+          "OCCURRENCE_INVENTORY_ALREADY_RELEASED",
+          "OCCURRENCE_INVENTORY_RELEASE_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/bookings/{bookingId}/party-size": {
+      "post": {
+        "operationId": "booking.changePartySize",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "partySize": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "resourceSelections": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "partySize",
+                  "resourceSelections"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The booking.changePartySize operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "INVENTORY_CAPACITY_CONFLICT",
+          "INVENTORY_CONTENTION",
+          "RESOURCE_ASSIGNMENT_CONFLICT",
+          "OCCURRENCE_NOT_ELIGIBLE",
+          "OCCURRENCE_INVENTORY_ALREADY_RELEASED",
+          "OCCURRENCE_INVENTORY_RELEASE_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/bookings/{bookingId}/cancel": {
+      "post": {
+        "operationId": "booking.cancel",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The booking.cancel operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "INVENTORY_CONTENTION",
+          "OCCURRENCE_INVENTORY_ALREADY_RELEASED",
+          "OCCURRENCE_INVENTORY_RELEASE_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/bookings/{bookingId}/complete": {
+      "post": {
+        "operationId": "booking.complete",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The booking.complete operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "INVENTORY_CONTENTION",
+          "OCCURRENCE_INVENTORY_ALREADY_RELEASED",
+          "OCCURRENCE_INVENTORY_RELEASE_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/bookings/{bookingId}/no-show": {
+      "post": {
+        "operationId": "booking.markNoShow",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The booking.markNoShow operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "INVENTORY_CONTENTION",
+          "OCCURRENCE_INVENTORY_ALREADY_RELEASED",
+          "OCCURRENCE_INVENTORY_RELEASE_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/booking-series/{bookingSeriesId}": {
+      "get": {
+        "operationId": "bookingSeries.read",
+        "tags": [
+          "bookingSeries"
+        ],
+        "parameters": [
+          {
+            "name": "bookingSeriesId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The bookingSeries.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "AC-02",
+          "AC-05"
+        ]
+      }
+    },
+    "/booking-series": {
+      "post": {
+        "operationId": "bookingSeries.create",
+        "tags": [
+          "bookingSeries"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "serviceOfferingId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "firstLocalDate": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "localStartTime": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "durationMinutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "timeZone": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "recurrence": {},
+                  "exclusionRecurrenceIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "occurrenceIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "partySize": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "participantIds": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "resourceSelections": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "serviceOfferingId",
+                  "firstLocalDate",
+                  "localStartTime",
+                  "durationMinutes",
+                  "timeZone",
+                  "recurrence",
+                  "exclusionRecurrenceIds",
+                  "occurrenceIds",
+                  "partySize",
+                  "participantIds",
+                  "resourceSelections"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The bookingSeries.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "POLICY_VALUE_UNRESOLVED",
+          "SCHEDULE_NOT_AVAILABLE",
+          "INVENTORY_CAPACITY_CONFLICT",
+          "INVENTORY_CONTENTION",
+          "RESOURCE_ASSIGNMENT_CONFLICT",
+          "OCCURRENCE_NOT_ELIGIBLE"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "AC-02",
+          "AC-05"
+        ]
+      }
+    },
+    "/booking-series/{bookingSeriesId}/occurrence": {
+      "post": {
+        "operationId": "bookingSeries.editOccurrence",
+        "tags": [
+          "bookingSeries"
+        ],
+        "parameters": [
+          {
+            "name": "bookingSeriesId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "selectedRecurrenceId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "replacement": {},
+                  "resourceSelections": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "selectedRecurrenceId",
+                  "replacement",
+                  "resourceSelections"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The bookingSeries.editOccurrence operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "POLICY_VALUE_UNRESOLVED",
+          "SCHEDULE_NOT_AVAILABLE",
+          "INVENTORY_CAPACITY_CONFLICT",
+          "INVENTORY_CONTENTION",
+          "RESOURCE_ASSIGNMENT_CONFLICT",
+          "OCCURRENCE_NOT_ELIGIBLE",
+          "OCCURRENCE_INVENTORY_ALREADY_RELEASED",
+          "OCCURRENCE_INVENTORY_RELEASE_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "AC-02",
+          "AC-05"
+        ]
+      }
+    },
+    "/booking-series/{bookingSeriesId}/split-forward": {
+      "post": {
+        "operationId": "bookingSeries.splitForward",
+        "tags": [
+          "bookingSeries"
+        ],
+        "parameters": [
+          {
+            "name": "bookingSeriesId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "selectedRecurrenceId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "selectedRecurrenceId"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The bookingSeries.splitForward operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "POLICY_VALUE_UNRESOLVED",
+          "SCHEDULE_NOT_AVAILABLE",
+          "INVENTORY_CAPACITY_CONFLICT",
+          "INVENTORY_CONTENTION",
+          "RESOURCE_ASSIGNMENT_CONFLICT",
+          "OCCURRENCE_NOT_ELIGIBLE",
+          "OCCURRENCE_INVENTORY_ALREADY_RELEASED",
+          "OCCURRENCE_INVENTORY_RELEASE_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "AC-02",
+          "AC-05"
+        ]
+      }
+    },
+    "/booking-series/{bookingSeriesId}/whole": {
+      "post": {
+        "operationId": "bookingSeries.editWhole",
+        "tags": [
+          "bookingSeries"
+        ],
+        "parameters": [
+          {
+            "name": "bookingSeriesId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "durationMinutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "resourceSelections": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "durationMinutes",
+                  "resourceSelections"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The bookingSeries.editWhole operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "POLICY_VALUE_UNRESOLVED",
+          "SCHEDULE_NOT_AVAILABLE",
+          "INVENTORY_CAPACITY_CONFLICT",
+          "INVENTORY_CONTENTION",
+          "RESOURCE_ASSIGNMENT_CONFLICT",
+          "OCCURRENCE_NOT_ELIGIBLE",
+          "OCCURRENCE_INVENTORY_ALREADY_RELEASED",
+          "OCCURRENCE_INVENTORY_RELEASE_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "AC-02",
+          "AC-05"
+        ]
+      }
+    },
+    "/waitlist": {
+      "post": {
+        "operationId": "waitlist.join",
+        "tags": [
+          "waitlist"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "target": {},
+                  "quantity": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "promotionPolicy": {}
+                },
+                "required": [
+                  "target",
+                  "quantity",
+                  "promotionPolicy"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The waitlist.join operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "WAITLIST_NOT_AVAILABLE"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MU-05",
+          "AC-04"
+        ]
+      }
+    },
+    "/waitlist/{waitlistEntryId}": {
+      "get": {
+        "operationId": "waitlist.readOwn",
+        "tags": [
+          "waitlist"
+        ],
+        "parameters": [
+          {
+            "name": "waitlistEntryId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The waitlist.readOwn operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MU-05",
+          "AC-04"
+        ]
+      },
+      "delete": {
+        "operationId": "waitlist.leave",
+        "tags": [
+          "waitlist"
+        ],
+        "parameters": [
+          {
+            "name": "waitlistEntryId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MU-05",
+          "AC-04"
+        ]
+      }
+    },
+    "/waitlist/managed": {
+      "get": {
+        "operationId": "waitlist.listManaged",
+        "tags": [
+          "waitlist"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The waitlist.listManaged operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-scenarios": [
+          "MU-05",
+          "AC-04"
+        ]
+      }
+    },
+    "/audit": {
+      "get": {
+        "operationId": "audit.list",
+        "tags": [
+          "audit"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The audit.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "MR-04",
+          "CX-01",
+          "CX-10"
+        ]
+      }
+    },
+    "/audit/{auditEntryId}": {
+      "get": {
+        "operationId": "audit.read",
+        "tags": [
+          "audit"
+        ],
+        "parameters": [
+          {
+            "name": "auditEntryId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The audit.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "MR-04",
+          "CX-01",
+          "CX-10"
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message",
+          "requestId"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "requestId": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "x-reserbase-permissions": [
+    "reserbase.audit.read",
+    "reserbase.booking-series.create",
+    "reserbase.booking-series.manage",
+    "reserbase.booking-series.read",
+    "reserbase.booking.approve",
+    "reserbase.booking.assign",
+    "reserbase.booking.create",
+    "reserbase.booking.manage",
+    "reserbase.booking.read",
+    "reserbase.catalog.manage",
+    "reserbase.catalog.publish",
+    "reserbase.catalog.read",
+    "reserbase.membership.manage",
+    "reserbase.membership.read",
+    "reserbase.occurrence.manage",
+    "reserbase.occurrence.read",
+    "reserbase.organization.manage",
+    "reserbase.organization.read",
+    "reserbase.policy.manage",
+    "reserbase.policy.read",
+    "reserbase.schedule.manage",
+    "reserbase.schedule.read",
+    "reserbase.scope.manage",
+    "reserbase.scope.read",
+    "reserbase.system-organization.manage",
+    "reserbase.system-organization.read",
+    "reserbase.waitlist.join",
+    "reserbase.waitlist.manage",
+    "reserbase.waitlist.read"
+  ]
+}

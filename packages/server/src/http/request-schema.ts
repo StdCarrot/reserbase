@@ -7,6 +7,88 @@ export const MAX_PUBLIC_REQUEST_BODY_BYTES = 1_048_576;
 const JSON_MEDIA_TYPE = /^application\/(?:json|[a-z0-9!#$&^_.+-]+\+json)(?:\s*;.*)?$/i;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$/;
 
+export type PublicJsonSchema = Readonly<Record<string, unknown>>;
+
+const INTEGER_FIELDS = new Set([
+  "capacity",
+  "count",
+  "durationMinutes",
+  "intervalWeeks",
+  "limit",
+  "partySize",
+  "quantity",
+]);
+const ARRAY_FIELDS = new Set([
+  "additionalScopeNodeIds",
+  "assignedScopeNodeIds",
+  "byWeekday",
+  "exclusionRecurrenceIds",
+  "occurrenceIds",
+  "participantIds",
+  "permissionIds",
+  "resourceIds",
+  "resourceSelections",
+  "roles",
+]);
+const UNCONSTRAINED_JSON_FIELDS = new Set([
+  "capacityState",
+  "capacity",
+  "ownership",
+  "priceDefinition",
+  "promotionPolicy",
+  "recurrence",
+  "replacement",
+  "requestedTime",
+  "schedule",
+  "target",
+  "value",
+]);
+const NULLABLE_STRING_FIELDS = new Set([
+  "newParentScopeNodeId",
+  "parentScopeNodeId",
+  "reason",
+]);
+const INTEGER_SCHEMA = Object.freeze({
+  type: "integer",
+  minimum: 1,
+  maximum: Number.MAX_SAFE_INTEGER,
+});
+const ARRAY_SCHEMA = Object.freeze({
+  type: "array",
+  maxItems: 366,
+  items: Object.freeze({}),
+});
+const STRING_SCHEMA = Object.freeze({ type: "string", minLength: 1 });
+const NULLABLE_STRING_SCHEMA = Object.freeze({
+  type: Object.freeze(["string", "null"]),
+});
+const UNCONSTRAINED_SCHEMA = Object.freeze({});
+
+export function publicFieldSchema(field: string): PublicJsonSchema {
+  if (UNCONSTRAINED_JSON_FIELDS.has(field)) return UNCONSTRAINED_SCHEMA;
+  if (INTEGER_FIELDS.has(field)) return INTEGER_SCHEMA;
+  if (ARRAY_FIELDS.has(field)) return ARRAY_SCHEMA;
+  if (NULLABLE_STRING_FIELDS.has(field)) return NULLABLE_STRING_SCHEMA;
+  return STRING_SCHEMA;
+}
+
+function matchesSchema(value: unknown, schema: PublicJsonSchema) {
+  const suppliedType = schema.type;
+  const types = Array.isArray(suppliedType) ? suppliedType : [suppliedType];
+  if (types.includes(undefined)) return true;
+  if (value === null) return types.includes("null");
+  if (types.includes("integer")) {
+    return Number.isSafeInteger(value) && (value as number) >= 1;
+  }
+  if (types.includes("array")) return Array.isArray(value);
+  if (types.includes("object")) {
+    return typeof value === "object" && !Array.isArray(value);
+  }
+  if (types.includes("string")) return typeof value === "string";
+  if (types.includes("boolean")) return typeof value === "boolean";
+  return false;
+}
+
 export function requestIdentifier(request: Request) {
   const supplied = request.headers.get("x-request-id");
   return supplied !== null && REQUEST_ID.test(supplied)
@@ -92,7 +174,9 @@ export async function readJsonObject(
   }
   const object = requirePlainJsonObject(parsed);
   const allowed = new Set(allowedKeys);
-  if (Object.keys(object).some((key) => !allowed.has(key))) {
+  if (Object.entries(object).some(([key, value]) => (
+    !allowed.has(key) || !matchesSchema(value, publicFieldSchema(key))
+  ))) {
     throw new TypeError("The request body contains an unknown field.");
   }
   return Object.freeze({ ...object });

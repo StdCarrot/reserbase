@@ -1,0 +1,155 @@
+import { readFileSync } from "node:fs";
+
+import { CORE_PUBLIC_PERMISSION_IDS } from "@reserbase/core";
+import { describe, expect, test } from "vitest";
+
+import {
+  CORE_OPENAPI_DOCUMENT,
+  CORE_OPERATION_IDS,
+  CORE_ROUTES,
+  createConfiguredOpenApiDocument,
+  defineReserbaseExtension,
+  findOpenApiBreakingChanges,
+} from "../src/index.js";
+
+function snapshot() {
+  return JSON.parse(readFileSync(
+    new URL("./fixtures/openapi-v1.json", import.meta.url),
+    "utf8",
+  )) as Record<string, unknown>;
+}
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function operation(document: Record<string, any>, operationId: string) {
+  for (const path of Object.values(document.paths) as Record<string, any>[]) {
+    for (const candidate of Object.values(path)) {
+      if (candidate?.operationId === operationId) return candidate;
+    }
+  }
+  throw new TypeError(`Missing operation ${operationId}`);
+}
+
+describe("core OpenAPI 3.1 contract", () => {
+  test("derives every stable operation from the route and operation catalogs", () => {
+    const document = CORE_OPENAPI_DOCUMENT as unknown as Record<string, any>;
+    const operations = Object.values(document.paths)
+      .flatMap((path: any) => Object.values(path))
+      .map((value: any) => value.operationId);
+
+    expect(document.openapi).toBe("3.1.0");
+    expect(new Set(operations)).toEqual(new Set(CORE_OPERATION_IDS));
+    expect(operations).toHaveLength(72);
+    expect(Object.keys(document.paths)).toHaveLength(new Set(
+      CORE_ROUTES.map(({ path }) => path),
+    ).size);
+    expect(document["x-reserbase-permissions"])
+      .toEqual([...CORE_PUBLIC_PERMISSION_IDS].sort());
+    expect(JSON.stringify(document)).not.toContain(process.cwd());
+    expect(JSON.stringify(document)).not.toMatch(
+      /(?:generatedAt|createdAt|timestamp)\s*"?:/i,
+    );
+  });
+
+  test("keeps organization, idempotency, nullable, success, and error metadata", () => {
+    const document = CORE_OPENAPI_DOCUMENT as unknown as Record<string, any>;
+    const create = operation(document, "booking.create");
+    expect(create.parameters).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "X-Organization-Id", required: true }),
+      expect.objectContaining({ name: "Idempotency-Key", required: true }),
+    ]));
+    expect(create.responses).toHaveProperty("201");
+    expect(create["x-reserbase-errors"]).toEqual(expect.arrayContaining([
+      "AUTHORIZATION_DENIED",
+      "IDEMPOTENCY_CONFLICT",
+    ]));
+
+    const cancel = operation(document, "booking.cancel");
+    expect(cancel.requestBody.content["application/json"].schema.properties.reason)
+      .toEqual({ type: ["string", "null"] });
+    expect(Object.isFrozen(
+      cancel.requestBody.content["application/json"].schema.properties.reason.type,
+    )).toBe(true);
+    expect(operation(document, "occurrence.deactivate").responses)
+      .toHaveProperty("204");
+  });
+
+  test("matches the checked deterministic v1 snapshot", () => {
+    expect(CORE_OPENAPI_DOCUMENT).toEqual(snapshot());
+    expect(Object.isFrozen(CORE_OPENAPI_DOCUMENT)).toBe(true);
+  });
+
+  test("composes configured extensions without changing the core document", () => {
+    const before = JSON.stringify(CORE_OPENAPI_DOCUMENT);
+    const extension = defineReserbaseExtension({
+      name: "vehicle-service",
+      permissions: [{ name: "read", description: "Read vehicles" }],
+      routes: [{
+        name: "vehicle.read",
+        path: "/vehicles/{vehicleId}",
+        method: "GET",
+        permission: "read",
+        openApi: { responses: { "200": { description: "Vehicle" } } },
+      }],
+      schemas: [{
+        name: "Vehicle",
+        schema: { type: "object", properties: { vehicleId: { type: "string" } } },
+      }],
+    });
+
+    const configured = createConfiguredOpenApiDocument([extension]);
+
+    expect(JSON.stringify(CORE_OPENAPI_DOCUMENT)).toBe(before);
+    expect(configured.paths).toHaveProperty(
+      "/extensions/vehicle-service/vehicles/{vehicleId}",
+    );
+    expect(configured.components.schemas)
+      .toHaveProperty("extension.vehicle-service.Vehicle");
+  });
+});
+
+describe("OpenAPI compatibility classification", () => {
+  test("rejects removed operations, narrowed inputs, error changes, and responses", () => {
+    const baseline = snapshot();
+
+    const removed = clone(baseline) as any;
+    delete removed.paths["/bookings"].post;
+    expect(findOpenApiBreakingChanges(baseline, removed))
+      .toContain("operation removed: booking.create");
+
+    const narrowed = clone(baseline) as any;
+    delete operation(narrowed, "booking.create").requestBody.content[
+      "application/json"
+    ].schema.properties.participantIds;
+    expect(findOpenApiBreakingChanges(baseline, narrowed))
+      .toContain("request narrowed: booking.create");
+
+    const errorChanged = clone(baseline) as any;
+    operation(errorChanged, "booking.create")["x-reserbase-errors"].pop();
+    expect(findOpenApiBreakingChanges(baseline, errorChanged))
+      .toContain("stable error removed: booking.create");
+
+    const responseChanged = clone(baseline) as any;
+    delete operation(responseChanged, "booking.create").responses["201"];
+    expect(findOpenApiBreakingChanges(baseline, responseChanged))
+      .toContain("response removed: booking.create 201");
+  });
+
+  test("permits documented additive paths, fields, errors, and responses", () => {
+    const baseline = snapshot();
+    const additive = clone(baseline) as any;
+    const create = operation(additive, "booking.create");
+    create.requestBody.content["application/json"].schema.properties.note = {
+      type: "string",
+    };
+    create["x-reserbase-errors"].push("BOOKING_NOTE_INVALID");
+    create.responses["202"] = { description: "Accepted" };
+    additive.paths["/future"] = {
+      get: { operationId: "future.read", responses: { "200": {} } },
+    };
+
+    expect(findOpenApiBreakingChanges(baseline, additive)).toEqual([]);
+  });
+});

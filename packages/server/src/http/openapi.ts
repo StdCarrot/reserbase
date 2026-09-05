@@ -1,0 +1,310 @@
+import { CORE_PUBLIC_PERMISSION_IDS } from "@reserbase/core";
+
+import type { ReserbaseExtension } from "../extensions/extension-definition.js";
+import {
+  composeExtensionOpenApi,
+  type ComposedOpenApiDocument,
+} from "../extensions/extension-openapi.js";
+import {
+  CORE_OPERATION_CATALOG,
+  type PublicOperationDefinition,
+} from "../operations/core-operation-catalog.js";
+import { CORE_ROUTES, type CoreRouteDefinition } from "./core-routes.js";
+import { publicFieldSchema } from "./request-schema.js";
+
+export type OpenApiDocument = Readonly<Record<string, unknown>>;
+
+const HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete"]);
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value !== "object" || value === null || Object.isFrozen(value)) {
+    return value;
+  }
+  for (const child of Object.values(value)) deepFreeze(child);
+  return Object.freeze(value);
+}
+
+function openApiPath(path: string) {
+  return path.replace(/:([A-Za-z][A-Za-z0-9]*)/g, "{$1}");
+}
+
+function pathParameters(path: string) {
+  return [...path.matchAll(/:([A-Za-z][A-Za-z0-9]*)/g)].map((match) => (
+    match[1]!
+  ));
+}
+
+function parameter(
+  name: string,
+  location: "path" | "query" | "header",
+  required: boolean,
+  schema: Readonly<Record<string, unknown>>,
+) {
+  return {
+    name,
+    in: location,
+    required,
+    schema,
+  };
+}
+
+function requestSchema(route: CoreRouteDefinition) {
+  return {
+    type: "object",
+    additionalProperties: false,
+    properties: Object.fromEntries(route.bodyKeys.map((key) => [
+      key,
+      publicFieldSchema(key),
+    ])),
+    required: [...route.bodyKeys],
+  };
+}
+
+function successStatus(definition: PublicOperationDefinition) {
+  switch (definition.success) {
+    case "VALUE": return "200";
+    case "CREATED": return "201";
+    case "ACCEPTED": return "202";
+    case "EMPTY": return "204";
+  }
+}
+
+function successResponse(definition: PublicOperationDefinition) {
+  if (definition.success === "EMPTY") {
+    return { description: "The operation completed without a response body." };
+  }
+  return {
+    description: `The ${definition.operationId} operation completed.`,
+    content: {
+      "application/json": {
+        schema: {},
+      },
+    },
+  };
+}
+
+function operationObject(
+  route: CoreRouteDefinition,
+  definition: PublicOperationDefinition,
+) {
+  const parameters = [
+    ...pathParameters(route.path).map((name) => parameter(
+      name,
+      "path",
+      true,
+      { type: "string", minLength: 1 },
+    )),
+    ...route.queryKeys.map((name) => parameter(
+      name,
+      "query",
+      false,
+      publicFieldSchema(name),
+    )),
+    ...(definition.organizationContextRequired
+      ? [parameter(
+          "X-Organization-Id",
+          "header",
+          true,
+          { type: "string", minLength: 1 },
+        )]
+      : []),
+    ...(definition.mutation
+      ? [parameter(
+          "Idempotency-Key",
+          "header",
+          definition.idempotencyRequired,
+          { type: "string", minLength: 1, maxLength: 512 },
+        )]
+      : []),
+  ];
+  return {
+    operationId: definition.operationId,
+    tags: [definition.operationId.split(".", 1)[0]],
+    parameters,
+    ...(route.bodyKeys.length === 0
+      ? {}
+      : {
+          requestBody: {
+            required: route.bodyRequired,
+            content: {
+              "application/json": { schema: requestSchema(route) },
+            },
+          },
+        }),
+    responses: {
+      [successStatus(definition)]: successResponse(definition),
+      default: {
+        description: "A stable public API error.",
+        content: {
+          "application/json": {
+            schema: { $ref: "#/components/schemas/ApiError" },
+          },
+        },
+      },
+    },
+    security: definition.anonymousAccess.allowed
+      ? [{}, { bearerAuth: [] }]
+      : [{ bearerAuth: [] }],
+    "x-reserbase-errors": [...definition.errorCodes],
+    "x-reserbase-idempotency-scope": definition.idempotencyScope,
+    "x-reserbase-organization-context": definition.organizationContextRequired,
+    "x-reserbase-scenarios": [...definition.scenarioIds],
+  };
+}
+
+export function createCoreOpenApiDocument(): OpenApiDocument {
+  const definitions = new Map(CORE_OPERATION_CATALOG.map((definition) => (
+    [definition.operationId, definition]
+  )));
+  const paths: Record<string, Record<string, unknown>> = {};
+  for (const route of CORE_ROUTES) {
+    const definition = definitions.get(route.operationId);
+    if (definition === undefined) {
+      throw new TypeError("The core OpenAPI operation catalog is incomplete.");
+    }
+    const path = openApiPath(route.path);
+    const item = paths[path] ?? {};
+    const method = route.method.toLowerCase();
+    if (Object.hasOwn(item, method)) {
+      throw new TypeError("The core OpenAPI route table has a collision.");
+    }
+    item[method] = operationObject(route, definition);
+    paths[path] = item;
+  }
+  return deepFreeze({
+    openapi: "3.1.0",
+    info: {
+      title: "Reserbase Public API",
+      version: "1.0.0",
+    },
+    paths,
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: "http",
+          scheme: "bearer",
+          bearerFormat: "JWT",
+        },
+      },
+      schemas: {
+        ApiError: {
+          type: "object",
+          additionalProperties: false,
+          required: ["code", "message", "requestId"],
+          properties: {
+            code: { type: "string" },
+            message: { type: "string" },
+            details: { type: "object", additionalProperties: true },
+            requestId: { type: "string" },
+          },
+        },
+      },
+    },
+    "x-reserbase-permissions": [...CORE_PUBLIC_PERMISSION_IDS].sort(),
+  });
+}
+
+export const CORE_OPENAPI_DOCUMENT = createCoreOpenApiDocument();
+
+export function createConfiguredOpenApiDocument(
+  extensions: readonly ReserbaseExtension[],
+): ComposedOpenApiDocument {
+  return composeExtensionOpenApi(CORE_OPENAPI_DOCUMENT, extensions);
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+interface IndexedOperation {
+  readonly path: string;
+  readonly method: string;
+  readonly operation: Record<string, unknown>;
+}
+
+function indexOperations(document: unknown) {
+  const indexed = new Map<string, IndexedOperation>();
+  const paths = record(record(document)?.paths) ?? {};
+  for (const [path, itemValue] of Object.entries(paths)) {
+    const item = record(itemValue) ?? {};
+    for (const [method, operationValue] of Object.entries(item)) {
+      if (!HTTP_METHODS.has(method)) continue;
+      const operation = record(operationValue);
+      if (operation === undefined || typeof operation.operationId !== "string") {
+        continue;
+      }
+      indexed.set(operation.operationId, { path, method, operation });
+    }
+  }
+  return indexed;
+}
+
+function stringArray(value: unknown) {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === "string")
+    : [];
+}
+
+function bodySchema(operation: Record<string, unknown>) {
+  const requestBody = record(operation.requestBody);
+  const content = record(requestBody?.content);
+  const media = record(content?.["application/json"]);
+  return record(media?.schema);
+}
+
+export function findOpenApiBreakingChanges(
+  baseline: unknown,
+  candidate: unknown,
+): readonly string[] {
+  const before = indexOperations(baseline);
+  const after = indexOperations(candidate);
+  const issues: string[] = [];
+  for (const [operationId, baselineEntry] of before) {
+    const candidateEntry = after.get(operationId);
+    if (candidateEntry === undefined) {
+      issues.push(`operation removed: ${operationId}`);
+      continue;
+    }
+    if (
+      candidateEntry.path !== baselineEntry.path
+      || candidateEntry.method !== baselineEntry.method
+    ) {
+      issues.push(`operation route changed: ${operationId}`);
+    }
+    const baselineSchema = bodySchema(baselineEntry.operation);
+    const candidateSchema = bodySchema(candidateEntry.operation);
+    if (baselineSchema !== undefined) {
+      const baselineProperties = record(baselineSchema.properties) ?? {};
+      const candidateProperties = record(candidateSchema?.properties) ?? {};
+      const baselineRequired = new Set(stringArray(baselineSchema.required));
+      const candidateRequired = stringArray(candidateSchema?.required);
+      if (
+        Object.keys(baselineProperties).some((key) => (
+          !Object.hasOwn(candidateProperties, key)
+        ))
+        || candidateRequired.some((key) => !baselineRequired.has(key))
+      ) {
+        issues.push(`request narrowed: ${operationId}`);
+      }
+    }
+    const baselineErrors = stringArray(
+      baselineEntry.operation["x-reserbase-errors"],
+    );
+    const candidateErrors = new Set(stringArray(
+      candidateEntry.operation["x-reserbase-errors"],
+    ));
+    if (baselineErrors.some((code) => !candidateErrors.has(code))) {
+      issues.push(`stable error removed: ${operationId}`);
+    }
+    const baselineResponses = record(baselineEntry.operation.responses) ?? {};
+    const candidateResponses = record(candidateEntry.operation.responses) ?? {};
+    for (const status of Object.keys(baselineResponses)) {
+      if (!Object.hasOwn(candidateResponses, status)) {
+        issues.push(`response removed: ${operationId} ${status}`);
+      }
+    }
+  }
+  return Object.freeze(issues);
+}
