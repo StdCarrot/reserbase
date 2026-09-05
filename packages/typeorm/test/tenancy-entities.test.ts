@@ -64,6 +64,7 @@ const reservationEntities = [
 const systemOperationEntities = [
   ["ReserbaseSystemAuditEntry", "system_audit_entry"],
   ["ReserbaseSystemIdempotencyRecord", "system_idempotency_record"],
+  ["ReserbaseRateLimitBucket", "rate_limit_bucket"],
 ] as const;
 
 const tenantKeys = new Map<string, readonly string[]>([
@@ -338,7 +339,7 @@ describe("tenancy entity schemas", () => {
     expect(Object.isFrozen(entities)).toBe(true);
     expect(stageOneEntities).toHaveLength(16);
     expect(reservationEntities).toHaveLength(12);
-    expect(systemOperationEntities).toHaveLength(2);
+    expect(systemOperationEntities).toHaveLength(3);
     for (const entityGroup of [
       stageOneEntities,
       reservationEntities,
@@ -484,6 +485,7 @@ describe("tenancy entity schemas", () => {
       "0000000000009",
       "0000000000010",
       "0000000000011",
+      "0000000000012",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -496,6 +498,7 @@ describe("tenancy entity schemas", () => {
       "0000000000009",
       "0000000000010",
       "0000000000011",
+      "0000000000012",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -509,6 +512,7 @@ describe("tenancy entity schemas", () => {
       "0000000000009",
       "0000000000010",
       "0000000000011",
+      "0000000000012",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const names = createReserbaseMigrations(createDatabaseNamespace(config))
@@ -661,6 +665,7 @@ describe("tenancy entity schemas", () => {
         "0000000000009",
         "0000000000010",
         "0000000000011",
+        "0000000000012",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -759,6 +764,7 @@ describe("tenancy entity schemas", () => {
         ]],
         ["system_audit_entry", ["audit_entry_id"]],
         ["system_idempotency_record", ["claim_id"]],
+        ["rate_limit_bucket", ["bucket_key"]],
       ]);
       for (const [tableName, columns] of expectedPrimaryKeys) {
         await expect(sqlitePrimaryKey(dataSource, `tenant_${tableName}`))
@@ -863,6 +869,7 @@ describe("tenancy entity schemas", () => {
         ]]],
         ["system_audit_entry", [["timestamp", "audit_entry_id"]]],
         ["system_idempotency_record", [["expires_at", "claim_id"]]],
+        ["rate_limit_bucket", [["expires_at", "bucket_key"]]],
       ]);
       for (const [tableName, expectedIndices] of expectedLookupIndices) {
         const actualIndices = await sqliteIndexColumns(
@@ -1026,6 +1033,16 @@ describe("tenancy entity schemas", () => {
         dataSource,
         "tenant_system_idempotency_record",
       )).toEqual([["principal_id"]]);
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterRateLimitDown = await sqliteTableNames(dataSource);
+      expect(tablesAfterRateLimitDown)
+        .not.toContain("tenant_rate_limit_bucket");
+      expect(tablesAfterRateLimitDown)
+        .toContain("tenant_system_audit_entry");
+      expect(tablesAfterRateLimitDown)
+        .toContain("tenant_system_idempotency_record");
 
       await dataSource.undoLastMigration();
 

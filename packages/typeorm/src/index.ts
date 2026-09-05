@@ -48,6 +48,9 @@ export {
   createTypeOrmSystemIdempotencyRepository,
 } from "./repositories/system-idempotency-repository.js";
 export {
+  createTypeOrmRateLimitRepository,
+} from "./repositories/rate-limit-repository.js";
+export {
   createTypeOrmOnDemandInventoryRepository,
 } from "./repositories/on-demand-inventory-repository.js";
 export {

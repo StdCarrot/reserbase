@@ -6,6 +6,16 @@ import {
   createPublicMountPaths,
   type PublicMountPaths,
 } from "./public-mount-paths.js";
+import {
+  resolveCorsConfig,
+  type CorsConfig,
+  type ResolvedCorsConfig,
+} from "./http/rest-router.js";
+import {
+  resolveRateLimitConfig,
+  type RateLimitConfig,
+  type ResolvedRateLimitConfig,
+} from "./http/rate-limit.js";
 
 export interface ReserbaseDataSource {
   readonly isInitialized: boolean;
@@ -18,6 +28,8 @@ export interface ReserbaseServerConfig<
   readonly dataSource: TDataSource;
   readonly operations?: AuthorizedCoreOperationServices;
   readonly publicMountPaths?: Partial<PublicMountPaths>;
+  readonly cors?: CorsConfig;
+  readonly rateLimit?: RateLimitConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
 }
@@ -29,6 +41,8 @@ export interface ResolvedReserbaseServerConfig<
   readonly dataSource: TDataSource;
   readonly operations?: AuthorizedCoreOperationServices;
   readonly publicMountPaths: PublicMountPaths;
+  readonly cors: ResolvedCorsConfig;
+  readonly rateLimit: ResolvedRateLimitConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
 }
@@ -83,6 +97,8 @@ export function resolveReserbaseServerConfig<
       ? {}
       : { operations: config.operations }),
     publicMountPaths: createPublicMountPaths(config.publicMountPaths),
+    cors: resolveCorsConfig(config.cors),
+    rateLimit: resolveRateLimitConfig(config.rateLimit),
     ...(config.decorateResponse === undefined
       ? {}
       : { decorateResponse: config.decorateResponse }),

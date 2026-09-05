@@ -1,0 +1,466 @@
+import {
+  createApplicationResult,
+  createReserbase,
+  StableError,
+  type ApplicationResult,
+  type ProbeResult,
+  type ReserbaseConfig,
+} from "@reserbase/core";
+import {
+  createDatabaseNamespace,
+  createReserbaseDataSourceConfiguration,
+} from "@reserbase/typeorm";
+import { createDatabaseFixture } from "@reserbase/testing";
+import type { DataSource } from "typeorm";
+import { describe, expect, test, vi } from "vitest";
+
+import {
+  CORE_OPERATION_CATALOG,
+  CORE_OPERATION_IDS,
+  CORE_ROUTES,
+  createMemoryRateLimitStore,
+  createPublicMountPaths,
+  createReserbaseServer,
+  type AuthorizedCoreOperationServices,
+  type AuthorizedPublicOperationInvocation,
+} from "../src/index.js";
+
+function core() {
+  const available: ProbeResult = {
+    components: [{ name: "database", status: "available" }],
+  };
+  const config: ReserbaseConfig = {
+    authAdapter: {
+      managementCapabilities: [],
+      async resolve(request) {
+        const principalId = request.headers.get("x-principal-id");
+        return {
+          principal: principalId === null
+            ? { kind: "anonymous" }
+            : { kind: "principal", principalId },
+          ...(request.headers.has("x-organization-id")
+            ? { organizationId: request.headers.get("x-organization-id")! }
+            : {}),
+          permissions: [],
+        };
+      },
+      async revokeSession() {},
+    },
+    requestEnvironment: {
+      async resolve(request) {
+        return {
+          locale: "en",
+          timeZone: "UTC",
+          requestId: request.headers.get("x-request-id") ?? "request-rest",
+        };
+      },
+    },
+    healthProbe: { async check() { return available; } },
+    readinessProbe: { async check() { return available; } },
+  };
+  return createReserbase(config);
+}
+
+function operationRegistry(
+  implementation: (
+    operationId: string,
+    invocation: AuthorizedPublicOperationInvocation,
+  ) => Promise<ApplicationResult> = async (operationId) => (
+    createApplicationResult({ category: "VALUE", payload: { operationId } })
+  ),
+) {
+  return Object.freeze(Object.fromEntries(CORE_OPERATION_IDS.map((operationId) => [
+    operationId,
+    vi.fn((invocation: AuthorizedPublicOperationInvocation) => (
+      implementation(operationId, invocation)
+    )),
+  ]))) as unknown as AuthorizedCoreOperationServices;
+}
+
+function server(input: Readonly<{
+  operations?: AuthorizedCoreOperationServices;
+  publicMountPaths?: ReturnType<typeof createPublicMountPaths>;
+  limit?: number;
+  corsAllowedOrigins?: readonly string[];
+}> = {}) {
+  return createReserbaseServer({
+    core: core(),
+    dataSource: { isInitialized: true },
+    operations: input.operations ?? operationRegistry(),
+    ...(input.publicMountPaths === undefined
+      ? {}
+      : { publicMountPaths: input.publicMountPaths }),
+    cors: { allowedOrigins: input.corsAllowedOrigins ?? [] },
+    rateLimit: {
+      limit: input.limit ?? 100,
+      windowSeconds: 60,
+      store: createMemoryRateLimitStore(),
+    },
+  });
+}
+
+function jsonRequest(
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+) {
+  return new Request(`https://example.test${path}`, {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "content-type": "application/json",
+      "x-organization-id": "organization-one",
+      "x-principal-id": "principal-one",
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+describe("versioned REST API", () => {
+  test("maps the complete operation catalog to one unique authorized route", () => {
+    expect(CORE_ROUTES).toHaveLength(72);
+    expect(new Set(CORE_ROUTES.map(({ operationId }) => operationId)))
+      .toEqual(new Set(CORE_OPERATION_IDS));
+    expect(new Set(CORE_ROUTES.map(({ method, path }) => `${method} ${path}`)).size)
+      .toBe(72);
+    expect(CORE_ROUTES.map(({ operationId }) => operationId))
+      .toEqual(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId));
+    expect(CORE_ROUTES.every(Object.isFrozen)).toBe(true);
+    expect(Object.isFrozen(CORE_ROUTES)).toBe(true);
+  });
+
+  test("dispatches a cursor query below the configured API prefix", async () => {
+    const operations = operationRegistry();
+    const publicMountPaths = createPublicMountPaths({
+      apiPath: "/booking/v1",
+      administrationPath: "/operations",
+      caldavPath: "/calendar",
+    });
+    const instance = server({ operations, publicMountPaths });
+
+    const response = await instance.handle(new Request(
+      "https://example.test/booking/v1/scopes?limit=25",
+      {
+        headers: {
+          accept: "application/json",
+          "x-organization-id": "organization-one",
+          "x-principal-id": "principal-one",
+          "x-request-id": "request-list-scopes",
+        },
+      },
+    ));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-request-id")).toBe("request-list-scopes");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    await expect(response.json()).resolves.toEqual({
+      operationId: "scope.list",
+    });
+    expect(operations["scope.list"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({
+        organizationId: "organization-one",
+        requestId: "request-list-scopes",
+      }),
+      target: {},
+      arguments: [{ cursor: null, limit: 25 }],
+    });
+  });
+
+  test("validates and dispatches an idempotent booking command", async () => {
+    const operations = operationRegistry(async () => createApplicationResult({
+      category: "CREATED",
+      payload: { bookingId: "booking-one" },
+    }));
+    const instance = server({ operations });
+    const response = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/bookings",
+      {
+        serviceOfferingId: "offering-one",
+        requestedTime: {
+          kind: "ON_DEMAND",
+          startInstant: "2026-08-01T09:00:00.000Z",
+          endInstant: "2026-08-01T10:00:00.000Z",
+          timeZone: "UTC",
+        },
+        partySize: 1,
+        participantIds: [],
+        resourceSelections: [{
+          requirementId: "room-requirement",
+          targetKind: "RESOURCE",
+          targetId: "room-one",
+        }],
+      },
+      {
+        "idempotency-key": "booking-key",
+        "x-request-id": "request-create-booking",
+      },
+    ));
+
+    expect(response.status).toBe(201);
+    expect(response.headers.get("idempotency-key")).toBe("booking-key");
+    await expect(response.json()).resolves.toEqual({ bookingId: "booking-one" });
+    expect(operations["booking.create"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({ organizationId: "organization-one" }),
+      target: {
+        resourceIds: ["room-one"],
+        visibleServiceOfferingId: "offering-one",
+      },
+      arguments: [expect.objectContaining({
+        idempotencyKey: "booking-key",
+        serviceOfferingId: "offering-one",
+      })],
+    });
+  });
+
+  test("derives catalog scope and principal ownership targets from wrapped commands", async () => {
+    const operations = operationRegistry();
+    const response = await server({ operations }).handle(jsonRequest(
+      "/api/reserbase/v1/resources",
+      {
+        resourceId: "resource-one",
+        primaryScopeNodeId: "scope-primary",
+        additionalScopeNodeIds: ["scope-secondary"],
+        displayName: "Room one",
+        capacity: { state: "VALUE", value: 4 },
+        ownership: { kind: "PRINCIPAL", principalId: "principal-one" },
+        state: "ACTIVE",
+      },
+      { "idempotency-key": "resource-key" },
+    ));
+
+    expect(response.status).toBe(200);
+    expect(operations["resource.create"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({ organizationId: "organization-one" }),
+      target: {
+        scopeNodeIds: ["scope-secondary", "scope-primary"],
+        catalogTarget: {
+          kind: "REQUEST_PRINCIPAL",
+          principalId: "principal-one",
+        },
+      },
+      arguments: [{
+        value: {
+          resourceId: "resource-one",
+          primaryScopeNodeId: "scope-primary",
+          additionalScopeNodeIds: ["scope-secondary"],
+          displayName: "Room one",
+          capacity: { state: "VALUE", value: 4 },
+          ownership: { kind: "PRINCIPAL", principalId: "principal-one" },
+          state: "ACTIVE",
+        },
+        idempotencyKey: "resource-key",
+      }],
+    });
+  });
+
+  test("requires the policy-owned idempotency header before service dispatch", async () => {
+    const operations = operationRegistry();
+    const response = await server({ operations }).handle(jsonRequest(
+      "/api/reserbase/v1/bookings",
+      {
+        serviceOfferingId: "offering-one",
+        requestedTime: {
+          kind: "FIXED_OCCURRENCE",
+          occurrenceId: "occurrence-one",
+        },
+        partySize: 1,
+        participantIds: [],
+        resourceSelections: [],
+      },
+    ));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      code: "IDEMPOTENCY_KEY_REQUIRED",
+      requestId: "request-rest",
+    });
+    expect(operations["booking.create"]).not.toHaveBeenCalled();
+  });
+
+  test("maps application categories without leaking transport into services", async () => {
+    const categories = [
+      ["VALUE", 200, { value: true }],
+      ["CREATED", 201, { value: true }],
+      ["ACCEPTED", 202, { value: true }],
+      ["EMPTY", 204, null],
+    ] as const;
+
+    for (const [category, status, payload] of categories) {
+      const operations = operationRegistry(async () => createApplicationResult({
+        category,
+        payload,
+      }));
+      const response = await server({ operations }).handle(new Request(
+        "https://example.test/api/reserbase/v1/organization",
+        { headers: { accept: "application/json", "x-organization-id": "org" } },
+      ));
+      expect(response.status).toBe(status);
+      expect(await response.text()).toBe(category === "EMPTY"
+        ? ""
+        : JSON.stringify(payload));
+    }
+  });
+
+  test("maps stable errors and hides unexpected repository failures", async () => {
+    const denied = operationRegistry(async () => {
+      throw new StableError(
+        "AUTHORIZATION_DENIED",
+        "A private record exists in another organization.",
+      );
+    });
+    const deniedResponse = await server({ operations: denied }).handle(
+      new Request("https://example.test/api/reserbase/v1/scopes/hidden", {
+        headers: {
+          accept: "application/json",
+          "x-organization-id": "organization-one",
+          "x-request-id": "request-hidden",
+        },
+      }),
+    );
+    expect(deniedResponse.status).toBe(404);
+    await expect(deniedResponse.json()).resolves.toEqual({
+      code: "AUTHORIZATION_DENIED",
+      message: "The requested record was not found.",
+      requestId: "request-hidden",
+    });
+
+    const failed = operationRegistry(async () => {
+      throw new Error("postgres password and private row details");
+    });
+    const failedResponse = await server({ operations: failed }).handle(
+      new Request("https://example.test/api/reserbase/v1/scopes", {
+        headers: { accept: "application/json", "x-organization-id": "org" },
+      }),
+    );
+    expect(failedResponse.status).toBe(500);
+    const failedBody = await failedResponse.json();
+    expect(JSON.stringify(failedBody)).not.toContain("postgres password");
+    expect(failedBody).toMatchObject({ code: "INTERNAL_ERROR" });
+  });
+
+  test("rejects unsupported representations, unknown input, and oversized bodies", async () => {
+    const operations = operationRegistry();
+    const instance = server({ operations });
+    const unacceptable = await instance.handle(new Request(
+      "https://example.test/api/reserbase/v1/scopes",
+      { headers: { accept: "text/html", "x-organization-id": "org" } },
+    ));
+    expect(unacceptable.status).toBe(406);
+
+    const unknown = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/bookings/booking-one/cancel",
+      { reason: null, organizationId: "organization-two" },
+      { "idempotency-key": "cancel-key" },
+    ));
+    expect(unknown.status).toBe(400);
+    await expect(unknown.json()).resolves.toMatchObject({
+      code: "REQUEST_VALIDATION_FAILED",
+    });
+
+    const oversized = await instance.handle(new Request(
+      "https://example.test/api/reserbase/v1/bookings/booking-one/cancel",
+      {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+          "content-length": "1048577",
+          "idempotency-key": "cancel-key",
+          "x-organization-id": "org",
+        },
+        body: JSON.stringify({ reason: null }),
+      },
+    ));
+    expect(oversized.status).toBe(413);
+    expect(operations["booking.cancel"]).not.toHaveBeenCalled();
+  });
+
+  test("handles methods and explicit bearer CORS allowlists", async () => {
+    const instance = server({
+      corsAllowedOrigins: ["https://customer.example"],
+    });
+    const method = await instance.handle(new Request(
+      "https://example.test/api/reserbase/v1/scopes",
+      { method: "PUT", headers: { accept: "application/json" } },
+    ));
+    expect(method.status).toBe(405);
+    expect(method.headers.get("allow")).toBe("GET, POST, OPTIONS");
+
+    const preflight = await instance.handle(new Request(
+      "https://example.test/api/reserbase/v1/scopes",
+      {
+        method: "OPTIONS",
+        headers: {
+          origin: "https://customer.example",
+          "access-control-request-method": "POST",
+          "access-control-request-headers": "authorization, idempotency-key",
+        },
+      },
+    ));
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin"))
+      .toBe("https://customer.example");
+    expect(preflight.headers.get("access-control-allow-credentials")).toBe("true");
+    expect(preflight.headers.get("vary")).toContain("Origin");
+
+    const denied = await instance.handle(new Request(
+      "https://example.test/api/reserbase/v1/scopes",
+      { headers: { accept: "application/json", origin: "https://evil.example" } },
+    ));
+    expect(denied.status).toBe(403);
+    await expect(denied.json()).resolves.toMatchObject({
+      code: "CORS_ORIGIN_DENIED",
+    });
+  });
+
+  test("shares database-backed rate limits across application instances", async () => {
+    const fixture = await createDatabaseFixture("sqlite");
+    const namespace = createDatabaseNamespace({
+      dialect: "sqlite",
+      tablePrefix: "rest_rate_",
+    });
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    const first = fixture.createDataSource(configuration);
+    const second = fixture.createDataSource(configuration);
+    const created: DataSource[] = [];
+    try {
+      await first.initialize();
+      created.push(first);
+      await first.runMigrations();
+      await second.initialize();
+      created.push(second);
+      const common = {
+        core: core(),
+        operations: operationRegistry(),
+        rateLimit: { limit: 2, windowSeconds: 60 },
+      } as const;
+      const firstServer = createReserbaseServer({ ...common, dataSource: first });
+      const secondServer = createReserbaseServer({ ...common, dataSource: second });
+      const request = () => new Request(
+        "https://example.test/api/reserbase/v1/scopes",
+        {
+          headers: {
+            accept: "application/json",
+            "x-organization-id": "organization-one",
+            "x-principal-id": "principal-one",
+          },
+        },
+      );
+
+      expect((await firstServer.handle(request())).status).toBe(200);
+      expect((await secondServer.handle(request())).status).toBe(200);
+      const limited = await firstServer.handle(request());
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get("retry-after")).toBeTruthy();
+      await expect(limited.json()).resolves.toMatchObject({
+        code: "RATE_LIMITED",
+      });
+    } finally {
+      for (const dataSource of created.reverse()) {
+        if (dataSource.isInitialized) await dataSource.destroy();
+      }
+      await fixture.dispose();
+    }
+  });
+});

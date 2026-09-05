@@ -18,6 +18,7 @@ import { createPrincipalSystemRoleEntity } from "./principal-system-role.js";
 import { createPrincipalEntity } from "./principal.js";
 import { createProtocolProtectionGuardEntity } from "./protocol-protection-guard.js";
 import { createProtocolRecordEntity } from "./protocol-record.js";
+import { createRateLimitBucketEntity } from "./rate-limit-bucket.js";
 import { createResourcePoolMembershipEntity } from "./resource-pool-membership.js";
 import { createResourcePoolEntity } from "./resource-pool.js";
 import { createResourceRequirementEntity } from "./resource-requirement.js";
@@ -48,6 +49,11 @@ export {
   systemIdempotencyRecordEntityName,
   type SystemIdempotencyRecordRow,
 } from "./system-idempotency-record.js";
+export {
+  rateLimitBucketBaseTableName,
+  rateLimitBucketEntityName,
+  type RateLimitBucketRow,
+} from "./rate-limit-bucket.js";
 
 export function createReserbaseEntities(
   namespace: DatabaseNamespace,
@@ -86,6 +92,7 @@ export function createReserbaseEntities(
     createWaitlistEntryEntity(namespace),
     createSystemAuditEntryEntity(namespace),
     createSystemIdempotencyRecordEntity(namespace),
+    createRateLimitBucketEntity(namespace),
   ];
 
   Object.freeze(entities);

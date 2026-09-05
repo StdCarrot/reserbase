@@ -6,6 +6,8 @@ import {
 } from "./config.js";
 import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
 import type { PublicMountPaths } from "./public-mount-paths.js";
+import { createTypeOrmRateLimitRepository } from "@reserbase/typeorm";
+import { createRestRouter } from "./http/rest-router.js";
 
 export interface ReserbaseServerInstance<
   TDataSource extends ReserbaseDataSource = ReserbaseDataSource,
@@ -73,6 +75,20 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       throw new TypeError(INVALID_INITIALIZER_RESULT);
     }
   };
+  const restRouter = config.operations === undefined
+    ? undefined
+    : createRestRouter({
+        core: config.core,
+        operations: config.operations,
+        publicMountPaths: config.publicMountPaths,
+        cors: config.cors,
+        rateLimit: {
+          ...config.rateLimit,
+          store: config.rateLimit.store
+            ?? createTypeOrmRateLimitRepository(config.dataSource as never),
+        },
+        initializeDataSource,
+      });
 
   return Object.freeze({
     config,
@@ -90,6 +106,11 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       )
         && DAV_METHODS.has(request.method);
       const isHealthRequest = pathname === "/api/reserbase/health";
+
+      if (restRouter !== undefined) {
+        const response = await restRouter.handle(request);
+        if (response !== null) return decorate(response);
+      }
 
       if (isDavRequest) {
         if (request.method === "PROPFIND") {

@@ -159,6 +159,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000009",
       "0000000000010",
       "0000000000011",
+      "0000000000012",
     ]
     : [
       "0000000000001",
@@ -171,6 +172,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000009",
       "0000000000010",
       "0000000000011",
+      "0000000000012",
     ];
 }
 
@@ -886,6 +888,13 @@ describe("empty-database migration matrix", () => {
       "applied",
     );
     const configuration = createReserbaseDataSourceConfiguration(namespace);
+    const throughMigrationEleven = {
+      ...configuration,
+      migrations: migrationsThroughOrdinal(
+        configuration.migrations,
+        "0000000000011",
+      ),
+    };
     let dataSource: DataSource | undefined;
 
     try {
@@ -909,7 +918,7 @@ describe("empty-database migration matrix", () => {
       );
       await dataSource.destroy();
 
-      dataSource = fixture.createDataSource(configuration);
+      dataSource = fixture.createDataSource(throughMigrationEleven);
       await dataSource.initialize();
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
       await expect(namespacedTableExists(
@@ -972,6 +981,89 @@ describe("empty-database migration matrix", () => {
         if (dataSource?.isInitialized) {
           await dataSource.destroy();
         }
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
+  test.each<MatrixDialect>([
+    "postgres",
+    "mysql-database",
+    "mysql-prefix",
+    "sqlite",
+  ])("applies and reverses %s migration 12 without changing migration 11 or host state", async (dialect) => {
+    const fixture = await createDatabaseFixture(fixtureDialect(dialect));
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    );
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000011",
+        ),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await seedMigrationTenState(dataSource, dialect);
+      const stateBeforeMigrationTwelve = await migrationTenState(
+        dataSource,
+        dialect,
+      );
+      const migrationElevenTables = await namespacedTableNames(
+        dataSource,
+        namespace,
+      );
+      await dataSource.destroy();
+
+      dataSource = fixture.createDataSource(configuration);
+      await dataSource.initialize();
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "rate_limit_bucket",
+      )).resolves.toBe(true);
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationTwelve,
+      );
+      await expect(namespacedTableNames(dataSource, namespace)).resolves
+        .toEqual([...migrationElevenTables, namespaceTableName(
+          namespace,
+          "rate_limit_bucket",
+        )].sort());
+
+      await dataSource.undoLastMigration();
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "rate_limit_bucket",
+      )).resolves.toBe(false);
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationTwelve,
+      );
+      await expect(namespacedTableNames(dataSource, namespace)).resolves
+        .toEqual(migrationElevenTables);
+
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "rate_limit_bucket",
+      )).resolves.toBe(true);
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationTwelve,
+      );
+    } finally {
+      try {
+        if (dataSource?.isInitialized) await dataSource.destroy();
       } finally {
         await fixture.dispose();
       }
