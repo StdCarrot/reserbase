@@ -1,0 +1,299 @@
+import type { CoreOperationId, JsonValue } from "@reserbase/sdk";
+
+import {
+  CoreMutationForm,
+  PathMutationForm,
+  PolicyOverrideForm,
+  type AdminFormSubmit,
+  type CoreFormDefinition,
+} from "../forms/core-forms.js";
+import type {
+  AdminCapabilities,
+  AdminCapability,
+  AdminNavigationDefinition,
+} from "../navigation.js";
+
+export type CoreAdminPageId =
+  | "organization"
+  | "scopes"
+  | "memberships"
+  | "resources"
+  | "services"
+  | "offerings"
+  | "schedules"
+  | "occurrences"
+  | "bookings"
+  | "approvals"
+  | "assignments"
+  | "audit";
+
+export interface CoreAdminPageDefinition extends AdminNavigationDefinition {
+  readonly id: CoreAdminPageId;
+  readonly description: string;
+  readonly queryOperation?: CoreOperationId;
+  readonly manageCapability?: AdminCapability;
+  readonly form?: CoreFormDefinition;
+  readonly pathForm?: Readonly<{
+    operationId: CoreOperationId;
+    title: string;
+    pathFields: readonly Readonly<{ name: string; label: string }>[];
+    bodyFields: CoreFormDefinition["fields"];
+  }>;
+}
+
+const pages: readonly CoreAdminPageDefinition[] = [
+  {
+    id: "organization", label: "Organization", segment: "organization",
+    capability: "organizationRead", manageCapability: "organizationManage",
+    description: "Organization defaults and public profile.",
+    queryOperation: "organization.read",
+    form: {
+      operationId: "organization.update", title: "Update organization",
+      fields: [
+        { name: "displayName", label: "Display name" },
+        { name: "defaultLocale", label: "Default locale" },
+        { name: "timeZone", label: "IANA timezone" },
+      ],
+    },
+  },
+  {
+    id: "scopes", label: "Scopes and policies", segment: "scopes",
+    capability: "scopeRead", manageCapability: "scopeManage",
+    description: "Organization scope tree and resolved policy sources.",
+    queryOperation: "scope.list",
+    form: {
+      operationId: "scope.create", title: "Create scope",
+      fields: [
+        { name: "scopeNodeId", label: "Scope identifier" },
+        { name: "parentScopeNodeId", label: "Parent scope identifier", required: false },
+        { name: "kind", label: "Scope kind" },
+        { name: "displayName", label: "Display name" },
+        { name: "timeZone", label: "IANA timezone" },
+      ],
+    },
+  },
+  {
+    id: "memberships", label: "Memberships", segment: "memberships",
+    capability: "membershipRead", manageCapability: "membershipManage",
+    description: "Organization roles, scope assignments, and positive grants.",
+    queryOperation: "membership.list",
+    form: {
+      operationId: "membership.create", title: "Create membership",
+      fields: [
+        { name: "membershipId", label: "Membership identifier" },
+        { name: "principalId", label: "Principal identifier" },
+        { name: "roles", label: "Roles as JSON", kind: "json" },
+        { name: "assignedScopeNodeIds", label: "Assigned scope identifiers as JSON", kind: "json" },
+        { name: "permissionIds", label: "Positive permission identifiers as JSON", kind: "json" },
+        { name: "state", label: "Membership state" },
+      ],
+    },
+  },
+  {
+    id: "resources", label: "Resources", segment: "resources",
+    capability: "catalogRead", manageCapability: "catalogManage",
+    description: "People, rooms, assets, pools, and capacity.",
+    queryOperation: "resource.list",
+    form: {
+      operationId: "resource.create", title: "Create resource",
+      fields: [
+        { name: "resourceId", label: "Resource identifier" },
+        { name: "primaryScopeNodeId", label: "Primary scope identifier" },
+        { name: "additionalScopeNodeIds", label: "Additional scopes as JSON", kind: "json" },
+        { name: "displayName", label: "Display name" },
+        { name: "capacity", label: "Capacity as JSON", kind: "json" },
+        { name: "ownership", label: "Ownership as JSON", kind: "json" },
+        { name: "state", label: "Resource state" },
+      ],
+    },
+  },
+  {
+    id: "services", label: "Services", segment: "services",
+    capability: "catalogRead", manageCapability: "catalogManage",
+    description: "Bookable service definitions.", queryOperation: "service.list",
+    form: {
+      operationId: "service.create", title: "Create service",
+      fields: [
+        { name: "serviceId", label: "Service identifier" },
+        { name: "displayName", label: "Display name" },
+        { name: "state", label: "Service state" },
+      ],
+    },
+  },
+  {
+    id: "offerings", label: "Offerings", segment: "offerings",
+    capability: "catalogRead", manageCapability: "catalogManage",
+    description: "Scope-bound inventory and booking configuration.",
+    queryOperation: "serviceOffering.list",
+    form: {
+      operationId: "serviceOffering.create", title: "Create offering",
+      fields: [
+        { name: "serviceOfferingId", label: "Offering identifier" },
+        { name: "serviceId", label: "Service identifier" },
+        { name: "scopeNodeId", label: "Scope identifier" },
+        { name: "displayName", label: "Display name" },
+        { name: "inventoryMode", label: "Inventory mode" },
+        { name: "ownership", label: "Ownership as JSON", kind: "json" },
+        { name: "visibility", label: "Visibility" },
+        { name: "priceDefinition", label: "Price definition as JSON", kind: "json" },
+        { name: "state", label: "Offering state" },
+      ],
+    },
+  },
+  {
+    id: "schedules", label: "Schedules", segment: "schedules",
+    capability: "scheduleRead", manageCapability: "scheduleManage",
+    description: "Recurring operating rules and dated exceptions.",
+    pathForm: {
+      operationId: "schedule.replace", title: "Replace schedule",
+      pathFields: [
+        { name: "ownerKind", label: "Owner kind (resources or offerings)" },
+        { name: "ownerId", label: "Owner identifier" },
+      ],
+      bodyFields: [{ name: "schedule", label: "Complete schedule as JSON", kind: "json" }],
+    },
+  },
+  {
+    id: "occurrences", label: "Occurrences", segment: "occurrences",
+    capability: "occurrenceRead", manageCapability: "occurrenceManage",
+    description: "Published fixed sessions and capacity.",
+    queryOperation: "occurrence.list",
+    form: {
+      operationId: "occurrence.create", title: "Create occurrence",
+      fields: [
+        { name: "occurrenceId", label: "Occurrence identifier" },
+        { name: "serviceOfferingId", label: "Offering identifier" },
+        { name: "scopeNodeId", label: "Scope identifier" },
+        { name: "startInstant", label: "Start instant" },
+        { name: "endInstant", label: "End instant" },
+        { name: "timeZone", label: "IANA timezone" },
+        { name: "capacityState", label: "Capacity state" },
+        { name: "capacity", label: "Capacity as JSON", kind: "json" },
+      ],
+    },
+  },
+  {
+    id: "bookings", label: "Bookings", segment: "bookings",
+    capability: "bookingRead", manageCapability: "bookingManage",
+    description: "Bookings, lifecycle state, and committed assignments.",
+    queryOperation: "booking.list",
+  },
+  {
+    id: "approvals", label: "Approvals", segment: "approvals",
+    capability: "bookingApprove", description: "Pending booking approvals.",
+    queryOperation: "booking.list",
+    pathForm: {
+      operationId: "booking.approve", title: "Approve booking",
+      pathFields: [{ name: "bookingId", label: "Booking identifier" }],
+      bodyFields: [
+        { name: "requirementId", label: "Approval requirement identifier" },
+        { name: "resourceSelections", label: "Resource selections as JSON", kind: "json" },
+      ],
+    },
+  },
+  {
+    id: "assignments", label: "Assignments", segment: "assignments",
+    capability: "bookingAssign", description: "Manual and deferred assignments.",
+    queryOperation: "booking.list",
+    pathForm: {
+      operationId: "booking.assign", title: "Assign booking resources",
+      pathFields: [{ name: "bookingId", label: "Booking identifier" }],
+      bodyFields: [
+        { name: "requirementId", label: "Assignment requirement identifier" },
+        { name: "resourceSelections", label: "Resource selections as JSON", kind: "json" },
+      ],
+    },
+  },
+  {
+    id: "audit", label: "Audit history", segment: "audit",
+    capability: "auditRead", description: "Append-only security and booking history.",
+    queryOperation: "audit.list",
+  },
+] as const;
+
+function freezePage(page: CoreAdminPageDefinition): CoreAdminPageDefinition {
+  return Object.freeze({
+    ...page,
+    ...(page.form === undefined ? {} : { form: Object.freeze({
+      ...page.form,
+      fields: Object.freeze(page.form.fields.map((field) => Object.freeze(field))),
+    }) }),
+    ...(page.pathForm === undefined ? {} : { pathForm: Object.freeze({
+      ...page.pathForm,
+      pathFields: Object.freeze(page.pathForm.pathFields.map((field) => (
+        Object.freeze(field)
+      ))),
+      bodyFields: Object.freeze(page.pathForm.bodyFields.map((field) => (
+        Object.freeze(field)
+      ))),
+    }) }),
+  });
+}
+
+export const CORE_ADMIN_PAGES: readonly CoreAdminPageDefinition[] = Object.freeze(
+  pages.map(freezePage),
+);
+
+export type AdminPageState =
+  | Readonly<{ status: "loading" }>
+  | Readonly<{
+      status: "error";
+      code: string;
+      requestId: string;
+      retryable: boolean;
+    }>
+  | Readonly<{ status: "ready"; data?: JsonValue }>;
+
+export function CoreAdminPage(props: Readonly<{
+  page: CoreAdminPageDefinition;
+  capabilities: AdminCapabilities;
+  state: AdminPageState;
+  onRetry?: () => void;
+  onSubmit?: AdminFormSubmit;
+}>) {
+  const canManage = props.page.manageCapability === undefined
+    || props.capabilities[props.page.manageCapability] === true;
+  return (
+    <section aria-labelledby="admin-page-title">
+      <h2 id="admin-page-title">{props.page.label}</h2>
+      <p>{props.page.description}</p>
+      {props.state.status === "loading" && (
+        <p aria-live="polite">Loading administration data…</p>
+      )}
+      {props.state.status === "error" && (
+        <div id="admin-operation-error" role="alert">
+          <p>Error code: <code>{props.state.code}</code></p>
+          <p>Request: <code>{props.state.requestId}</code></p>
+          {props.state.retryable && (
+            <button type="button" onClick={props.onRetry}>Retry</button>
+          )}
+        </div>
+      )}
+      {props.state.status === "ready" && props.state.data !== undefined && (
+        <pre aria-label={`${props.page.label} public API result`}>
+          {JSON.stringify(props.state.data, null, 2)}
+        </pre>
+      )}
+      {canManage && props.page.form !== undefined && (
+        <CoreMutationForm
+          definition={props.page.form}
+          onSubmit={props.onSubmit}
+          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+        />
+      )}
+      {canManage && props.page.pathForm !== undefined && (
+        <PathMutationForm
+          {...props.page.pathForm}
+          onSubmit={props.onSubmit}
+          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+        />
+      )}
+      {props.page.id === "scopes"
+        && props.capabilities.policyManage === true
+        && <PolicyOverrideForm
+          onSubmit={props.onSubmit}
+          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+        />}
+    </section>
+  );
+}

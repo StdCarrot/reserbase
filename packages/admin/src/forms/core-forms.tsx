@@ -1,0 +1,270 @@
+import type { FormEvent } from "react";
+import type {
+  CoreOperationId,
+  JsonObject,
+  JsonValue,
+  OperationInput,
+} from "@reserbase/sdk";
+
+export type PolicyOverrideState = "INHERIT" | "VALUE" | "DISABLED" | "UNLIMITED";
+
+export interface ResolvedPolicyView {
+  readonly state: "VALUE" | "DISABLED" | "UNLIMITED";
+  readonly value?: JsonValue;
+  readonly source: Readonly<{
+    ownerKind: "ORGANIZATION" | "SCOPE" | "RESOURCE" | "OFFERING";
+    ownerId: string;
+  }>;
+}
+
+export type AdminFormSubmit = (
+  operationId: CoreOperationId,
+  input: OperationInput,
+) => Promise<void>;
+
+export function createPolicyOverrideValue(
+  state: PolicyOverrideState,
+  serializedValue: string,
+): JsonObject {
+  if (state !== "VALUE") return Object.freeze({ state });
+  let value: JsonValue;
+  try {
+    value = JSON.parse(serializedValue) as JsonValue;
+  } catch (error) {
+    throw new TypeError("Policy VALUE must be valid JSON.", { cause: error });
+  }
+  return Object.freeze({ state, value });
+}
+
+function stringField(formData: FormData, name: string) {
+  const value = formData.get(name);
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new TypeError(`${name} is required.`);
+  }
+  return value.trim();
+}
+
+function jsonField(formData: FormData, name: string): JsonValue {
+  const value = stringField(formData, name);
+  try {
+    return JSON.parse(value) as JsonValue;
+  } catch (error) {
+    throw new TypeError(`${name} must be valid JSON.`, { cause: error });
+  }
+}
+
+function policyState(formData: FormData): PolicyOverrideState {
+  const state = stringField(formData, "state");
+  if (
+    state !== "INHERIT"
+    && state !== "VALUE"
+    && state !== "DISABLED"
+    && state !== "UNLIMITED"
+  ) {
+    throw new TypeError("Policy override state is invalid.");
+  }
+  return state;
+}
+
+function submitHandler(
+  operationId: CoreOperationId,
+  createInput: (formData: FormData) => OperationInput,
+  onSubmit: AdminFormSubmit | undefined,
+) {
+  if (onSubmit === undefined) return undefined;
+  return (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void onSubmit(operationId, createInput(new FormData(event.currentTarget)));
+  };
+}
+
+export function PolicyOverrideForm(props: Readonly<{
+  ownerKind?: "ORGANIZATION" | "SCOPE" | "RESOURCE" | "OFFERING";
+  ownerId?: string;
+  policyKey?: string;
+  resolved?: ResolvedPolicyView;
+  errorId?: string;
+  onSubmit?: AdminFormSubmit;
+}>) {
+  const resolvedValue = props.resolved === undefined
+    ? "Not loaded"
+    : props.resolved.state === "VALUE"
+      ? JSON.stringify(props.resolved.value)
+      : props.resolved.state;
+  const handleSubmit = submitHandler(
+    "policy.putOverride",
+    (formData) => ({ body: {
+      ownerKind: props.ownerKind ?? stringField(formData, "ownerKind"),
+      ownerId: props.ownerId ?? stringField(formData, "ownerId"),
+      policyKey: props.policyKey ?? stringField(formData, "policyKey"),
+      value: createPolicyOverrideValue(
+        policyState(formData),
+        String(formData.get("value") ?? "null"),
+      ),
+    } }),
+    props.onSubmit,
+  );
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      aria-labelledby="policy-form-title"
+      aria-describedby={props.errorId}
+    >
+      <h3 id="policy-form-title">Policy override</h3>
+      <p>Resolved value: {resolvedValue}</p>
+      {props.resolved === undefined
+        ? <p>Source: Not loaded</p>
+        : <p>Source: {props.resolved.source.ownerKind} {props.resolved.source.ownerId}</p>}
+      {props.ownerKind === undefined ? (
+        <div>
+          <label htmlFor="policy-owner-kind">Owner kind</label>
+          <select id="policy-owner-kind" name="ownerKind" defaultValue="SCOPE">
+            <option value="ORGANIZATION">Organization</option>
+            <option value="SCOPE">Scope</option>
+            <option value="RESOURCE">Resource</option>
+            <option value="OFFERING">Offering</option>
+          </select>
+        </div>
+      ) : <input type="hidden" name="ownerKind" value={props.ownerKind} />}
+      {props.ownerId === undefined ? (
+        <div>
+          <label htmlFor="policy-owner-id">Owner identifier</label>
+          <input id="policy-owner-id" name="ownerId" required />
+        </div>
+      ) : <input type="hidden" name="ownerId" value={props.ownerId} />}
+      {props.policyKey === undefined ? (
+        <div>
+          <label htmlFor="policy-key">Policy key</label>
+          <input id="policy-key" name="policyKey" required />
+        </div>
+      ) : <input type="hidden" name="policyKey" value={props.policyKey} />}
+      <label htmlFor="policy-state">Override state</label>
+      <select id="policy-state" name="state" defaultValue="INHERIT">
+        <option value="INHERIT">Inherit</option>
+        <option value="VALUE">Value</option>
+        <option value="DISABLED">Disabled</option>
+        <option value="UNLIMITED">Unlimited</option>
+      </select>
+      <label htmlFor="policy-value">Concrete JSON value</label>
+      <input
+        id="policy-value"
+        name="value"
+        defaultValue={resolvedValue}
+        aria-describedby="policy-value-help"
+      />
+      <p id="policy-value-help">Used only when the override state is Value.</p>
+      <button type="submit">Save policy override</button>
+    </form>
+  );
+}
+
+export interface CoreFormDefinition {
+  readonly operationId: CoreOperationId;
+  readonly title: string;
+  readonly fields: readonly Readonly<{
+    name: string;
+    label: string;
+    kind?: "text" | "json";
+    required?: boolean;
+  }>[];
+}
+
+function coreFieldValue(
+  formData: FormData,
+  field: CoreFormDefinition["fields"][number],
+) {
+  const raw = formData.get(field.name);
+  if (field.required === false && (raw === null || raw === "")) {
+    return undefined;
+  }
+  return field.kind === "json"
+    ? jsonField(formData, field.name)
+    : stringField(formData, field.name);
+}
+
+export function CoreMutationForm(props: Readonly<{
+  definition: CoreFormDefinition;
+  errorId?: string;
+  onSubmit?: AdminFormSubmit;
+}>) {
+  const handleSubmit = submitHandler(
+    props.definition.operationId,
+    (formData) => ({ body: Object.freeze(Object.fromEntries(
+      props.definition.fields.map((field) => [
+        field.name,
+        coreFieldValue(formData, field),
+      ]),
+    )) as JsonObject }),
+    props.onSubmit,
+  );
+  const formId = `admin-form-${props.definition.operationId.replaceAll(".", "-")}`;
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      aria-labelledby={`${formId}-title`}
+      aria-describedby={props.errorId}
+    >
+      <h3 id={`${formId}-title`}>{props.definition.title}</h3>
+      {props.definition.fields.map((field) => (
+        <div key={field.name}>
+          <label htmlFor={`${formId}-${field.name}`}>{field.label}</label>
+          {field.kind === "json"
+            ? <textarea id={`${formId}-${field.name}`} name={field.name} required={field.required !== false} />
+            : <input id={`${formId}-${field.name}`} name={field.name} required={field.required !== false} />}
+        </div>
+      ))}
+      <button type="submit">Submit {props.definition.title}</button>
+    </form>
+  );
+}
+
+export function PathMutationForm(props: Readonly<{
+  operationId: CoreOperationId;
+  title: string;
+  pathFields: readonly Readonly<{ name: string; label: string }>[];
+  bodyFields: CoreFormDefinition["fields"];
+  errorId?: string;
+  onSubmit?: AdminFormSubmit;
+}>) {
+  const handleSubmit = submitHandler(
+    props.operationId,
+    (formData) => ({
+      path: Object.freeze(Object.fromEntries(props.pathFields.map((field) => [
+        field.name,
+        stringField(formData, field.name),
+      ]))),
+      body: Object.freeze(Object.fromEntries(props.bodyFields.map((field) => [
+        field.name,
+        coreFieldValue(formData, field),
+      ]))) as JsonObject,
+    }),
+    props.onSubmit,
+  );
+  const formId = `admin-form-${props.operationId.replaceAll(".", "-")}`;
+  return (
+    <form
+      onSubmit={handleSubmit}
+      aria-labelledby={`${formId}-title`}
+      aria-describedby={props.errorId}
+    >
+      <h3 id={`${formId}-title`}>{props.title}</h3>
+      {props.pathFields.map((field) => (
+        <div key={field.name}>
+          <label htmlFor={`${formId}-${field.name}`}>{field.label}</label>
+          <input id={`${formId}-${field.name}`} name={field.name} required />
+        </div>
+      ))}
+      {props.bodyFields.map((field) => (
+        <div key={field.name}>
+          <label htmlFor={`${formId}-${field.name}`}>{field.label}</label>
+          {field.kind === "json"
+            ? <textarea id={`${formId}-${field.name}`} name={field.name} required={field.required !== false} />
+            : <input id={`${formId}-${field.name}`} name={field.name} required={field.required !== false} />}
+        </div>
+      ))}
+      <button type="submit">Submit {props.title}</button>
+    </form>
+  );
+}

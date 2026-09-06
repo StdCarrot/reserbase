@@ -18,6 +18,7 @@
     "node": "^22.13.0 || >=24.11.0"
   },
   "dependencies": {
+    "@reserbase/admin": "workspace:*",
     "@reserbase/auth": "workspace:*",
     "@reserbase/core": "workspace:*",
     "@reserbase/next": "workspace:*",

@@ -21,5 +21,18 @@
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@reserbase/sdk": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:"
   }
 }

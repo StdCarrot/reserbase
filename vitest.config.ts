@@ -19,6 +19,7 @@ export default defineConfig({
           name: "unit",
           include: [
             "packages/**/test/**/*.test.ts",
+            "packages/**/test/**/*.test.tsx",
             "tests/**/*.test.ts",
           ],
           exclude: [
