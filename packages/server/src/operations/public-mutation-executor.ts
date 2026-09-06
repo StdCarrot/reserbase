@@ -9,12 +9,13 @@ import {
 import type { IdempotencyService } from "../idempotency/idempotency-service.js";
 import {
   CORE_OPERATION_CATALOG,
-  CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS,
-  type CoreOperationId,
+  createPublicOperationDefinition,
+  type PublicOperationDefinition,
 } from "./core-operation-catalog.js";
 
 export interface PublicMutationExecution {
-  readonly operationId: CoreOperationId;
+  readonly operationId: string;
+  readonly definition?: PublicOperationDefinition;
   readonly idempotencyKey: string | undefined;
   readonly requestValue: unknown;
   readonly run: () => Promise<ApplicationResultInput>;
@@ -27,27 +28,37 @@ export interface PublicMutationExecutor {
   ): Promise<ApplicationResult>;
 }
 
-function requireMutation(operationId: CoreOperationId): void {
-  const definition = CORE_OPERATION_CATALOG.find((candidate) => (
-    candidate.operationId === operationId
-  ));
-  if (definition === undefined || !definition.mutation) {
+function requireMutation(
+  operationId: string,
+  suppliedDefinition: PublicOperationDefinition | undefined,
+): PublicOperationDefinition {
+  const definition = suppliedDefinition === undefined
+    ? CORE_OPERATION_CATALOG.find((candidate) => (
+        candidate.operationId === operationId
+      ))
+    : createPublicOperationDefinition(suppliedDefinition);
+  if (
+    definition === undefined
+    || definition.operationId !== operationId
+    || !definition.mutation
+  ) {
     throw new TypeError(`${operationId} is not a public mutation.`);
   }
+  return definition;
 }
 
 function optionalKey(
-  operationId: CoreOperationId,
+  definition: PublicOperationDefinition,
   value: string | undefined,
 ): string | undefined {
   if (value === undefined) {
-    if (CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS[operationId]) {
-      throw new TypeError(`${operationId} requires an idempotency key.`);
+    if (definition.idempotencyRequired) {
+      throw new TypeError(`${definition.operationId} requires an idempotency key.`);
     }
     return undefined;
   }
   if (typeof value !== "string" || value.trim().length === 0) {
-    throw new TypeError(`${operationId} idempotency key is invalid.`);
+    throw new TypeError(`${definition.operationId} idempotency key is invalid.`);
   }
   return value;
 }
@@ -70,8 +81,11 @@ export function createPublicMutationExecutor(
   return Object.freeze<PublicMutationExecutor>({
     async execute(suppliedScope, execution) {
       const scope = requireCreatedOperationScope(suppliedScope);
-      requireMutation(execution.operationId);
-      const key = optionalKey(execution.operationId, execution.idempotencyKey);
+      const definition = requireMutation(
+        execution.operationId,
+        execution.definition,
+      );
+      const key = optionalKey(definition, execution.idempotencyKey);
       if (key === undefined) {
         return createApplicationResult(await execution.run());
       }

@@ -130,6 +130,7 @@ export async function readJsonObject(
   request: Request,
   allowedKeys: readonly string[],
   bodyRequired: boolean,
+  fieldSchemas?: Readonly<Record<string, PublicJsonSchema>>,
 ) {
   const declaredLength = request.headers.get("content-length");
   if (
@@ -175,7 +176,8 @@ export async function readJsonObject(
   const object = requirePlainJsonObject(parsed);
   const allowed = new Set(allowedKeys);
   if (Object.entries(object).some(([key, value]) => (
-    !allowed.has(key) || !matchesSchema(value, publicFieldSchema(key))
+    !allowed.has(key)
+    || !matchesSchema(value, fieldSchemas?.[key] ?? publicFieldSchema(key))
   ))) {
     throw new TypeError("The request body contains an unknown field.");
   }

@@ -23,13 +23,14 @@ export const ADMIN_CAPABILITY_PERMISSIONS = Object.freeze({
 } as const);
 
 export type AdminCapability = keyof typeof ADMIN_CAPABILITY_PERMISSIONS;
-export type AdminCapabilities = Readonly<Partial<Record<AdminCapability, boolean>>>;
+export type AdminCapabilities = Readonly<Record<string, boolean | undefined>>;
 
 export interface AdminNavigationDefinition {
   readonly id: string;
   readonly label: string;
   readonly segment: string;
-  readonly capability: AdminCapability;
+  readonly capability: string;
+  readonly path?: string;
 }
 
 export interface AdminNavigationItem extends AdminNavigationDefinition {
@@ -51,6 +52,8 @@ export function createAdminNavigation(input: Readonly<{
     .filter(({ capability }) => input.capabilities[capability] === true)
     .map((definition) => Object.freeze({
       ...definition,
-      href: `${input.mountPath}/${definition.segment}`,
+      href: definition.path === undefined
+        ? `${input.mountPath}/${definition.segment}`
+        : `${input.mountPath}${definition.path}`,
     })));
 }

@@ -7,9 +7,14 @@ import {
   useRef,
   useState,
 } from "react";
+import type { ReactNode } from "react";
 import type { CoreOperationId, OperationInput } from "@reserbase/sdk";
 
-import { createAdminNavigation, type AdminCapabilities } from "./navigation.js";
+import {
+  createAdminNavigation,
+  type AdminCapabilities,
+  type AdminNavigationDefinition,
+} from "./navigation.js";
 import {
   CORE_ADMIN_PAGES,
   CoreAdminPage,
@@ -19,6 +24,7 @@ import {
   AdminPublicClientError,
   createAdminPublicClient,
   type AdminMutation,
+  type AdminPublicClient,
 } from "./public-client.js";
 
 export interface AdminClientSession {
@@ -32,6 +38,58 @@ export interface AdminClientSession {
 }
 
 const NO_CAPABILITIES: AdminCapabilities = Object.freeze({});
+const NO_EXTENSION_PAGES: readonly ExtensionAdminPageRegistration[] = Object.freeze([]);
+
+export interface ExtensionAdminPageRegistration {
+  readonly id: string;
+  readonly extensionName: string;
+  readonly name: string;
+  readonly label: string;
+  readonly path: string;
+  readonly capability: string;
+  readonly render: (input: Readonly<{
+    client: AdminPublicClient;
+    session: AdminClientSession;
+  }>) => ReactNode;
+}
+
+function extensionPageDefinitions(
+  pages: readonly ExtensionAdminPageRegistration[],
+): readonly AdminNavigationDefinition[] {
+  const ids = new Set<string>();
+  const paths = new Set<string>();
+  const coreIds = new Set<string>(CORE_ADMIN_PAGES.map(({ id }) => id));
+  return Object.freeze(pages.map((page) => {
+    if (
+      typeof page.extensionName !== "string"
+      || page.extensionName.length === 0
+      || typeof page.name !== "string"
+      || page.name.length === 0
+      || page.id !== `extension.${page.extensionName}.${page.name}`
+      || typeof page.label !== "string"
+      || page.label.length === 0
+      || typeof page.capability !== "string"
+      || page.capability.length === 0
+      || !page.path.startsWith(`/extensions/${page.extensionName}/`)
+      || page.path.endsWith("/")
+      || typeof page.render !== "function"
+      || coreIds.has(page.id)
+      || ids.has(page.id)
+      || paths.has(page.path)
+    ) {
+      throw new TypeError("Extension administration page is invalid.");
+    }
+    ids.add(page.id);
+    paths.add(page.path);
+    return Object.freeze({
+      id: page.id,
+      label: page.label,
+      segment: page.name,
+      path: page.path,
+      capability: page.capability,
+    });
+  }));
+}
 
 function browserApiBaseUrl(value: string) {
   if (!value.startsWith("/")) return value;
@@ -65,17 +123,25 @@ export function AdminApp(props: Readonly<{
   session: AdminClientSession;
   csrfToken?: string;
   initialState?: AdminPageState;
+  extensionPages?: readonly ExtensionAdminPageRegistration[];
 }>) {
   const capabilities = props.session.authenticated
     ? props.session.capabilities
     : NO_CAPABILITIES;
+  const extensionPages = props.extensionPages ?? NO_EXTENSION_PAGES;
   const navigation = useMemo(() => createAdminNavigation({
     mountPath: props.mountPath,
     capabilities,
-  }), [capabilities, props.mountPath]);
+    definitions: [
+      ...CORE_ADMIN_PAGES,
+      ...extensionPageDefinitions(extensionPages),
+    ],
+  }), [capabilities, extensionPages, props.mountPath]);
   const currentItem = navigation.find(({ href }) => href === props.currentPath)
     ?? (props.currentPath === props.mountPath ? navigation[0] : undefined);
   const page = CORE_ADMIN_PAGES.find(({ id }) => id === currentItem?.id);
+  const extensionPage = extensionPages.find(({ id }) => id === currentItem?.id);
+  const ExtensionPage = extensionPage?.render;
   const client = useMemo(() => createAdminPublicClient({
     apiBaseUrl: browserApiBaseUrl(props.apiBaseUrl),
     ...(props.session.organizationId === undefined
@@ -164,9 +230,9 @@ export function AdminApp(props: Readonly<{
               ))}
             </ul>
           </nav>
-          {page === undefined ? (
+          {page === undefined && extensionPage === undefined ? (
             <p role="alert">This administration page is unavailable.</p>
-          ) : (
+          ) : page !== undefined ? (
             <CoreAdminPage
               page={page}
               capabilities={capabilities}
@@ -174,7 +240,9 @@ export function AdminApp(props: Readonly<{
               onRetry={() => void retry.current()}
               onSubmit={submit}
             />
-          )}
+          ) : ExtensionPage !== undefined ? (
+            <ExtensionPage client={client} session={props.session} />
+          ) : null}
         </div>
       )}
     </main>

@@ -26,6 +26,7 @@ const MAX_REGISTRATIONS = 256;
 const MAX_JSON_DEPTH = 16;
 const MAX_JSON_NODES = 4_096;
 const MAX_JSON_STRING_LENGTH = 16_384;
+const definedExtensions = new WeakSet<object>();
 
 export type ExtensionRouteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type ExtensionJson =
@@ -415,7 +416,7 @@ export function defineReserbaseExtension(
   });
   uniqueNames(healthIndicators.map(({ name: indicatorName }) => indicatorName));
 
-  return Object.freeze({
+  const extension = Object.freeze({
     name,
     permissions: Object.freeze(permissions),
     routes: Object.freeze(routes),
@@ -427,4 +428,19 @@ export function defineReserbaseExtension(
     administrationNavigation: Object.freeze(administrationNavigation),
     healthIndicators: Object.freeze(healthIndicators),
   });
+  definedExtensions.add(extension);
+  return extension;
+}
+
+export function requireDefinedReserbaseExtension(
+  value: unknown,
+): ReserbaseExtension {
+  if (
+    typeof value !== "object"
+    || value === null
+    || !definedExtensions.has(value)
+  ) {
+    throw new TypeError("Extension runtime registration is invalid");
+  }
+  return value as ReserbaseExtension;
 }

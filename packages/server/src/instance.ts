@@ -6,6 +6,7 @@ import {
 } from "./config.js";
 import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
 import type { PublicMountPaths } from "./public-mount-paths.js";
+import type { ExtensionRegistry } from "./extensions/extension-registry.js";
 import { createTypeOrmRateLimitRepository } from "@reserbase/typeorm";
 import { createRestRouter } from "./http/rest-router.js";
 
@@ -16,6 +17,7 @@ export interface ReserbaseServerInstance<
   readonly core: ResolvedReserbaseServerConfig<TDataSource>["core"];
   readonly dataSource: TDataSource;
   readonly operations?: AuthorizedCoreOperationServices;
+  readonly extensionRegistry?: ExtensionRegistry;
   readonly publicMountPaths: PublicMountPaths;
   handle(request: Request): Promise<Response>;
 }
@@ -76,10 +78,14 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     }
   };
   const restRouter = config.operations === undefined
+      && config.extensionRegistry === undefined
     ? undefined
     : createRestRouter({
         core: config.core,
-        operations: config.operations,
+        ...(config.operations === undefined ? {} : { operations: config.operations }),
+        ...(config.extensionRegistry === undefined
+          ? {}
+          : { extensionRegistry: config.extensionRegistry }),
         publicMountPaths: config.publicMountPaths,
         cors: config.cors,
         rateLimit: {
@@ -98,6 +104,9 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     ...(config.operations === undefined
       ? {}
       : { operations: config.operations }),
+    ...(config.extensionRegistry === undefined
+      ? {}
+      : { extensionRegistry: config.extensionRegistry }),
     async handle(request: Request) {
       const pathname = new URL(request.url).pathname;
       const isDavRequest = isDavPath(

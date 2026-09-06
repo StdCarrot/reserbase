@@ -3,6 +3,10 @@ import type { ReserbaseInstance } from "@reserbase/core";
 import { CORE_OPERATION_IDS } from "./operations/core-operation-catalog.js";
 import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
 import {
+  isExtensionRegistry,
+  type ExtensionRegistry,
+} from "./extensions/extension-registry.js";
+import {
   createPublicMountPaths,
   type PublicMountPaths,
 } from "./public-mount-paths.js";
@@ -27,6 +31,7 @@ export interface ReserbaseServerConfig<
   readonly core: ReserbaseInstance;
   readonly dataSource: TDataSource;
   readonly operations?: AuthorizedCoreOperationServices;
+  readonly extensionRegistry?: ExtensionRegistry;
   readonly publicMountPaths?: Partial<PublicMountPaths>;
   readonly cors?: CorsConfig;
   readonly rateLimit?: RateLimitConfig;
@@ -40,6 +45,7 @@ export interface ResolvedReserbaseServerConfig<
   readonly core: ReserbaseInstance;
   readonly dataSource: TDataSource;
   readonly operations?: AuthorizedCoreOperationServices;
+  readonly extensionRegistry?: ExtensionRegistry;
   readonly publicMountPaths: PublicMountPaths;
   readonly cors: ResolvedCorsConfig;
   readonly rateLimit: ResolvedRateLimitConfig;
@@ -79,6 +85,10 @@ export function resolveReserbaseServerConfig<
       && !hasCompleteOperations(config.operations)
     )
     || (
+      config.extensionRegistry !== undefined
+      && !isExtensionRegistry(config.extensionRegistry)
+    )
+    || (
       config.decorateResponse !== undefined
       && typeof config.decorateResponse !== "function"
     )
@@ -96,6 +106,9 @@ export function resolveReserbaseServerConfig<
     ...(config.operations === undefined
       ? {}
       : { operations: config.operations }),
+    ...(config.extensionRegistry === undefined
+      ? {}
+      : { extensionRegistry: config.extensionRegistry }),
     publicMountPaths: createPublicMountPaths(config.publicMountPaths),
     cors: resolveCorsConfig(config.cors),
     rateLimit: resolveRateLimitConfig(config.rateLimit),

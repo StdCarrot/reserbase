@@ -5,6 +5,10 @@ import type {
 } from "@reserbase/core";
 
 import type { AuthorizedCoreOperationServices } from "../operations/core-operation-services.js";
+import type {
+  ExtensionRegistry,
+  ExtensionRouteMatch,
+} from "../extensions/extension-registry.js";
 import {
   CORE_OPERATION_CATALOG,
   type PublicOperationDefinition,
@@ -127,6 +131,17 @@ function methodsFor(matches_: ReturnType<typeof matches>) {
   const methods = new Set<CoreRouteMethod>();
   for (const { route } of matches_) methods.add(route.definition.method);
   return [...methods].sort((left, right) => (
+    ["GET", "POST", "PUT", "PATCH", "DELETE"].indexOf(left)
+      - ["GET", "POST", "PUT", "PATCH", "DELETE"].indexOf(right)
+  ));
+}
+
+function extensionMethodsFor(matches_: readonly ExtensionRouteMatch[]) {
+  return matches_.map(({ method }) => method);
+}
+
+function orderedMethods(methods: readonly string[]) {
+  return [...new Set(methods)].sort((left, right) => (
     ["GET", "POST", "PUT", "PATCH", "DELETE"].indexOf(left)
       - ["GET", "POST", "PUT", "PATCH", "DELETE"].indexOf(right)
   ));
@@ -262,7 +277,8 @@ function readIdempotencyKey(
 
 export interface RestRouterConfig {
   readonly core: ReserbaseInstance;
-  readonly operations: AuthorizedCoreOperationServices;
+  readonly operations?: AuthorizedCoreOperationServices;
+  readonly extensionRegistry?: ExtensionRegistry;
   readonly publicMountPaths: PublicMountPaths;
   readonly cors: ResolvedCorsConfig;
   readonly rateLimit: ResolvedRateLimitConfig & { readonly store: NonNullable<ResolvedRateLimitConfig["store"]> };
@@ -297,15 +313,19 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
       let rateLimit: RateLimitResult | undefined;
       try {
         origin = corsOrigin(request, config.cors);
-        const pathMatches = matches(path);
-        if (pathMatches.length === 0) {
+        const pathMatches = config.operations === undefined ? [] : matches(path);
+        const extensionMatches = config.extensionRegistry?.match(path) ?? [];
+        if (pathMatches.length === 0 && extensionMatches.length === 0) {
           throw new HttpBoundaryError(
             "NOT_FOUND",
             "The requested endpoint was not found.",
             404,
           );
         }
-        const allowedMethods = methodsFor(pathMatches);
+        const allowedMethods = orderedMethods([
+          ...methodsFor(pathMatches),
+          ...extensionMethodsFor(extensionMatches),
+        ]);
         const isHead = request.method === "HEAD" && allowedMethods.includes("GET");
         if (request.method === "OPTIONS") {
           const headers = commonHeaders(requestId, origin);
@@ -332,7 +352,10 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
         const selected = pathMatches.find(({ route }) => (
           route.definition.method === (isHead ? "GET" : request.method)
         ));
-        if (selected === undefined) {
+        const selectedExtension = extensionMatches.find(({ method }) => (
+          method === (isHead ? "GET" : request.method)
+        ));
+        if (selected === undefined && selectedExtension === undefined) {
           throw new HttpBoundaryError(
             "METHOD_NOT_ALLOWED",
             "The request method is not supported for this endpoint.",
@@ -343,21 +366,37 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
         requireJsonResponseAccepted(request);
         const context = await config.core.resolveRequestContext(request);
         requestId = context.requestId;
-        const operation = definitionsById.get(selected.route.definition.operationId);
+        const operation = selected === undefined
+          ? selectedExtension?.definition
+          : definitionsById.get(selected.route.definition.operationId);
         if (operation === undefined) {
           throw new TypeError("The REST operation is not defined.");
         }
         const query = readQuery(
           url,
-          selected.route.definition.queryKeys,
-          selected.route.definition.numericQueryKeys,
+          selected === undefined
+            ? selectedExtension?.queryKeys ?? []
+            : selected.route.definition.queryKeys,
+          selected === undefined
+            ? selectedExtension?.numericQueryKeys ?? []
+            : selected.route.definition.numericQueryKeys,
         );
-        const body = selected.route.definition.method === "GET"
+        const selectedMethod = selected === undefined
+          ? selectedExtension!.method
+          : selected.route.definition.method;
+        const body = selectedMethod === "GET"
           ? Object.freeze({})
           : await readJsonObject(
               request,
-              selected.route.definition.bodyKeys,
-              selected.route.definition.bodyRequired,
+              selected === undefined
+                ? selectedExtension!.bodyKeys
+                : selected.route.definition.bodyKeys,
+              selected === undefined
+                ? selectedExtension!.bodyRequired
+                : selected.route.definition.bodyRequired,
+              selected === undefined
+                ? selectedExtension!.bodySchemas
+                : undefined,
             );
         const idempotencyKey = readIdempotencyKey(request, operation);
         await config.initializeDataSource();
@@ -373,27 +412,37 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
             { headers: { "retry-after": String(seconds) } },
           );
         }
-        const argumentInput = Object.freeze({
-          body,
-          context,
-          idempotencyKey,
-          parameters: selected.parameters,
-          query,
-        });
-        const arguments_ = coreRouteArguments(
-          selected.route.definition,
-          argumentInput,
-        );
-        const target = coreRouteAuthorizationTarget(
-          selected.route.definition,
-          argumentInput,
-          arguments_,
-        );
-        const result = await config.operations[selected.route.definition.operationId]({
-          context,
-          target,
-          ...(arguments_.length === 0 ? {} : { arguments: arguments_ }),
-        });
+        let result: ApplicationResult;
+        if (selectedExtension !== undefined) {
+          result = await config.extensionRegistry!.invoke(selectedExtension, {
+            context,
+            body,
+            query,
+            ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+          });
+        } else {
+          const argumentInput = Object.freeze({
+            body,
+            context,
+            idempotencyKey,
+            parameters: selected!.parameters,
+            query,
+          });
+          const arguments_ = coreRouteArguments(
+            selected!.route.definition,
+            argumentInput,
+          );
+          const target = coreRouteAuthorizationTarget(
+            selected!.route.definition,
+            argumentInput,
+            arguments_,
+          );
+          result = await config.operations![selected!.route.definition.operationId]({
+            context,
+            target,
+            ...(arguments_.length === 0 ? {} : { arguments: arguments_ }),
+          });
+        }
         return successResponse(
           result,
           request,

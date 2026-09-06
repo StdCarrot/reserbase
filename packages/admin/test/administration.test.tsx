@@ -77,6 +77,52 @@ describe("administration navigation", () => {
     expect(html).toContain("No administration sections are available.");
     expect(html).not.toContain("Create scope");
   });
+
+  test("renders a registered extension page with only the public client and bounded session", () => {
+    const render = vi.fn(({ session }: { session: { organizationId?: string } }) => (
+      <p>Fleet extension for {session.organizationId}</p>
+    ));
+    const session = {
+      authenticated: true,
+      principalId: "principal-one",
+      organizationId: "organization-one",
+      locale: "en",
+      timeZone: "UTC",
+      requestId: "request-extension",
+      capabilities: { extensionFleetManage: true },
+    } as const;
+    const html = renderToStaticMarkup(<AdminApp
+      apiBaseUrl="https://example.test/api/reserbase/v1"
+      mountPath="/operations"
+      currentPath="/operations/extensions/fleet/vehicles"
+      session={session}
+      initialState={{ status: "ready" }}
+      extensionPages={[{
+        id: "extension.fleet.vehicles",
+        extensionName: "fleet",
+        name: "vehicles",
+        label: "Fleet vehicles",
+        path: "/extensions/fleet/vehicles",
+        capability: "extensionFleetManage",
+        render,
+      }]}
+    />);
+
+    expect(html).toContain('href="/operations/extensions/fleet/vehicles"');
+    expect(html).toContain('aria-current="page"');
+    expect(html).toContain("Fleet extension for organization-one");
+    expect(render).toHaveBeenCalledWith(
+      expect.objectContaining({
+        client: expect.objectContaining({
+          query: expect.any(Function),
+          createMutation: expect.any(Function),
+        }),
+        session,
+      }),
+      undefined,
+    );
+    expect(JSON.stringify(render.mock.calls)).not.toContain("permissions");
+  });
 });
 
 describe("administration public client", () => {
