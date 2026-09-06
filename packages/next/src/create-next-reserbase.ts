@@ -2,11 +2,17 @@ import type {
   PublicMountPaths,
   ReserbaseServerInstance,
 } from "@reserbase/server";
+import type { NextRequestContextConfig } from "./request-context.js";
+import {
+  createNextRouteHandlers,
+  type RouteHandler,
+} from "./route-handlers.js";
 
-export type RouteHandler = (request: Request) => Promise<Response>;
+export type { RouteHandler } from "./route-handlers.js";
 
 export interface NextReserbaseConfig {
   readonly server: ReserbaseServerInstance;
+  readonly requestContext?: NextRequestContextConfig;
 }
 
 export interface NextReserbaseInstance {
@@ -43,18 +49,17 @@ export function createNextReserbase(
   }
 
   const server = config.server;
-  const handle: RouteHandler = (request) => server.handle(request);
+  const handlers = createNextRouteHandlers({
+    server,
+    ...(config.requestContext === undefined
+      ? {}
+      : { requestContext: config.requestContext }),
+  });
 
   return Object.freeze({
     server,
     publicMountPaths: server.publicMountPaths,
-    GET: handle,
-    POST: handle,
-    PUT: handle,
-    PATCH: handle,
-    DELETE: handle,
-    HEAD: handle,
-    OPTIONS: handle,
+    ...handlers,
     isApiRequest(request: Request) {
       const pathname = new URL(request.url).pathname;
       const apiPath = server.publicMountPaths.apiPath;
