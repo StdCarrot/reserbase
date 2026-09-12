@@ -132,6 +132,9 @@ importers:
       '@reserbase/next':
         specifier: workspace:*
         version: link:../../packages/next
+      '@reserbase/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
       '@reserbase/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -268,6 +271,9 @@ importers:
       '@reserbase/next':
         specifier: workspace:*
         version: link:../../packages/next
+      '@reserbase/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
       '@reserbase/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -317,6 +323,9 @@ importers:
       '@reserbase/next':
         specifier: workspace:*
         version: link:../../packages/next
+      '@reserbase/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
       '@reserbase/server':
         specifier: workspace:*
         version: link:../../packages/server

@@ -149,12 +149,19 @@ if (args.includes("batch") && process.env.FAKE_AGENT_BROWSER_FAIL === "1") {
   process.exit(7);
 }
 if (args.includes("batch")) {
-  console.log(JSON.stringify([
-    { success: true, data: { url: "http://127.0.0.1:43123" } },
-    { success: true, data: { snapshot: "heading \\\"Expected host\\\"" } },
-    { command: ["console"], success: true, data: { messages: [] } },
-    { command: ["errors"], success: true, data: { errors: [] } }
-  ]));
+  const commands = JSON.parse(input);
+  console.log(JSON.stringify(commands.map((command) => {
+    if (command[0] === "snapshot") {
+      return { success: true, data: { snapshot: "heading \\\"Expected host\\\"" } };
+    }
+    if (command[0] === "console") {
+      return { command, success: true, data: { messages: [] } };
+    }
+    if (command[0] === "errors") {
+      return { command, success: true, data: { errors: [] } };
+    }
+    return { command, success: true, data: { completed: true } };
+  })));
 } else {
   console.log(JSON.stringify({ success: true, data: { closed: true } }));
 }
@@ -235,6 +242,38 @@ describe("agent-browser smoke wrapper", () => {
       const commands = (await readFile(logPath, "utf8")).trim().split("\n");
       expect(commands).toHaveLength(2);
       expect(commands[1]).toContain("close");
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  test("runs interaction commands before the final diagnostics", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "reserbase-agent-browser-"));
+    const logPath = join(directory, "commands.jsonl");
+
+    try {
+      const executable = await createFakeAgentBrowser(directory);
+      await runAgentBrowserSmoke({
+        executable,
+        origin: "http://127.0.0.1:43126",
+        expectedSnapshotText: "Expected host",
+        interactionCommands: [
+          ["click", "[data-action=book]"],
+          ["wait", "500"],
+        ],
+        environment: { FAKE_AGENT_BROWSER_LOG: logPath },
+      });
+      const first = JSON.parse(
+        (await readFile(logPath, "utf8")).trim().split("\n")[0]!,
+      ) as { input: string };
+      expect(JSON.parse(first.input)).toEqual([
+        ["open", "http://127.0.0.1:43126"],
+        ["click", "[data-action=book]"],
+        ["wait", "500"],
+        ["snapshot"],
+        ["console"],
+        ["errors"],
+      ]);
     } finally {
       await rm(directory, { force: true, recursive: true });
     }

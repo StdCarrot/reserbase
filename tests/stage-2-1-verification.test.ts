@@ -67,11 +67,15 @@ async function hostObservation(host: string): Promise<Stage21HostObservation> {
   const manifest = JSON.parse(await source(`examples/${host}/package.json`)) as {
     scripts?: Readonly<Record<string, string>>;
   };
+  const browserCommand = manifest.scripts?.["test:browser"] ?? "";
+  const browserFile = browserCommand.includes("representative-flows.browser.ts")
+    ? "representative-flows.browser.ts"
+    : "host-smoke.browser.ts";
   return Object.freeze({
     apiShim: await exists(`examples/${host}/app/api/reserbase/[[...path]]/route.ts`),
-    browserScript: manifest.scripts?.["test:browser"]?.includes("agent-browser") === false
-      && manifest.scripts?.["test:browser"]?.includes("host-smoke.browser.ts") === true
-      && await exists(`examples/${host}/test/browser/host-smoke.browser.ts`),
+    browserScript: !browserCommand.includes("agent-browser")
+      && browserCommand.includes(browserFile)
+      && await exists(`examples/${host}/test/browser/${browserFile}`),
     buildScript: manifest.scripts?.build === "next build",
     page: await exists(`examples/${host}/app/page.tsx`),
     startScript: manifest.scripts?.start === "next start",

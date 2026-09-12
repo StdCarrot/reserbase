@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 export interface AgentBrowserSmokeOptions {
   readonly origin: string;
   readonly expectedSnapshotText: string;
+  readonly interactionCommands?: readonly (readonly string[])[];
   readonly executable?: string;
   readonly environment?: Readonly<NodeJS.ProcessEnv>;
   readonly sessionPrefix?: string;
@@ -108,9 +109,11 @@ function evidence(command: CommandResult): AgentBrowserCommandEvidence {
   });
 }
 
-function batchEntries(value: unknown): readonly unknown[] {
-  if (!Array.isArray(value) || value.length !== 4) {
-    throw new Error("agent-browser batch did not return four JSON command results");
+function batchEntries(value: unknown, expectedLength: number): readonly unknown[] {
+  if (!Array.isArray(value) || value.length !== expectedLength) {
+    throw new Error(
+      `agent-browser batch did not return ${expectedLength} JSON command results`,
+    );
   }
   return value;
 }
@@ -157,6 +160,7 @@ export async function runAgentBrowserSmoke(
   ] as const;
   const commands = [
     ["open", options.origin],
+    ...(options.interactionCommands ?? []),
     ["snapshot"],
     ["console"],
     ["errors"],
@@ -172,10 +176,10 @@ export async function runAgentBrowserSmoke(
       JSON.stringify(commands),
     );
     const batch = evidence(batchResult);
-    const entries = batchEntries(batch.value);
-    const snapshot = entries[1];
-    const consoleOutput = entries[2];
-    const pageErrors = entries[3];
+    const entries = batchEntries(batch.value, commands.length);
+    const snapshot = entries.at(-3);
+    const consoleOutput = entries.at(-2);
+    const pageErrors = entries.at(-1);
     if (!JSON.stringify(snapshot).includes(options.expectedSnapshotText)) {
       throw new Error(
         `Accessibility snapshot did not contain ${JSON.stringify(options.expectedSnapshotText)}\n${batch.stdout}`,

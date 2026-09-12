@@ -1,6 +1,5 @@
 import {
   createReserbase,
-  type AuthAdapter,
   type ProbeResult,
   type ReserbaseConfig,
 } from "@reserbase/core";
@@ -14,6 +13,8 @@ import {
   createReserbaseDataSourceConfiguration,
 } from "@reserbase/typeorm";
 import { DataSource } from "typeorm";
+
+import { academyAuthAdapter, academyOperations } from "./public-operations.js";
 
 const scenario = "academy";
 const dataSourceKey = Symbol.for("@reserbase/example-academy/data-source/0.0.0");
@@ -71,17 +72,6 @@ async function initializeDataSource() {
   return owned;
 }
 
-const anonymousAuth = Object.freeze({
-  managementCapabilities: Object.freeze([]),
-  async resolve() {
-    return Object.freeze({
-      principal: Object.freeze({ kind: "anonymous" as const }),
-      permissions: Object.freeze([]),
-    });
-  },
-  async revokeSession() {},
-}) satisfies AuthAdapter;
-
 function createComposition() {
   const dataSource = getDataSource();
   const probe = {
@@ -96,7 +86,7 @@ function createComposition() {
     },
   };
   const config = Object.freeze({
-    authAdapter: anonymousAuth,
+    authAdapter: academyAuthAdapter,
     requestEnvironment: {
       async resolve(request: Request) {
         return {
@@ -113,7 +103,13 @@ function createComposition() {
   const publicMountPaths = createPublicMountPaths();
   const server = createReserbaseServer({
     core,
+    cors: {
+      allowedOrigins: process.env.PORT === undefined
+        ? []
+        : [`http://127.0.0.1:${process.env.PORT}`],
+    },
     dataSource,
+    operations: academyOperations,
     publicMountPaths,
     initializeDataSource,
   });
