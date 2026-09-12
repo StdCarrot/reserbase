@@ -50,5 +50,16 @@ export {
   type Stage21ReadinessObservation,
   type Stage21ReadinessRow,
 } from "./stage-2-1/readiness-matrix.js";
+export {
+  STAGE_3_BROWSER_SCENARIO_IDS,
+  STAGE_3_DATABASE_TARGETS,
+  STAGE_3_HEADLESS_SCENARIO_IDS,
+  STAGE_3_PUBLIC_SURFACE_IDS,
+  STAGE_3_PUBLIC_SURFACE_ROWS,
+  assertStage3PublicSurfaceMatrix,
+  type Stage3DatabaseTarget,
+  type Stage3PublicSurfaceId,
+  type Stage3PublicSurfaceRow,
+} from "./stage-3/public-surface-matrix.js";
 
 export const packageName = "@reserbase/testing" as const;

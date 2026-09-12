@@ -15,12 +15,17 @@
     "test:unit": "pnpm exec vitest run --project unit",
     "test:integration": "pnpm exec vitest run --project integration --passWithNoTests",
     "test:browser": "pnpm --filter @reserbase/example-salon test:browser && pnpm --filter @reserbase/example-museum test:browser && pnpm --filter @reserbase/example-academy test:browser",
+    "test:stage-3:reference": "pnpm --filter @reserbase/reference-next build && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/stage-3-production.test.ts",
     "typecheck": "pnpm --recursive --if-present run typecheck",
     "check:boundaries": "node scripts/check-package-boundaries.mjs",
     "verify": "pnpm build && pnpm typecheck && pnpm test && pnpm check:boundaries",
     "verify:stage-2-1": "node scripts/verify-stage-2-1.mjs",
     "verify:stage-2-1:minimum": "node scripts/verify-stage-2-1-minimum-runtime.mjs",
-    "verify:stage-2-1:source": "pnpm build && pnpm typecheck && pnpm test && pnpm --filter @reserbase/example-meeting-room test && pnpm --filter @reserbase/example-auto-service test && pnpm --filter @reserbase/example-auto-service test:extension && pnpm --filter @reserbase/example-clinic test && pnpm --filter @reserbase/example-salon test && pnpm --filter @reserbase/example-museum test && pnpm --filter @reserbase/example-academy test && pnpm --filter @reserbase/testing test && pnpm --filter @reserbase/testing test:readiness && pnpm exec vitest run --project unit tests/stage-2-1-verification.test.ts && pnpm check:boundaries"
+    "verify:stage-2-1:source": "pnpm build && pnpm typecheck && pnpm test && pnpm --filter @reserbase/example-meeting-room test && pnpm --filter @reserbase/example-auto-service test && pnpm --filter @reserbase/example-auto-service test:extension && pnpm --filter @reserbase/example-clinic test && pnpm --filter @reserbase/example-salon test && pnpm --filter @reserbase/example-museum test && pnpm --filter @reserbase/example-academy test && pnpm --filter @reserbase/testing test && pnpm --filter @reserbase/testing test:readiness && pnpm exec vitest run --project unit tests/stage-2-1-verification.test.ts && pnpm check:boundaries",
+    "verify:stage-3": "node scripts/verify-stage-3.mjs",
+    "verify:stage-3:examples": "pnpm --filter \"@reserbase/example-*\" --workspace-concurrency=1 --if-present run test && pnpm --filter @reserbase/example-auto-service test:extension",
+    "verify:stage-3:minimum": "node scripts/verify-stage-3.mjs --minimum",
+    "verify:stage-3:source": "pnpm verify && pnpm verify:stage-3:examples && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/public-api.test.ts test/administration.test.ts"
   },
   "devDependencies": {
     "typescript": "catalog:",
