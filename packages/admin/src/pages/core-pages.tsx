@@ -12,6 +12,10 @@ import type {
   AdminCapability,
   AdminNavigationDefinition,
 } from "../navigation.js";
+import {
+  ENGLISH_ADMIN_TRANSLATOR,
+} from "../i18n/resolve-locale.js";
+import type { AdminTranslator } from "../i18n/catalog.js";
 
 export type CoreAdminPageId =
   | "organization"
@@ -250,7 +254,9 @@ export function CoreAdminPage(props: Readonly<{
   state: AdminPageState;
   onRetry?: () => void;
   onSubmit?: AdminFormSubmit;
+  translator?: AdminTranslator;
 }>) {
+  const translator = props.translator ?? ENGLISH_ADMIN_TRANSLATOR;
   const canManage = props.page.manageCapability === undefined
     || props.capabilities[props.page.manageCapability] === true;
   return (
@@ -258,19 +264,23 @@ export function CoreAdminPage(props: Readonly<{
       <h2 id="admin-page-title">{props.page.label}</h2>
       <p>{props.page.description}</p>
       {props.state.status === "loading" && (
-        <p aria-live="polite">Loading administration data…</p>
+        <p aria-live="polite">{translator.translate("admin.loading")}</p>
       )}
       {props.state.status === "error" && (
         <div id="admin-operation-error" role="alert">
-          <p>Error code: <code>{props.state.code}</code></p>
-          <p>Request: <code>{props.state.requestId}</code></p>
+          <p>{translator.translate("admin.errorCodeLabel")}: <code>{props.state.code}</code></p>
+          <p>{translator.translate("admin.requestLabel")}: <code>{props.state.requestId}</code></p>
           {props.state.retryable && (
-            <button type="button" onClick={props.onRetry}>Retry</button>
+            <button type="button" onClick={props.onRetry}>
+              {translator.translate("admin.retry")}
+            </button>
           )}
         </div>
       )}
       {props.state.status === "ready" && props.state.data !== undefined && (
-        <pre aria-label={`${props.page.label} public API result`}>
+        <pre aria-label={translator.translate("admin.publicApiResult", {
+          page: props.page.label,
+        })}>
           {JSON.stringify(props.state.data, null, 2)}
         </pre>
       )}
@@ -279,6 +289,7 @@ export function CoreAdminPage(props: Readonly<{
           definition={props.page.form}
           onSubmit={props.onSubmit}
           errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+          translator={translator}
         />
       )}
       {canManage && props.page.pathForm !== undefined && (
@@ -286,6 +297,7 @@ export function CoreAdminPage(props: Readonly<{
           {...props.page.pathForm}
           onSubmit={props.onSubmit}
           errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+          translator={translator}
         />
       )}
       {props.page.id === "scopes"
@@ -293,6 +305,7 @@ export function CoreAdminPage(props: Readonly<{
         && <PolicyOverrideForm
           onSubmit={props.onSubmit}
           errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+          translator={translator}
         />}
     </section>
   );

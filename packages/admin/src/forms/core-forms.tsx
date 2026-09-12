@@ -6,6 +6,11 @@ import type {
   OperationInput,
 } from "@reserbase/sdk";
 
+import {
+  ENGLISH_ADMIN_TRANSLATOR,
+} from "../i18n/resolve-locale.js";
+import type { AdminTranslator } from "../i18n/catalog.js";
+
 export type PolicyOverrideState = "INHERIT" | "VALUE" | "DISABLED" | "UNLIMITED";
 
 export interface ResolvedPolicyView {
@@ -85,9 +90,11 @@ export function PolicyOverrideForm(props: Readonly<{
   resolved?: ResolvedPolicyView;
   errorId?: string;
   onSubmit?: AdminFormSubmit;
+  translator?: AdminTranslator;
 }>) {
+  const translator = props.translator ?? ENGLISH_ADMIN_TRANSLATOR;
   const resolvedValue = props.resolved === undefined
-    ? "Not loaded"
+    ? translator.translate("policy.notLoaded")
     : props.resolved.state === "VALUE"
       ? JSON.stringify(props.resolved.value)
       : props.resolved.state;
@@ -111,50 +118,53 @@ export function PolicyOverrideForm(props: Readonly<{
       aria-labelledby="policy-form-title"
       aria-describedby={props.errorId}
     >
-      <h3 id="policy-form-title">Policy override</h3>
-      <p>Resolved value: {resolvedValue}</p>
+      <h3 id="policy-form-title">{translator.translate("policy.title")}</h3>
+      <p>{translator.translate("policy.resolvedValue", { value: resolvedValue })}</p>
       {props.resolved === undefined
-        ? <p>Source: Not loaded</p>
-        : <p>Source: {props.resolved.source.ownerKind} {props.resolved.source.ownerId}</p>}
+        ? <p>{translator.translate("policy.sourceNotLoaded")}</p>
+        : <p>{translator.translate("policy.source", {
+            ownerKind: props.resolved.source.ownerKind,
+            ownerId: props.resolved.source.ownerId,
+          })}</p>}
       {props.ownerKind === undefined ? (
         <div>
-          <label htmlFor="policy-owner-kind">Owner kind</label>
+          <label htmlFor="policy-owner-kind">{translator.translate("policy.ownerKind")}</label>
           <select id="policy-owner-kind" name="ownerKind" defaultValue="SCOPE">
-            <option value="ORGANIZATION">Organization</option>
-            <option value="SCOPE">Scope</option>
-            <option value="RESOURCE">Resource</option>
-            <option value="OFFERING">Offering</option>
+            <option value="ORGANIZATION">{translator.translate("policy.organization")}</option>
+            <option value="SCOPE">{translator.translate("policy.scope")}</option>
+            <option value="RESOURCE">{translator.translate("policy.resource")}</option>
+            <option value="OFFERING">{translator.translate("policy.offering")}</option>
           </select>
         </div>
       ) : <input type="hidden" name="ownerKind" value={props.ownerKind} />}
       {props.ownerId === undefined ? (
         <div>
-          <label htmlFor="policy-owner-id">Owner identifier</label>
+          <label htmlFor="policy-owner-id">{translator.translate("policy.ownerId")}</label>
           <input id="policy-owner-id" name="ownerId" required />
         </div>
       ) : <input type="hidden" name="ownerId" value={props.ownerId} />}
       {props.policyKey === undefined ? (
         <div>
-          <label htmlFor="policy-key">Policy key</label>
+          <label htmlFor="policy-key">{translator.translate("policy.key")}</label>
           <input id="policy-key" name="policyKey" required />
         </div>
       ) : <input type="hidden" name="policyKey" value={props.policyKey} />}
-      <label htmlFor="policy-state">Override state</label>
+      <label htmlFor="policy-state">{translator.translate("policy.overrideState")}</label>
       <select id="policy-state" name="state" defaultValue="INHERIT">
-        <option value="INHERIT">Inherit</option>
-        <option value="VALUE">Value</option>
-        <option value="DISABLED">Disabled</option>
-        <option value="UNLIMITED">Unlimited</option>
+        <option value="INHERIT">{translator.translate("policy.inherit")}</option>
+        <option value="VALUE">{translator.translate("policy.value")}</option>
+        <option value="DISABLED">{translator.translate("policy.disabled")}</option>
+        <option value="UNLIMITED">{translator.translate("policy.unlimited")}</option>
       </select>
-      <label htmlFor="policy-value">Concrete JSON value</label>
+      <label htmlFor="policy-value">{translator.translate("policy.concreteValue")}</label>
       <input
         id="policy-value"
         name="value"
         defaultValue={resolvedValue}
         aria-describedby="policy-value-help"
       />
-      <p id="policy-value-help">Used only when the override state is Value.</p>
-      <button type="submit">Save policy override</button>
+      <p id="policy-value-help">{translator.translate("policy.valueHelp")}</p>
+      <button type="submit">{translator.translate("policy.save")}</button>
     </form>
   );
 }
@@ -187,7 +197,9 @@ export function CoreMutationForm(props: Readonly<{
   definition: CoreFormDefinition;
   errorId?: string;
   onSubmit?: AdminFormSubmit;
+  translator?: AdminTranslator;
 }>) {
+  const translator = props.translator ?? ENGLISH_ADMIN_TRANSLATOR;
   const handleSubmit = submitHandler(
     props.definition.operationId,
     (formData) => ({ body: Object.freeze(Object.fromEntries(
@@ -215,7 +227,9 @@ export function CoreMutationForm(props: Readonly<{
             : <input id={`${formId}-${field.name}`} name={field.name} required={field.required !== false} />}
         </div>
       ))}
-      <button type="submit">Submit {props.definition.title}</button>
+      <button type="submit">{translator.translate("form.submit", {
+        title: props.definition.title,
+      })}</button>
     </form>
   );
 }
@@ -227,7 +241,9 @@ export function PathMutationForm(props: Readonly<{
   bodyFields: CoreFormDefinition["fields"];
   errorId?: string;
   onSubmit?: AdminFormSubmit;
+  translator?: AdminTranslator;
 }>) {
+  const translator = props.translator ?? ENGLISH_ADMIN_TRANSLATOR;
   const handleSubmit = submitHandler(
     props.operationId,
     (formData) => ({
@@ -264,7 +280,9 @@ export function PathMutationForm(props: Readonly<{
             : <input id={`${formId}-${field.name}`} name={field.name} required={field.required !== false} />}
         </div>
       ))}
-      <button type="submit">Submit {props.title}</button>
+      <button type="submit">{translator.translate("form.submit", {
+        title: props.title,
+      })}</button>
     </form>
   );
 }

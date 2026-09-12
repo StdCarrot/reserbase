@@ -16,8 +16,15 @@ import {
   type AdminNavigationDefinition,
 } from "./navigation.js";
 import {
+  type AdminCatalogOverrides,
+  type AdminMessageKey,
+  type AdminTranslator,
+} from "./i18n/catalog.js";
+import { createAdminTranslator } from "./i18n/resolve-locale.js";
+import {
   CORE_ADMIN_PAGES,
   CoreAdminPage,
+  type CoreAdminPageDefinition,
   type AdminPageState,
 } from "./pages/core-pages.js";
 import {
@@ -39,6 +46,93 @@ export interface AdminClientSession {
 
 const NO_CAPABILITIES: AdminCapabilities = Object.freeze({});
 const NO_EXTENSION_PAGES: readonly ExtensionAdminPageRegistration[] = Object.freeze([]);
+const FIELD_MESSAGE_KEYS: Readonly<Record<string, AdminMessageKey>> = Object.freeze({
+  "Additional scopes as JSON": "field.additionalScopesJson",
+  "Approval requirement identifier": "field.approvalRequirementId",
+  "Assigned scope identifiers as JSON": "field.assignedScopesJson",
+  "Assignment requirement identifier": "field.assignmentRequirementId",
+  "Booking identifier": "field.bookingId",
+  "Capacity as JSON": "field.capacityJson",
+  "Capacity state": "field.capacityState",
+  "Complete schedule as JSON": "field.completeScheduleJson",
+  "Default locale": "field.defaultLocale",
+  "Display name": "field.displayName",
+  "End instant": "field.endInstant",
+  "IANA timezone": "field.timeZone",
+  "Inventory mode": "field.inventoryMode",
+  "Membership identifier": "field.membershipId",
+  "Membership state": "field.membershipState",
+  "Occurrence identifier": "field.occurrenceId",
+  "Offering identifier": "field.offeringId",
+  "Offering state": "field.offeringState",
+  "Owner identifier": "field.ownerId",
+  "Owner kind (resources or offerings)": "field.ownerKind",
+  "Ownership as JSON": "field.ownershipJson",
+  "Parent scope identifier": "field.parentScopeId",
+  "Positive permission identifiers as JSON": "field.permissionsJson",
+  "Price definition as JSON": "field.priceJson",
+  "Primary scope identifier": "field.primaryScopeId",
+  "Principal identifier": "field.principalId",
+  "Resource identifier": "field.resourceId",
+  "Resource selections as JSON": "field.resourceSelectionsJson",
+  "Resource state": "field.resourceState",
+  "Roles as JSON": "field.rolesJson",
+  "Scope identifier": "field.scopeId",
+  "Scope kind": "field.scopeKind",
+  "Service identifier": "field.serviceId",
+  "Service state": "field.serviceState",
+  "Start instant": "field.startInstant",
+  Visibility: "field.visibility",
+});
+
+function localizeField<T extends Readonly<{ label: string }>>(
+  field: T,
+  translator: AdminTranslator,
+): T {
+  const key = FIELD_MESSAGE_KEYS[field.label];
+  if (key === undefined) {
+    throw new TypeError("Administration field catalog key is missing.");
+  }
+  return Object.freeze({
+    ...field,
+    label: translator.translate(key),
+  });
+}
+
+function pageMessageKey(
+  page: CoreAdminPageDefinition,
+  suffix: "label" | "description" | "formTitle",
+) {
+  return `page.${page.id}.${suffix}` as AdminMessageKey;
+}
+
+function localizeCorePage(
+  page: CoreAdminPageDefinition,
+  translator: AdminTranslator,
+): CoreAdminPageDefinition {
+  return Object.freeze({
+    ...page,
+    label: translator.translate(pageMessageKey(page, "label")),
+    description: translator.translate(pageMessageKey(page, "description")),
+    ...(page.form === undefined ? {} : { form: Object.freeze({
+      ...page.form,
+      title: translator.translate(pageMessageKey(page, "formTitle")),
+      fields: Object.freeze(page.form.fields.map((field) => (
+        localizeField(field, translator)
+      ))),
+    }) }),
+    ...(page.pathForm === undefined ? {} : { pathForm: Object.freeze({
+      ...page.pathForm,
+      title: translator.translate(pageMessageKey(page, "formTitle")),
+      pathFields: Object.freeze(page.pathForm.pathFields.map((field) => (
+        localizeField(field, translator)
+      ))),
+      bodyFields: Object.freeze(page.pathForm.bodyFields.map((field) => (
+        localizeField(field, translator)
+      ))),
+    }) }),
+  });
+}
 
 export interface ExtensionAdminPageRegistration {
   readonly id: string;
@@ -124,22 +218,40 @@ export function AdminApp(props: Readonly<{
   csrfToken?: string;
   initialState?: AdminPageState;
   extensionPages?: readonly ExtensionAdminPageRegistration[];
+  organizationDefaultLocale?: string;
+  catalogOverrides?: AdminCatalogOverrides;
 }>) {
   const capabilities = props.session.authenticated
     ? props.session.capabilities
     : NO_CAPABILITIES;
   const extensionPages = props.extensionPages ?? NO_EXTENSION_PAGES;
+  const translator = useMemo(() => createAdminTranslator({
+    userLocale: props.session.locale,
+    ...(props.organizationDefaultLocale === undefined
+      ? {}
+      : { organizationDefaultLocale: props.organizationDefaultLocale }),
+    ...(props.catalogOverrides === undefined
+      ? {}
+      : { overrides: props.catalogOverrides }),
+  }), [
+    props.catalogOverrides,
+    props.organizationDefaultLocale,
+    props.session.locale,
+  ]);
+  const corePages = useMemo(() => Object.freeze(CORE_ADMIN_PAGES.map((page) => (
+    localizeCorePage(page, translator)
+  ))), [translator]);
   const navigation = useMemo(() => createAdminNavigation({
     mountPath: props.mountPath,
     capabilities,
     definitions: [
-      ...CORE_ADMIN_PAGES,
+      ...corePages,
       ...extensionPageDefinitions(extensionPages),
     ],
-  }), [capabilities, extensionPages, props.mountPath]);
+  }), [capabilities, corePages, extensionPages, props.mountPath]);
   const currentItem = navigation.find(({ href }) => href === props.currentPath)
     ?? (props.currentPath === props.mountPath ? navigation[0] : undefined);
-  const page = CORE_ADMIN_PAGES.find(({ id }) => id === currentItem?.id);
+  const page = corePages.find(({ id }) => id === currentItem?.id);
   const extensionPage = extensionPages.find(({ id }) => id === currentItem?.id);
   const ExtensionPage = extensionPage?.render;
   const client = useMemo(() => createAdminPublicClient({
@@ -209,14 +321,17 @@ export function AdminApp(props: Readonly<{
   return (
     <main data-reserbase-admin="core">
       <header>
-        <h1>Reserbase administration</h1>
-        <p>Locale: {props.session.locale}; timezone: {props.session.timeZone}</p>
+        <h1>{translator.translate("admin.title")}</h1>
+        <p>{translator.translate("admin.context", {
+          locale: props.session.locale,
+          timeZone: props.session.timeZone,
+        })}</p>
       </header>
       {navigation.length === 0 ? (
-        <p role="status">No administration sections are available.</p>
+        <p role="status">{translator.translate("admin.empty")}</p>
       ) : (
         <div>
-          <nav aria-label="Administration">
+          <nav aria-label={translator.translate("admin.navigation")}>
             <ul>
               {navigation.map((item) => (
                 <li key={item.id}>
@@ -231,7 +346,7 @@ export function AdminApp(props: Readonly<{
             </ul>
           </nav>
           {page === undefined && extensionPage === undefined ? (
-            <p role="alert">This administration page is unavailable.</p>
+            <p role="alert">{translator.translate("admin.pageUnavailable")}</p>
           ) : page !== undefined ? (
             <CoreAdminPage
               page={page}
@@ -239,6 +354,7 @@ export function AdminApp(props: Readonly<{
               state={state}
               onRetry={() => void retry.current()}
               onSubmit={submit}
+              translator={translator}
             />
           ) : ExtensionPage !== undefined ? (
             <ExtensionPage client={client} session={props.session} />
