@@ -1,110 +1,193 @@
-# Quick Start: Create Your Reservation Service
+# Quick Start: Add Reservations to a Next.js Product
 
-This Quick Start creates a new reservation host inside the current workspace. It uses an existing embedded host as a scaffold, then replaces its product layer with your catalog, resources, policies, customer flow, and tests.
+This guide starts from a host-owned Next.js application. It does not copy a Reserbase example. The result is one custom reservable offering mounted inside the host process.
 
-Reserbase packages are still at workspace version `0.0.0`, and the installation CLI is not complete. Copying a maintained host is the shortest supported path for a source-based prototype.
+The current packages use workspace version `0.0.0` and are not published to a package registry. Until release packaging and the installation CLI are available, the host application must be a workspace package in this repository.
 
 ## Prerequisites
 
-- Git.
 - Node.js `^22.13.0 || >=24.11.0`.
-- Corepack, which selects pnpm `10.34.5` from the root `packageManager` field.
-- `rsync` for copying a tracked host without generated build output.
+- pnpm `10.34.5`.
+- A Next.js 16 workspace application that uses the Node.js runtime.
+- SQLite for a local, single-process start.
 
-Install the workspace:
+## 1. Define one complete reservation flow
 
-```bash
-corepack enable
-pnpm install --frozen-lockfile
-```
+Begin with one `ServiceOffering`. This keeps the first integration bounded while exercising the real reservation path.
 
-## 1. Define the first reservable offering
+The following decisions define a 60-minute coaching appointment:
 
-Start with one offering and one complete booking flow. Record these decisions before editing code:
-
-| Decision | Example for a coaching service |
+| Decision | Value |
 | --- | --- |
-| Customer reserves | A 60-minute coaching session. |
 | Inventory mode | `ON_DEMAND`. |
-| Capacity-bearing resource | One coach. |
-| Assignment | Customer-selected or automatic from an eligible coach pool. |
-| Schedule | Weekdays from 09:00 through 18:00 in the business timezone. |
+| Scope | One location `ScopeNode`. |
+| Capacity-bearing inventory | One `Resource` per coach. |
+| Assignment | A selected coach or automatic selection from one `ResourcePool`. |
+| Schedule | Weekdays from 09:00 through 18:00 in `Asia/Seoul`. |
 | Party size | One customer. |
-| Booking result | Immediate confirmation when an eligible coach is available. |
-| Product-owned data | Coach biography, specialty, and customer intake answers. |
+| Booking policy | Confirm immediately when the complete allocation fits. |
+| Host-owned data | Coach biography, specialty, and intake answers. |
 
-Choose `FIXED_OCCURRENCE` instead when customers reserve a published class, tour, workshop, or admission session.
+Use `FIXED_OCCURRENCE` instead of `ON_DEMAND` when the product publishes classes, tours, workshops, or admission sessions.
 
-## 2. Create a host application
+## 2. Add Reserbase to the host package
 
-Choose the closest embedded host:
+Add the reservation packages to the host application's `package.json`:
 
-| Starting host | Choose it when the product needs |
-| --- | --- |
-| `examples/salon` | Selected, automatic, approval-time, or manual person assignment. |
-| `examples/museum` | Fixed sessions, flexible admission, party-size capacity, or both inventory modes. |
-| `examples/academy` | Fixed classes, finite recurring reservations, or schedule exceptions. |
+```json
+{
+  "dependencies": {
+    "@reserbase/core": "workspace:*",
+    "@reserbase/next": "workspace:*",
+    "@reserbase/sdk": "workspace:*",
+    "@reserbase/server": "workspace:*",
+    "@reserbase/typeorm": "workspace:*",
+    "better-sqlite3": "catalog:",
+    "next": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "typeorm": "catalog:"
+  }
+}
+```
 
-For the coaching service, copy the salon host without generated output:
+Keep the host's existing name, scripts, and development dependencies. Install the updated workspace:
 
 ```bash
-rsync -a \
-  --exclude .next \
-  --exclude node_modules \
-  examples/salon/ apps/my-reservation/
+pnpm install
 ```
 
-Change the copied `package.json` name to a unique private workspace name:
+## 3. Share the host database
 
-```json
-{
-  "name": "@reserbase/my-reservation",
-  "private": true
+Create one TypeORM `DataSource` containing Reserbase persistence:
+
+```ts
+// src/data-source.ts
+import {
+  createDatabaseNamespace,
+  createReserbaseDataSourceConfiguration,
+} from "@reserbase/typeorm";
+import { DataSource } from "typeorm";
+
+const namespace = createDatabaseNamespace({
+  dialect: "sqlite",
+  tablePrefix: "my_reservation_",
+});
+
+const persistence = createReserbaseDataSourceConfiguration(namespace);
+
+export const dataSource = new DataSource({
+  type: "better-sqlite3",
+  database: process.env.RESERBASE_DATABASE_PATH ?? "my-reservation.sqlite",
+  entities: [...persistence.entities],
+  migrations: [...persistence.migrations],
+  migrationsTransactionMode: persistence.migrationsTransactionMode,
+  synchronize: persistence.synchronize,
+});
+
+export async function initializeDataSource() {
+  if (!dataSource.isInitialized) {
+    await dataSource.initialize();
+    await dataSource.runMigrations();
+  }
+  return dataSource;
 }
 ```
 
-Keep the existing dependencies and scripts, but replace the package name in the `prebuild` filter:
+Do not enable schema synchronization. Use migrations from the first persistent database.
 
-```json
-{
-  "prebuild": "pnpm --filter @reserbase/my-reservation^... build"
-}
+## 4. Compose the reservation instance
+
+Create one process-level Reserbase instance:
+
+```ts
+// src/reserbase.ts
+import { createReserbase } from "@reserbase/core";
+import { createNextReserbase } from "@reserbase/next";
+import {
+  createPublicMountPaths,
+  createReserbaseServer,
+} from "@reserbase/server";
+
+import { dataSource, initializeDataSource } from "./data-source.js";
+import { hostAuthAdapter } from "./host-auth.js";
+import { authorizedOperations } from "./operations.js";
+import { healthProbe, readinessProbe } from "./probes.js";
+
+const core = createReserbase({
+  authAdapter: hostAuthAdapter,
+  requestEnvironment: {
+    async resolve(request) {
+      return {
+        locale: request.headers.get("accept-language")?.split(",")[0] ?? "en",
+        timeZone: "Asia/Seoul",
+        requestId: request.headers.get("x-request-id") ?? crypto.randomUUID(),
+      };
+    },
+  },
+  healthProbe,
+  readinessProbe,
+});
+
+const server = createReserbaseServer({
+  core,
+  dataSource,
+  initializeDataSource,
+  operations: authorizedOperations,
+  publicMountPaths: createPublicMountPaths(),
+});
+
+export const reserbase = createNextReserbase({ server });
 ```
 
-The snippets show only the fields that change. Do not replace the rest of the copied manifest. The workspace already includes every directory below `apps/`. Run `pnpm install --frozen-lockfile` again to create the new workspace links.
+The host owns three inputs in this composition:
 
-## 3. Replace the product layer
+- `hostAuthAdapter` maps the host session to a principal, active organization, and positive permission candidates.
+- `authorizedOperations` connects the exported server services to TypeORM repositories and applies current-state authorization.
+- the probes report database health and migration readiness.
 
-The copied host separates reusable integration code from product-specific code:
+The current source snapshot requires manual operation composition. Build the complete registry with `createCoreOperationServices` and wrap it with `createAuthorizedCoreOperationServices`. Follow [Compose public operations](./building-a-reservation-product.md#5-compose-public-operations) for that boundary. Do not use request headers or an all-permissions fixture as deployed authentication.
 
-| File | Keep or replace |
-| --- | --- |
-| `app/api/reserbase/[[...path]]/route.ts` | Keep the explicit App Router mount. Update only the imported instance name if it changes. |
-| `next.config.ts` and `tsconfig.json` | Keep for the first build. |
-| `src/reserbase.ts` | Keep the composition shape. Rename the scenario, symbol keys, database prefix, adapter imports, and exported instance. |
-| `src/browser-app.tsx` | Replace the salon page with the product's discovery and booking form. |
-| `src/public-operations.ts` | Replace fixture identifiers and handlers with the product's authorized operation composition. Implement at least availability read, booking create, and booking read for the first customer flow. |
-| `src/fixture.ts` | Replace the salon catalog and schedules with the product catalog, or remove the fixture when persistence-backed setup owns that data. |
-| `test/reservation.test.ts` | Replace every salon scenario with the product's own acceptance tests. |
-| `test/browser/*.browser.ts` | Replace or remove copied salon browser flows before using the package's `test:browser` command. |
+## 5. Mount the API
 
-For the coaching service, define:
+Create one explicit App Router catch-all route:
 
-- one organization and one location `ScopeNode`.
-- one `Resource` per coach.
-- one `ResourcePool` containing coaches eligible for the offering.
-- one coaching `Service`.
-- one `ON_DEMAND` `ServiceOffering`.
-- coach schedules and exceptions.
-- a resource requirement that targets either the selected coach or the eligible pool.
+```ts
+// app/api/reserbase/[[...path]]/route.ts
+import { reserbase } from "../../../../src/reserbase.js";
 
-Store biographies, specialties, and intake data in host-owned entities. Keep only stable references in Reserbase records.
+export const runtime = "nodejs";
 
-The copied `x-example-role` adapter grants fixture permissions for deterministic tests. It is acceptable only while building the local prototype. Replace it with the host's `AuthAdapter` before any shared or deployed use.
+export const {
+  GET,
+  POST,
+  PUT,
+  PATCH,
+  DELETE,
+  HEAD,
+  OPTIONS,
+} = reserbase;
+```
 
-See [Compose public operations](./building-a-reservation-product.md#5-compose-public-operations) for the persistence-backed service boundary that replaces fixture handlers.
+The default REST base path is `/api/reserbase/v1`. Reserbase uses the host process and the host `DataSource`; it does not start another reservation server.
 
-## 4. Connect the customer form
+## 6. Create the product catalog
+
+Create these records through authorized public operations:
+
+1. An `Organization` for the product tenant.
+2. A location `ScopeNode`.
+3. One coach `Resource` and one eligible `ResourcePool`.
+4. A coaching `Service`.
+5. An `ON_DEMAND` `ServiceOffering`.
+6. The offering and resource schedules.
+7. A resource requirement for one coach.
+
+Store biographies, specialties, and intake answers in host-owned entities. Keep stable identifiers in reservation records.
+
+For a local bootstrap, run the same service factories used by the public operations from an explicit seed command. Do not seed by enabling TypeORM synchronization or by writing organization-owned rows without a trusted organization context.
+
+## 7. Build the customer booking flow
 
 Create the SDK client from the browser origin:
 
@@ -119,10 +202,10 @@ const client = createReserbaseClient({
 });
 ```
 
-Read availability for the selected offering:
+Read availability:
 
 ```ts
-const availability = await client.availabilityRead({
+const result = await client.availabilityRead({
   organizationId: "my-organization",
   query: {
     serviceOfferingId: "coaching-session",
@@ -133,10 +216,12 @@ const availability = await client.availabilityRead({
   },
 });
 
-const selected = requireAvailabilitySlot(availability);
+const selected = requireAvailabilitySlot(result);
 ```
 
-`requireAvailabilitySlot` represents host-side decoding and validation of the returned JSON. Submit the validated `AvailabilitySlot` with a new idempotency key:
+`requireAvailabilitySlot` is host validation that converts the JSON response into the application's trusted view model.
+
+Create the booking with a new idempotency key:
 
 ```ts
 try {
@@ -174,39 +259,24 @@ try {
 
 Availability is advisory. The booking transaction checks current policy and inventory again, so the page must handle a capacity conflict after a customer selects an `AvailabilitySlot`.
 
-## 5. Build and run the new host
+## 8. Verify the custom service
 
-Type-check and build only the new application:
+Add tests for the product's own rules:
 
-```bash
-pnpm --filter @reserbase/my-reservation typecheck
-pnpm --filter @reserbase/my-reservation build
-pnpm --filter @reserbase/my-reservation start
-```
-
-Open `http://localhost:3000` and complete the new service's booking flow.
-
-The copied development configuration uses an in-memory SQLite database. Move to a file-backed SQLite database when local state must survive a restart. Use PostgreSQL or MySQL before running more than one application process.
-
-## 6. Replace copied evidence with product tests
-
-Do not keep passing salon tests as evidence for a coaching product. Replace them with tests that assert:
-
-- schedule boundaries and timezone behavior.
+- schedule boundaries and timezone conversion.
 - selected and automatic coach eligibility.
-- conflicting requests cannot exceed coach capacity.
-- invalid duration and intake data create no booking or allocation.
-- cancellation and rescheduling preserve inventory.
-- repeated equivalent mutations with one idempotency key produce one outcome.
-- cross-organization and out-of-scope identifiers fail without disclosing the target.
+- conflicting requests against the last coach capacity.
+- invalid duration and input without partial booking state.
+- cancellation, rescheduling, and idempotent retry.
+- cross-organization and out-of-scope identifiers.
 
-Then run:
+Run the host's type check, production build, and tests, followed by the workspace regression suite:
 
 ```bash
-pnpm --filter @reserbase/my-reservation test
+pnpm --filter <host-package-name> typecheck
+pnpm --filter <host-package-name> build
+pnpm --filter <host-package-name> test
 pnpm verify
 ```
 
-The first custom service is ready for further development when its customer flow uses the SDK, its server operations use current authorization state, its booking tests assert committed inventory, and no copied scenario adapter remains in the deployment path.
-
-Continue with [Build a Reservation Product](./building-a-reservation-product.md) for production database, authorization, administration, and extension composition. Use [Examples](./examples.md) to select additional inventory and recurrence patterns without copying their fixture security model.
+Continue with [Build a Reservation Product](./building-a-reservation-product.md) for production database selection, authorization, administration, extensions, and deployment constraints.

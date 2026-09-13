@@ -65,6 +65,6 @@ Use a host-owned `AuthAdapter` and production database configuration when evalua
 
 ## Continue
 
-- [Quick Start](./quick-start.md) creates a custom reservation host from a maintained Next.js scaffold.
+- [Quick Start](./quick-start.md) adds a custom reservable offering to a host-owned Next.js application.
 - [Build a Reservation Product](./building-a-reservation-product.md) maps product requirements to Reserbase composition.
 - [Examples](./examples.md) identifies the code path and reservation model demonstrated by each example.
