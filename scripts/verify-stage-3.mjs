@@ -35,13 +35,14 @@ Promise.all(targets.map(([name, host, port]) => new Promise((resolve, reject) =>
 }))).then(() => console.log("PostgreSQL and MySQL Stage 3 endpoints are reachable."));
 `;
 
-const minimumOverlayPaths = Object.freeze([
+export const STAGE3_MINIMUM_OVERLAY_PATHS = Object.freeze([
   "package.json",
   "apps/reference-next/test/stage-3-production.test.ts",
   "packages/testing/src/index.ts",
   "packages/testing/src/stage-3/public-surface-matrix.ts",
   "packages/testing/test/stage-3-public-surface.test.ts",
   "scripts/verify-stage-3.mjs",
+  "tests/stage-3-verification.test.ts",
 ]);
 const forbiddenMinimumNames = new Set([
   ".agent-browser",
@@ -264,7 +265,7 @@ async function prepareMinimumSource(environment) {
       repositoryRoot,
       environment,
     );
-    for (const relativePath of minimumOverlayPaths) {
+    for (const relativePath of STAGE3_MINIMUM_OVERLAY_PATHS) {
       const sourcePath = resolve(repositoryRoot, relativePath);
       await stat(sourcePath);
       const destinationPath = resolve(sourceDirectory, relativePath);
