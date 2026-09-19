@@ -71,6 +71,8 @@ export interface CoreOperationServiceFamilies {
   readonly oauthClient: Family<"list" | "create" | "revoke">;
   readonly signingKey: Family<"list" | "rotate" | "revoke">;
   readonly externalIdentity: Family<"list" | "link" | "revoke">;
+  readonly apiCredential: Family<"list" | "create" | "revoke">;
+  readonly applicationPassword: Family<"list" | "create" | "revoke">;
 }
 
 export type CoreOperationServices = Readonly<
@@ -116,6 +118,8 @@ const FAMILY_METHODS = Object.freeze({
   oauthClient: ["list", "create", "revoke"],
   signingKey: ["list", "rotate", "revoke"],
   externalIdentity: ["list", "link", "revoke"],
+  apiCredential: ["list", "create", "revoke"],
+  applicationPassword: ["list", "create", "revoke"],
 } as const satisfies Readonly<Record<
   keyof CoreOperationServiceFamilies,
   readonly string[]
@@ -236,6 +240,12 @@ export function createCoreOperationServices(
     "externalIdentity.list": f.externalIdentity.list,
     "externalIdentity.link": f.externalIdentity.link,
     "externalIdentity.revoke": f.externalIdentity.revoke,
+    "apiCredential.list": f.apiCredential.list,
+    "apiCredential.create": f.apiCredential.create,
+    "apiCredential.revoke": f.apiCredential.revoke,
+    "applicationPassword.list": f.applicationPassword.list,
+    "applicationPassword.create": f.applicationPassword.create,
+    "applicationPassword.revoke": f.applicationPassword.revoke,
   } as const satisfies Record<CoreOperationId, PublicOperationHandler>;
   if (Object.keys(services).length !== CORE_OPERATION_IDS.length) {
     throw new TypeError("Core operation service registry is incomplete.");

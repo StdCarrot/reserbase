@@ -16,6 +16,7 @@ import { createMysqlSystemOperationRecordsMigration } from "./mysql/000000000001
 import { createMysqlRateLimitsMigration } from "./mysql/0000000000012-rate-limits.js";
 import { createMysqlAuthCredentialsMigration } from "./mysql/0000000000013-auth-credentials.js";
 import { createMysqlProtocolConfigurationMigration } from "./mysql/0000000000014-protocol-configuration.js";
+import { createMysqlExchangeCredentialsMigration } from "./mysql/0000000000015-exchange-credentials.js";
 import { createPostgresCompatibilityProofMigration } from "./postgres/0000000000001-compatibility-proof.js";
 import { createPostgresTenancyCatalogMigration } from "./postgres/0000000000003-tenancy-catalog.js";
 import { createPostgresAuditIdempotencyMigration } from "./postgres/0000000000004-audit-idempotency.js";
@@ -29,6 +30,7 @@ import { createPostgresSystemOperationRecordsMigration } from "./postgres/000000
 import { createPostgresRateLimitsMigration } from "./postgres/0000000000012-rate-limits.js";
 import { createPostgresAuthCredentialsMigration } from "./postgres/0000000000013-auth-credentials.js";
 import { createPostgresProtocolConfigurationMigration } from "./postgres/0000000000014-protocol-configuration.js";
+import { createPostgresExchangeCredentialsMigration } from "./postgres/0000000000015-exchange-credentials.js";
 import { createSqliteCompatibilityProofMigration } from "./sqlite/0000000000001-compatibility-proof.js";
 import { createSqliteProtocolRecordMigration } from "./sqlite/0000000000002-protocol-record.js";
 import { createSqliteTenancyCatalogMigration } from "./sqlite/0000000000003-tenancy-catalog.js";
@@ -43,6 +45,7 @@ import { createSqliteSystemOperationRecordsMigration } from "./sqlite/0000000000
 import { createSqliteRateLimitsMigration } from "./sqlite/0000000000012-rate-limits.js";
 import { createSqliteAuthCredentialsMigration } from "./sqlite/0000000000013-auth-credentials.js";
 import { createSqliteProtocolConfigurationMigration } from "./sqlite/0000000000014-protocol-configuration.js";
+import { createSqliteExchangeCredentialsMigration } from "./sqlite/0000000000015-exchange-credentials.js";
 
 export function createReserbaseMigrations(
   namespace: DatabaseNamespace,
@@ -63,6 +66,7 @@ export function createReserbaseMigrations(
         createPostgresRateLimitsMigration(validatedNamespace),
         createPostgresAuthCredentialsMigration(validatedNamespace),
         createPostgresProtocolConfigurationMigration(validatedNamespace),
+        createPostgresExchangeCredentialsMigration(validatedNamespace),
       ]
     : validatedNamespace.dialect === "mysql"
       ? [
@@ -79,6 +83,7 @@ export function createReserbaseMigrations(
           createMysqlRateLimitsMigration(validatedNamespace),
           createMysqlAuthCredentialsMigration(validatedNamespace),
           createMysqlProtocolConfigurationMigration(validatedNamespace),
+          createMysqlExchangeCredentialsMigration(validatedNamespace),
         ]
       : [
           createSqliteCompatibilityProofMigration(validatedNamespace),
@@ -95,6 +100,7 @@ export function createReserbaseMigrations(
           createSqliteRateLimitsMigration(validatedNamespace),
           createSqliteAuthCredentialsMigration(validatedNamespace),
           createSqliteProtocolConfigurationMigration(validatedNamespace),
+          createSqliteExchangeCredentialsMigration(validatedNamespace),
         ];
 
   Object.freeze(migrations);

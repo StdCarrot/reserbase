@@ -1,6 +1,7 @@
 export * from "./audit/audit-service.js";
 export * from "./audit/system-audit-service.js";
 export * from "./auth/auth-routes.js";
+export * from "./auth/exchange-routes.js";
 export * from "./authorization/authorization-service.js";
 export * from "./bookings/booking-service.js";
 export * from "./bookings/booking-series-service.js";
@@ -23,6 +24,7 @@ export * from "./operations/catalog-service.js";
 export * from "./operations/booking-query-service.js";
 export * from "./operations/audit-query-service.js";
 export * from "./operations/current-organization-service.js";
+export * from "./operations/credential-service.js";
 export * from "./operations/membership-service.js";
 export * from "./operations/occurrence-service.js";
 export * from "./operations/operation-service-support.js";

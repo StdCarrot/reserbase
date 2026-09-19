@@ -119,11 +119,11 @@ function jsonRequest(
 
 describe("versioned REST API", () => {
   test("maps the complete operation catalog to one unique authorized route", () => {
-    expect(CORE_ROUTES).toHaveLength(81);
+    expect(CORE_ROUTES).toHaveLength(87);
     expect(new Set(CORE_ROUTES.map(({ operationId }) => operationId)))
       .toEqual(new Set(CORE_OPERATION_IDS));
     expect(new Set(CORE_ROUTES.map(({ method, path }) => `${method} ${path}`)).size)
-      .toBe(81);
+      .toBe(87);
     expect(CORE_ROUTES.map(({ operationId }) => operationId))
       .toEqual(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId));
     expect(CORE_ROUTES.every(Object.isFrozen)).toBe(true);

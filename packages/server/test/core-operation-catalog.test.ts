@@ -91,6 +91,12 @@ const EXPECTED_OPERATION_IDS = [
   "externalIdentity.list",
   "externalIdentity.link",
   "externalIdentity.revoke",
+  "apiCredential.list",
+  "apiCredential.create",
+  "apiCredential.revoke",
+  "applicationPassword.list",
+  "applicationPassword.create",
+  "applicationPassword.revoke",
 ] as const;
 
 const REQUIRED_IDEMPOTENCY_IDS = new Set<string>([
@@ -118,6 +124,10 @@ const REQUIRED_IDEMPOTENCY_IDS = new Set<string>([
   "signingKey.revoke",
   "externalIdentity.link",
   "externalIdentity.revoke",
+  "apiCredential.create",
+  "apiCredential.revoke",
+  "applicationPassword.create",
+  "applicationPassword.revoke",
 ]);
 
 const EXPECTED_IDEMPOTENCY_MAP = Object.freeze(Object.fromEntries(
@@ -152,6 +162,8 @@ const FAMILY_SCENARIOS = {
   oauthClient: ["CX-09"],
   signingKey: ["CX-09"],
   externalIdentity: ["CX-09"],
+  apiCredential: ["CX-09"],
+  applicationPassword: ["CX-09"],
 } as const;
 
 const ANONYMOUS_OPERATION_IDS = new Set<string>([
@@ -397,6 +409,12 @@ const EXPECTED_ERROR_CODE_MAP = {
   "externalIdentity.list": AUTH_ERRORS,
   "externalIdentity.link": SYSTEM_MUTATION_ERRORS,
   "externalIdentity.revoke": SYSTEM_MUTATION_ERRORS,
+  "apiCredential.list": ORGANIZATION_ERRORS,
+  "apiCredential.create": ORGANIZATION_MUTATION_ERRORS,
+  "apiCredential.revoke": TENANT_TARGET_MUTATION_ERRORS,
+  "applicationPassword.list": ORGANIZATION_ERRORS,
+  "applicationPassword.create": ORGANIZATION_MUTATION_ERRORS,
+  "applicationPassword.revoke": TENANT_TARGET_MUTATION_ERRORS,
 } as const satisfies Record<
   (typeof EXPECTED_OPERATION_IDS)[number],
   readonly string[]
@@ -434,7 +452,7 @@ describe("core public operation catalog", () => {
     expect(CORE_OPERATION_IDS).toEqual(EXPECTED_OPERATION_IDS);
     expect(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId))
       .toEqual(EXPECTED_OPERATION_IDS);
-    expect(new Set(CORE_OPERATION_IDS).size).toBe(81);
+    expect(new Set(CORE_OPERATION_IDS).size).toBe(87);
     expect(Object.isFrozen(CORE_OPERATION_IDS)).toBe(true);
     expect(Object.isFrozen(CORE_OPERATION_CATALOG)).toBe(true);
   });
@@ -445,9 +463,9 @@ describe("core public operation catalog", () => {
     expect(Object.keys(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
       .toEqual(EXPECTED_OPERATION_IDS);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
-      .toHaveLength(81);
+      .toHaveLength(87);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS)
-      .filter(Boolean)).toHaveLength(24);
+      .filter(Boolean)).toHaveLength(28);
 
     for (const operation of CORE_OPERATION_CATALOG) {
       expect(operation.idempotencyRequired)

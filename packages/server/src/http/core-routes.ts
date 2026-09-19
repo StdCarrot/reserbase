@@ -438,6 +438,41 @@ const definitions = [
     [],
     "externalIdentityId",
   ),
+  route({
+    operationId: "apiCredential.list",
+    method: "GET",
+    path: "/credentials/api",
+    adapter: "NO_ARGUMENTS",
+  }),
+  directRoute("apiCredential.create", "POST", "/credentials/api", [
+    "label", "scopes", "subjectKind", "expiresAt",
+  ]),
+  directRoute(
+    "apiCredential.revoke",
+    "DELETE",
+    "/credentials/api/:credentialId",
+    [],
+    "credentialId",
+  ),
+  route({
+    operationId: "applicationPassword.list",
+    method: "GET",
+    path: "/credentials/caldav",
+    adapter: "NO_ARGUMENTS",
+  }),
+  directRoute(
+    "applicationPassword.create",
+    "POST",
+    "/credentials/caldav",
+    ["label", "expiresAt"],
+  ),
+  directRoute(
+    "applicationPassword.revoke",
+    "DELETE",
+    "/credentials/caldav/:applicationPasswordId",
+    [],
+    "applicationPasswordId",
+  ),
 ] as const;
 
 if (

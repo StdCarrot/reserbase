@@ -21,6 +21,7 @@ import {
   type ResolvedRateLimitConfig,
 } from "./http/rate-limit.js";
 import type { AuthProtocolRouteConfig } from "./auth/auth-routes.js";
+import type { CredentialExchangeRouteConfig } from "./auth/exchange-routes.js";
 
 export interface ReserbaseDataSource {
   readonly isInitialized: boolean;
@@ -37,6 +38,7 @@ export interface ReserbaseServerConfig<
   readonly cors?: CorsConfig;
   readonly rateLimit?: RateLimitConfig;
   readonly auth?: AuthProtocolRouteConfig;
+  readonly credentialExchange?: CredentialExchangeRouteConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
 }
@@ -52,6 +54,7 @@ export interface ResolvedReserbaseServerConfig<
   readonly cors: ResolvedCorsConfig;
   readonly rateLimit: ResolvedRateLimitConfig;
   readonly auth?: AuthProtocolRouteConfig;
+  readonly credentialExchange?: CredentialExchangeRouteConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
 }
@@ -92,6 +95,14 @@ export function resolveReserbaseServerConfig<
       )
     )
     || (
+      config.credentialExchange !== undefined
+      && (
+        !isObject(config.credentialExchange)
+        || typeof config.credentialExchange.path !== "string"
+        || typeof config.credentialExchange.exchange !== "function"
+      )
+    )
+    || (
       config.operations !== undefined
       && !hasCompleteOperations(config.operations)
     )
@@ -124,6 +135,9 @@ export function resolveReserbaseServerConfig<
     cors: resolveCorsConfig(config.cors),
     rateLimit: resolveRateLimitConfig(config.rateLimit),
     ...(config.auth === undefined ? {} : { auth: config.auth }),
+    ...(config.credentialExchange === undefined
+      ? {}
+      : { credentialExchange: config.credentialExchange }),
     ...(config.decorateResponse === undefined
       ? {}
       : { decorateResponse: config.decorateResponse }),

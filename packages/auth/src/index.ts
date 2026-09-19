@@ -43,5 +43,16 @@ export {
   SUPPORTED_OAUTH_GRANT_TYPES,
   UNSUPPORTED_OAUTH_GRANT_TYPES,
 } from "./oauth/grant-policy.js";
+export {
+  createExchangeCredentialService,
+  verifyBearerAccessToken,
+  type ExchangeCredentialAuditEvent,
+  type ExchangeCredentialAuditSink,
+  type ExchangeCredentialRepository,
+  type ExchangeCredentialService,
+} from "./credentials/token-exchange.js";
+export {
+  CALDAV_APPLICATION_PASSWORD_SCOPES,
+} from "./credentials/caldav-application-password.js";
 
 export const packageName = "@reserbase/auth" as const;

@@ -54,6 +54,10 @@ export {
   createTypeOrmAuthCredentialRepository,
 } from "./repositories/auth-credential-repository.js";
 export {
+  createTypeOrmExchangeCredentialRepository,
+  type TypeOrmExchangeCredentialRepository,
+} from "./repositories/exchange-credential-repository.js";
+export {
   createTypeOrmOnDemandInventoryRepository,
 } from "./repositories/on-demand-inventory-repository.js";
 export {

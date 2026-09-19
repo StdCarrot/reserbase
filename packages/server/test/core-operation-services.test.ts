@@ -86,6 +86,12 @@ describe("core operation services", () => {
       externalIdentity: {
         list: handler(), link: handler(), revoke: handler(),
       },
+      apiCredential: {
+        list: handler(), create: handler(), revoke: handler(),
+      },
+      applicationPassword: {
+        list: handler(), create: handler(), revoke: handler(),
+      },
     });
 
     expect(Object.keys(services)).toEqual(CORE_OPERATION_IDS);

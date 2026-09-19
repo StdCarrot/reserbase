@@ -40,6 +40,10 @@ export const CORE_PUBLIC_PERMISSION_IDS = Object.freeze([
   "reserbase.signing-key.manage",
   "reserbase.external-identity.read",
   "reserbase.external-identity.manage",
+  "reserbase.api-credential.read",
+  "reserbase.api-credential.manage",
+  "reserbase.application-password.read",
+  "reserbase.application-password.manage",
 ] as const);
 
 export type CorePublicPermissionId = (typeof CORE_PUBLIC_PERMISSION_IDS)[number];

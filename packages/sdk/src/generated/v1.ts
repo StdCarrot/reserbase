@@ -11,6 +11,36 @@ export interface ApiErrorBody {
 
 export const CORE_OPERATIONS = Object.freeze([
   {
+    operationId: "apiCredential.create",
+    method: "POST",
+    path: "/credentials/api"
+  },
+  {
+    operationId: "apiCredential.list",
+    method: "GET",
+    path: "/credentials/api"
+  },
+  {
+    operationId: "apiCredential.revoke",
+    method: "DELETE",
+    path: "/credentials/api/{credentialId}"
+  },
+  {
+    operationId: "applicationPassword.create",
+    method: "POST",
+    path: "/credentials/caldav"
+  },
+  {
+    operationId: "applicationPassword.list",
+    method: "GET",
+    path: "/credentials/caldav"
+  },
+  {
+    operationId: "applicationPassword.revoke",
+    method: "DELETE",
+    path: "/credentials/caldav/{applicationPasswordId}"
+  },
+  {
     operationId: "audit.list",
     method: "GET",
     path: "/audit"
@@ -423,7 +453,13 @@ export const CORE_OPERATIONS = Object.freeze([
   path: string;
 }>[];
 
-export type CoreOperationId = "audit.list"
+export type CoreOperationId = "apiCredential.create"
+  | "apiCredential.list"
+  | "apiCredential.revoke"
+  | "applicationPassword.create"
+  | "applicationPassword.list"
+  | "applicationPassword.revoke"
+  | "audit.list"
   | "audit.read"
   | "availability.read"
   | "booking.approve"
@@ -638,6 +674,30 @@ export class ReserbaseClient {
       throw new ReserbaseApiError(response.status, body);
     }
     return decoded as JsonValue | undefined;
+  }
+
+  apiCredentialCreate(input: OperationInput = {}) {
+    return this.invoke("apiCredential.create", input);
+  }
+
+  apiCredentialList(input: OperationInput = {}) {
+    return this.invoke("apiCredential.list", input);
+  }
+
+  apiCredentialRevoke(input: OperationInput = {}) {
+    return this.invoke("apiCredential.revoke", input);
+  }
+
+  applicationPasswordCreate(input: OperationInput = {}) {
+    return this.invoke("applicationPassword.create", input);
+  }
+
+  applicationPasswordList(input: OperationInput = {}) {
+    return this.invoke("applicationPassword.list", input);
+  }
+
+  applicationPasswordRevoke(input: OperationInput = {}) {
+    return this.invoke("applicationPassword.revoke", input);
   }
 
   auditList(input: OperationInput = {}) {

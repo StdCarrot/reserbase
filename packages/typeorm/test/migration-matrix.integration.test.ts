@@ -162,6 +162,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000012",
       "0000000000013",
       "0000000000014",
+      "0000000000015",
     ]
     : [
       "0000000000001",
@@ -177,6 +178,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000012",
       "0000000000013",
       "0000000000014",
+      "0000000000015",
     ];
 }
 
@@ -1342,6 +1344,131 @@ describe("empty-database migration matrix", () => {
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
       await expect(
         dataSource.getRepository("ReserbaseOAuthClient").count(),
+      ).resolves.toBe(0);
+    } finally {
+      try {
+        if (dataSource?.isInitialized) await dataSource.destroy();
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
+  test.each<MatrixDialect>([
+    "postgres",
+    "mysql-database",
+    "mysql-prefix",
+    "sqlite",
+  ])("applies and reverses %s migration 15 exchange credentials", async (
+    dialect,
+  ) => {
+    const fixture = await createDatabaseFixture(fixtureDialect(dialect));
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    );
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000014",
+        ),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await seedMigrationTenState(dataSource, dialect);
+      const stateBeforeMigrationFifteen = await migrationTenState(
+        dataSource,
+        dialect,
+      );
+      await dataSource.destroy();
+
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000015",
+        ),
+      });
+      await dataSource.initialize();
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      for (const tableName of [
+        "api_credential",
+        "application_password",
+      ]) {
+        await expect(namespacedTableExists(
+          dataSource,
+          namespace,
+          tableName,
+        )).resolves.toBe(true);
+      }
+      const now = new Date("2026-07-23T12:00:00.000Z");
+      await dataSource.getRepository("ReserbaseApiCredential").insert({
+        credentialId: "migration-15-api",
+        organizationId: "system-records-organization",
+        principalId: "system-records-principal",
+        subjectKind: "USER",
+        label: "Migration API",
+        secretHash: "api-hash",
+        scopes: '["booking:read"]',
+        createdAt: now,
+        expiresAt: null,
+        lastUsedAt: null,
+        revokedAt: null,
+      });
+      await dataSource.getRepository(
+        "ReserbaseApplicationPassword",
+      ).insert({
+        applicationPasswordId: "migration-15-caldav",
+        organizationId: "system-records-organization",
+        principalId: "system-records-principal",
+        label: "Migration CalDAV",
+        secretHash: "caldav-hash",
+        scopes: '["calendar:read","calendar:write"]',
+        createdAt: now,
+        expiresAt: null,
+        lastUsedAt: null,
+        revokedAt: null,
+      });
+      const stored = JSON.stringify([
+        await dataSource.getRepository("ReserbaseApiCredential").find(),
+        await dataSource.getRepository(
+          "ReserbaseApplicationPassword",
+        ).find(),
+      ]);
+      expect(stored).not.toContain("raw-secret-marker");
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationFifteen,
+      );
+
+      await dataSource.undoLastMigration();
+      for (const tableName of [
+        "api_credential",
+        "application_password",
+      ]) {
+        await expect(namespacedTableExists(
+          dataSource,
+          namespace,
+          tableName,
+        )).resolves.toBe(false);
+      }
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "oauth_client",
+      )).resolves.toBe(true);
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationFifteen,
+      );
+
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(
+        dataSource.getRepository("ReserbaseApiCredential").count(),
       ).resolves.toBe(0);
     } finally {
       try {

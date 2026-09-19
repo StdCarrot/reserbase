@@ -1,5 +1,7 @@
 import type { EntitySchema } from "typeorm";
 
+import { createApiCredentialEntity } from "./api-credential.js";
+import { createApplicationPasswordEntity } from "./application-password.js";
 import { createAuditEntryEntity } from "./audit-entry.js";
 import { createAuthSessionEntity } from "./auth-session.js";
 import { createExternalIdentityEntity } from "./external-identity.js";
@@ -45,6 +47,17 @@ import type { DatabaseNamespace } from "../namespace.js";
 
 export type { ResourceRecord } from "./resource.js";
 export type { ServiceOfferingRecord } from "./service-offering.js";
+export {
+  apiCredentialBaseTableName,
+  apiCredentialEntityName,
+  type ApiCredentialRecord,
+  type ApiCredentialSubjectKind,
+} from "./api-credential.js";
+export {
+  applicationPasswordBaseTableName,
+  applicationPasswordEntityName,
+  type ApplicationPasswordRecord,
+} from "./application-password.js";
 export {
   authSessionBaseTableName,
   authSessionEntityName,
@@ -125,6 +138,8 @@ export function createReserbaseEntities(
     createOAuthSigningKeyEntity(namespace),
     createExternalIdentityEntity(namespace),
     createExternalIdentityTransactionEntity(namespace),
+    createApiCredentialEntity(namespace),
+    createApplicationPasswordEntity(namespace),
   ];
 
   Object.freeze(entities);

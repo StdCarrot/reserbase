@@ -475,6 +475,12 @@ export const CORE_OPERATION_IDS = Object.freeze([
   "externalIdentity.list",
   "externalIdentity.link",
   "externalIdentity.revoke",
+  "apiCredential.list",
+  "apiCredential.create",
+  "apiCredential.revoke",
+  "applicationPassword.list",
+  "applicationPassword.create",
+  "applicationPassword.revoke",
 ] as const);
 
 export type CoreOperationId = (typeof CORE_OPERATION_IDS)[number];
@@ -504,6 +510,10 @@ const REQUIRED_IDEMPOTENCY_OPERATION_IDS = Object.freeze([
   "signingKey.revoke",
   "externalIdentity.link",
   "externalIdentity.revoke",
+  "apiCredential.create",
+  "apiCredential.revoke",
+  "applicationPassword.create",
+  "applicationPassword.revoke",
 ] as const satisfies readonly CoreOperationId[]);
 const REQUIRED_IDEMPOTENCY_OPERATION_ID_SET = new Set<string>(
   REQUIRED_IDEMPOTENCY_OPERATION_IDS,
@@ -550,6 +560,8 @@ const FAMILY_SCENARIOS = {
   oauthClient: ["CX-09"],
   signingKey: ["CX-09"],
   externalIdentity: ["CX-09"],
+  apiCredential: ["CX-09"],
+  applicationPassword: ["CX-09"],
 } as const;
 
 type CoreOperationFamily = keyof typeof FAMILY_SCENARIOS;
@@ -598,6 +610,22 @@ const externalIdentityRead = authorization(alternative(
 const externalIdentityManage = authorization(alternative(
   "reserbase.external-identity.manage",
   { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const apiCredentialRead = authorization(alternative(
+  "reserbase.api-credential.read",
+  { kind: "OWNERSHIP", relation: "REQUEST_PRINCIPAL" },
+));
+const apiCredentialManage = authorization(alternative(
+  "reserbase.api-credential.manage",
+  { kind: "OWNERSHIP", relation: "REQUEST_PRINCIPAL" },
+));
+const applicationPasswordRead = authorization(alternative(
+  "reserbase.application-password.read",
+  { kind: "OWNERSHIP", relation: "REQUEST_PRINCIPAL" },
+));
+const applicationPasswordManage = authorization(alternative(
+  "reserbase.application-password.manage",
+  { kind: "OWNERSHIP", relation: "REQUEST_PRINCIPAL" },
 ));
 const organizationRead = authorization(alternative(
   "reserbase.organization.read",
@@ -1076,6 +1104,12 @@ const CORE_OPERATION_ERROR_CODES = {
   "externalIdentity.list": AUTH_ERRORS,
   "externalIdentity.link": SYSTEM_MUTATION_ERRORS,
   "externalIdentity.revoke": SYSTEM_MUTATION_ERRORS,
+  "apiCredential.list": ORGANIZATION_ERRORS,
+  "apiCredential.create": ORGANIZATION_MUTATION_ERRORS,
+  "apiCredential.revoke": TENANT_TARGET_MUTATION_ERRORS,
+  "applicationPassword.list": ORGANIZATION_ERRORS,
+  "applicationPassword.create": ORGANIZATION_MUTATION_ERRORS,
+  "applicationPassword.revoke": TENANT_TARGET_MUTATION_ERRORS,
 } as const satisfies Record<CoreOperationId, readonly string[]>;
 
 interface DefineCoreOperationOptions {
@@ -1313,6 +1347,28 @@ const CORE_OPERATION_DEFINITIONS = [
   }),
   defineCoreOperation("externalIdentity.revoke", {
     authorization: externalIdentityManage, mutation: true, success: "EMPTY",
+  }),
+  defineCoreOperation("apiCredential.list", {
+    authorization: apiCredentialRead,
+  }),
+  defineCoreOperation("apiCredential.create", {
+    authorization: apiCredentialManage, mutation: true, success: "CREATED",
+  }),
+  defineCoreOperation("apiCredential.revoke", {
+    authorization: apiCredentialManage, mutation: true, success: "EMPTY",
+  }),
+  defineCoreOperation("applicationPassword.list", {
+    authorization: applicationPasswordRead,
+  }),
+  defineCoreOperation("applicationPassword.create", {
+    authorization: applicationPasswordManage,
+    mutation: true,
+    success: "CREATED",
+  }),
+  defineCoreOperation("applicationPassword.revoke", {
+    authorization: applicationPasswordManage,
+    mutation: true,
+    success: "EMPTY",
   }),
 ] as const;
 

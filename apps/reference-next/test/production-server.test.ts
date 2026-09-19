@@ -170,6 +170,7 @@ describe("reference host composition", () => {
     });
     expect(referenceServerReserbase.core).toBe(coreReserbase);
     expect(referenceServerReserbase.dataSource).toBe(referenceDataSource);
+    expect(referenceServerReserbase.credentialExchangeRoutes).toBeDefined();
     expect(referenceNextReserbase.server).toBe(referenceServerReserbase);
     expect(GET).toBe(referenceNextReserbase.GET);
     expect(rootProxy).toBe(referenceProxy);
@@ -268,12 +269,26 @@ describe("production Next.js server", () => {
     const production = await startProductionServer();
 
     try {
-      const [davResponse, healthResponse, pageResponse] = await Promise.all([
+      const [
+        davResponse,
+        healthResponse,
+        exchangeResponse,
+        pageResponse,
+      ] = await Promise.all([
         fetch(`${production.origin}/reserbase/dav`, {
           method: "PROPFIND",
           signal: AbortSignal.timeout(10_000),
         }),
         fetch(`${production.origin}/api/reserbase/health`, {
+          signal: AbortSignal.timeout(10_000),
+        }),
+        fetch(`${production.origin}/api/reserbase/auth/exchange`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            apiCredential: "raw-api-key-that-must-not-be-reflected",
+            organizationId: "organization-1",
+          }),
           signal: AbortSignal.timeout(10_000),
         }),
         fetch(production.origin, {
@@ -293,6 +308,11 @@ describe("production Next.js server", () => {
       await expect(healthResponse.json()).resolves.toEqual({
         components: [{ name: "reference-database", status: "available" }],
       });
+      expect(exchangeResponse.status).toBe(401);
+      expect(exchangeResponse.headers.get("cache-control")).toBe("no-store");
+      expect(await exchangeResponse.text()).not.toContain(
+        "raw-api-key-that-must-not-be-reflected",
+      );
 
       const davComposition = davResponse.headers.get(
         "x-reserbase-reference-composition",
@@ -301,6 +321,9 @@ describe("production Next.js server", () => {
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
       );
       expect(healthResponse.headers.get(
+        "x-reserbase-reference-composition",
+      )).toBe(davComposition);
+      expect(exchangeResponse.headers.get(
         "x-reserbase-reference-composition",
       )).toBe(davComposition);
       expect(davResponse.headers.get("x-reserbase-composition")).toBeNull();

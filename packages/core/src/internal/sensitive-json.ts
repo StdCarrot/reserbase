@@ -12,6 +12,8 @@ const SAFE_LEXICAL_CONCEPTS = [
   "tokenization",
   "secretary",
   "cookieconsent",
+  "credentialid",
+  "applicationpasswordid",
 ] as const;
 
 function normalizedDenseKey(key: string): string {

@@ -83,6 +83,11 @@ const protocolConfigurationEntities = [
   ],
 ] as const;
 
+const exchangeCredentialEntities = [
+  ["ReserbaseApiCredential", "api_credential"],
+  ["ReserbaseApplicationPassword", "application_password"],
+] as const;
+
 const tenantKeys = new Map<string, readonly string[]>([
   ["ReserbaseOrganization", ["organizationId"]],
   ["ReserbaseScopeNode", ["organizationId", "scopeNodeId"]],
@@ -125,6 +130,11 @@ const tenantKeys = new Map<string, readonly string[]>([
     "route",
     "keyDigest",
   ]],
+  ["ReserbaseApiCredential", ["organizationId", "credentialId"]],
+  [
+    "ReserbaseApplicationPassword",
+    ["organizationId", "applicationPasswordId"],
+  ],
   ["ReserbaseScheduleRule", ["organizationId", "ownerKind", "ownerId"]],
   ["ReserbaseScheduleException", [
     "organizationId",
@@ -358,12 +368,14 @@ describe("tenancy entity schemas", () => {
     expect(systemOperationEntities).toHaveLength(3);
     expect(authEntities).toHaveLength(3);
     expect(protocolConfigurationEntities).toHaveLength(4);
+    expect(exchangeCredentialEntities).toHaveLength(2);
     for (const entityGroup of [
       stageOneEntities,
       reservationEntities,
       systemOperationEntities,
       authEntities,
       protocolConfigurationEntities,
+      exchangeCredentialEntities,
     ]) {
       for (const [entityName, baseTableName] of entityGroup) {
         expect(options.get(entityName)).toMatchObject({
@@ -508,6 +520,7 @@ describe("tenancy entity schemas", () => {
       "0000000000012",
       "0000000000013",
       "0000000000014",
+      "0000000000015",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -523,6 +536,7 @@ describe("tenancy entity schemas", () => {
       "0000000000012",
       "0000000000013",
       "0000000000014",
+      "0000000000015",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -539,6 +553,7 @@ describe("tenancy entity schemas", () => {
       "0000000000012",
       "0000000000013",
       "0000000000014",
+      "0000000000015",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const names = createReserbaseMigrations(createDatabaseNamespace(config))
@@ -694,6 +709,7 @@ describe("tenancy entity schemas", () => {
         "0000000000012",
         "0000000000013",
         "0000000000014",
+        "0000000000015",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -707,12 +723,16 @@ describe("tenancy entity schemas", () => {
       const expectedProtocolConfigurationTableNames =
         protocolConfigurationEntities
           .map(([, tableName]) => `tenant_${tableName}`);
+      const expectedExchangeCredentialTableNames =
+        exchangeCredentialEntities
+          .map(([, tableName]) => `tenant_${tableName}`);
       const expectedTableNames = [
         ...expectedStageOneTableNames,
         ...expectedReservationTableNames,
         ...expectedSystemOperationTableNames,
         ...expectedAuthTableNames,
         ...expectedProtocolConfigurationTableNames,
+        ...expectedExchangeCredentialTableNames,
       ];
       expect(await sqliteTableNames(dataSource)).toEqual(
         expect.arrayContaining(expectedTableNames),
@@ -807,6 +827,8 @@ describe("tenancy entity schemas", () => {
         ["oauth_signing_key", ["key_id"]],
         ["external_identity", ["external_identity_id"]],
         ["external_identity_transaction", ["transaction_id"]],
+        ["api_credential", ["credential_id"]],
+        ["application_password", ["application_password_id"]],
       ]);
       for (const [tableName, columns] of expectedPrimaryKeys) {
         await expect(sqlitePrimaryKey(dataSource, `tenant_${tableName}`))
@@ -1110,6 +1132,17 @@ describe("tenancy entity schemas", () => {
         dataSource,
         "tenant_external_identity",
       )).toEqual([["principal_id"]]);
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterExchangeCredentialsDown =
+        await sqliteTableNames(dataSource);
+      for (const tableName of expectedExchangeCredentialTableNames) {
+        expect(tablesAfterExchangeCredentialsDown).not.toContain(tableName);
+      }
+      for (const tableName of expectedProtocolConfigurationTableNames) {
+        expect(tablesAfterExchangeCredentialsDown).toContain(tableName);
+      }
 
       await dataSource.undoLastMigration();
 

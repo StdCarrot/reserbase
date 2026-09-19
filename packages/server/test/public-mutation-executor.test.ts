@@ -96,4 +96,32 @@ describe("public mutation executor", () => {
       })).resolves.toEqual({ category: "VALUE", payload: { id: "mutated" } });
     expect(service.complete).toHaveBeenCalledTimes(1);
   });
+
+  test.each([
+    "apiCredential.create",
+    "applicationPassword.create",
+  ])("rejects a one-time secret before persistence for %s", async (
+    operationId,
+  ) => {
+    const service = idempotency();
+    const executor = createPublicMutationExecutor({ idempotency: service });
+    const oneTimeSecret = "one-time-secret-marker";
+
+    await expect(executor.execute(scope(), {
+      operationId,
+      idempotencyKey: "credential-create-key",
+      requestValue: { label: "Device" },
+      run: async () => ({
+        category: "CREATED",
+        payload: {
+          credential: { credentialId: "credential-a" },
+          secret: oneTimeSecret,
+        },
+      }),
+    })).rejects.toThrow("contains a sensitive key");
+    expect(service.complete).not.toHaveBeenCalled();
+    expect(JSON.stringify(
+      (service.complete as ReturnType<typeof vi.fn>).mock.calls,
+    )).not.toContain(oneTimeSecret);
+  });
 });

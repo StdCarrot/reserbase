@@ -71,6 +71,12 @@ const PREVIOUSLY_PROVEN_OPERATION_IDS = Object.freeze([
   "externalIdentity.list",
   "externalIdentity.link",
   "externalIdentity.revoke",
+  "apiCredential.list",
+  "apiCredential.create",
+  "apiCredential.revoke",
+  "applicationPassword.list",
+  "applicationPassword.create",
+  "applicationPassword.revoke",
 ] as const satisfies readonly CoreOperationId[]);
 
 const CORRECTIVE_OPERATION_IDS = Object.freeze([
@@ -490,6 +496,16 @@ describe("public operation service contracts", () => {
       externalIdentity: {
         list: provenElsewhere(),
         link: provenElsewhere(),
+        revoke: provenElsewhere(),
+      },
+      apiCredential: {
+        list: provenElsewhere(),
+        create: provenElsewhere(),
+        revoke: provenElsewhere(),
+      },
+      applicationPassword: {
+        list: provenElsewhere(),
+        create: provenElsewhere(),
         revoke: provenElsewhere(),
       },
     });

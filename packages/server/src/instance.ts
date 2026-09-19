@@ -13,6 +13,10 @@ import {
   createAuthProtocolRoutes,
   type AuthProtocolRoutes,
 } from "./auth/auth-routes.js";
+import {
+  createCredentialExchangeRoutes,
+  type CredentialExchangeRoutes,
+} from "./auth/exchange-routes.js";
 
 export interface ReserbaseServerInstance<
   TDataSource extends ReserbaseDataSource = ReserbaseDataSource,
@@ -24,6 +28,7 @@ export interface ReserbaseServerInstance<
   readonly extensionRegistry?: ExtensionRegistry;
   readonly publicMountPaths: PublicMountPaths;
   readonly authRoutes?: AuthProtocolRoutes;
+  readonly credentialExchangeRoutes?: CredentialExchangeRoutes;
   handle(request: Request): Promise<Response>;
 }
 
@@ -109,6 +114,14 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         rateLimit,
         resolveRequestContext: config.core.resolveRequestContext,
       });
+  const credentialExchangeRoutes = config.credentialExchange === undefined
+    ? undefined
+    : createCredentialExchangeRoutes({
+        config: config.credentialExchange,
+        initializeDataSource,
+        rateLimit,
+        resolveRequestContext: config.core.resolveRequestContext,
+      });
 
   return Object.freeze({
     config,
@@ -122,6 +135,9 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       ? {}
       : { extensionRegistry: config.extensionRegistry }),
     ...(authRoutes === undefined ? {} : { authRoutes }),
+    ...(credentialExchangeRoutes === undefined
+      ? {}
+      : { credentialExchangeRoutes }),
     async handle(request: Request) {
       const pathname = new URL(request.url).pathname;
       const isDavRequest = isDavPath(
@@ -130,6 +146,11 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       )
         && DAV_METHODS.has(request.method);
       const isHealthRequest = pathname === "/api/reserbase/health";
+
+      if (credentialExchangeRoutes !== undefined) {
+        const response = await credentialExchangeRoutes.handle(request);
+        if (response !== null) return decorate(response);
+      }
 
       if (authRoutes !== undefined) {
         const response = await authRoutes.handle(request);

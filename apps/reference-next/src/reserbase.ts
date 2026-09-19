@@ -1,4 +1,8 @@
-import { createAuthAdapter } from "@reserbase/auth";
+import {
+  createAuthAdapter,
+  createExchangeCredentialService,
+  createOAuthSigningKeyService,
+} from "@reserbase/auth";
 import {
   createReserbase,
   type ProbeResult,
@@ -17,6 +21,9 @@ import {
   getReferenceDataSource,
   initializeReferenceDataSource,
 } from "./data-source.js";
+import {
+  createTypeOrmExchangeCredentialRepository,
+} from "@reserbase/typeorm";
 
 function available(componentName: string): ProbeResult {
   return Object.freeze({
@@ -41,6 +48,29 @@ function createReferenceReserbase() {
       redirectUris: ["http://localhost:3000/auth/callback"],
     }],
   });
+  let exchangeCredentials: ReturnType<
+    typeof createExchangeCredentialService
+  > | undefined;
+  const resolveExchangeCredentials = async () => {
+    await initializeReferenceDataSource();
+    if (exchangeCredentials !== undefined) return exchangeCredentials;
+    const signingKeys = createOAuthSigningKeyService({
+      credentialProtectionKey: getCredentialProtectionKey(),
+      dataSource,
+    });
+    if ((await signingKeys.loadProviderJwks()).keys.length === 0) {
+      await signingKeys.rotate({ overlapSeconds: 15 * 60 });
+    }
+    exchangeCredentials = createExchangeCredentialService({
+      audience: new URL("/api/reserbase/v1", authIssuer).href,
+      credentialProtectionKey: getCredentialProtectionKey(),
+      issuer: authIssuer,
+      permissionVersion: async () => 0,
+      repository: createTypeOrmExchangeCredentialRepository(dataSource),
+      signingKeys,
+    });
+    return exchangeCredentials;
+  };
   const coreConfig = Object.freeze({
     authAdapter,
     requestEnvironment: {
@@ -86,6 +116,13 @@ function createReferenceReserbase() {
     auth: {
       issuerPath: new URL(authIssuer).pathname.replace(/\/$/u, ""),
       handle: authAdapter.oauth.handle,
+    },
+    credentialExchange: {
+      path: `${new URL(authIssuer).pathname.replace(/\/$/u, "")}/exchange`,
+      async exchange(input) {
+        return (await resolveExchangeCredentials())
+          .exchangeApiCredential(input);
+      },
     },
     publicMountPaths,
     decorateResponse(response) {
