@@ -51,6 +51,9 @@ export {
   createTypeOrmRateLimitRepository,
 } from "./repositories/rate-limit-repository.js";
 export {
+  createTypeOrmAuthCredentialRepository,
+} from "./repositories/auth-credential-repository.js";
+export {
   createTypeOrmOnDemandInventoryRepository,
 } from "./repositories/on-demand-inventory-repository.js";
 export {

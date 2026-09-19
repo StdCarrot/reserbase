@@ -160,6 +160,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000010",
       "0000000000011",
       "0000000000012",
+      "0000000000013",
     ]
     : [
       "0000000000001",
@@ -173,6 +174,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000010",
       "0000000000011",
       "0000000000012",
+      "0000000000013",
     ];
 }
 
@@ -1023,7 +1025,13 @@ describe("empty-database migration matrix", () => {
       );
       await dataSource.destroy();
 
-      dataSource = fixture.createDataSource(configuration);
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000012",
+        ),
+      });
       await dataSource.initialize();
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
       await expect(namespacedTableExists(
@@ -1061,6 +1069,129 @@ describe("empty-database migration matrix", () => {
       await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
         stateBeforeMigrationTwelve,
       );
+    } finally {
+      try {
+        if (dataSource?.isInitialized) await dataSource.destroy();
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
+  test.each<MatrixDialect>([
+    "postgres",
+    "mysql-database",
+    "mysql-prefix",
+    "sqlite",
+  ])("applies and reverses %s migration 13 without exposing credential values", async (dialect) => {
+    const fixture = await createDatabaseFixture(fixtureDialect(dialect));
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    );
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000012",
+        ),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await seedMigrationTenState(dataSource, dialect);
+      const stateBeforeMigrationThirteen = await migrationTenState(
+        dataSource,
+        dialect,
+      );
+      await dataSource.destroy();
+
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000013",
+        ),
+      });
+      await dataSource.initialize();
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      for (const tableName of [
+        "principal_credential",
+        "auth_session",
+        "recovery_code",
+      ]) {
+        await expect(namespacedTableExists(
+          dataSource,
+          namespace,
+          tableName,
+        )).resolves.toBe(true);
+      }
+      const now = new Date("2026-07-23T12:00:00.000Z");
+      await dataSource.getRepository("ReserbasePrincipalCredential").insert({
+        credentialId: "migration-13-password",
+        principalId: "system-records-principal",
+        kind: "PASSWORD",
+        secretHash: "$argon2id$redacted",
+        protectedSecret: null,
+        protectionKeyId: null,
+        status: "ACTIVE",
+        lastUsedCounter: null,
+        createdAt: now,
+        updatedAt: now,
+        revokedAt: null,
+      });
+      await dataSource.getRepository("ReserbaseAuthSession").insert({
+        sessionId: "migration-13-session",
+        sessionKey: "hashed-session-value",
+        principalId: "system-records-principal",
+        organizationId: "system-records-organization",
+        source: "PASSWORD",
+        permissionVersion: 0,
+        createdAt: now,
+        expiresAt: new Date("2026-07-23T13:00:00.000Z"),
+        revokedAt: null,
+      });
+      await dataSource.getRepository("ReserbaseRecoveryCode").insert({
+        recoveryCodeId: "migration-13-recovery",
+        principalId: "system-records-principal",
+        codeHash: "hashed-recovery-value",
+        createdAt: now,
+        usedAt: null,
+        revokedAt: null,
+      });
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationThirteen,
+      );
+
+      await dataSource.undoLastMigration();
+      for (const tableName of [
+        "principal_credential",
+        "auth_session",
+        "recovery_code",
+      ]) {
+        await expect(namespacedTableExists(
+          dataSource,
+          namespace,
+          tableName,
+        )).resolves.toBe(false);
+      }
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "rate_limit_bucket",
+      )).resolves.toBe(true);
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationThirteen,
+      );
+
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(
+        dataSource.getRepository("ReserbasePrincipalCredential").count(),
+      ).resolves.toBe(0);
     } finally {
       try {
         if (dataSource?.isInitialized) await dataSource.destroy();

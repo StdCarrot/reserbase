@@ -67,6 +67,12 @@ const systemOperationEntities = [
   ["ReserbaseRateLimitBucket", "rate_limit_bucket"],
 ] as const;
 
+const authEntities = [
+  ["ReserbasePrincipalCredential", "principal_credential"],
+  ["ReserbaseAuthSession", "auth_session"],
+  ["ReserbaseRecoveryCode", "recovery_code"],
+] as const;
+
 const tenantKeys = new Map<string, readonly string[]>([
   ["ReserbaseOrganization", ["organizationId"]],
   ["ReserbaseScopeNode", ["organizationId", "scopeNodeId"]],
@@ -340,10 +346,12 @@ describe("tenancy entity schemas", () => {
     expect(stageOneEntities).toHaveLength(16);
     expect(reservationEntities).toHaveLength(12);
     expect(systemOperationEntities).toHaveLength(3);
+    expect(authEntities).toHaveLength(3);
     for (const entityGroup of [
       stageOneEntities,
       reservationEntities,
       systemOperationEntities,
+      authEntities,
     ]) {
       for (const [entityName, baseTableName] of entityGroup) {
         expect(options.get(entityName)).toMatchObject({
@@ -486,6 +494,7 @@ describe("tenancy entity schemas", () => {
       "0000000000010",
       "0000000000011",
       "0000000000012",
+      "0000000000013",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -499,6 +508,7 @@ describe("tenancy entity schemas", () => {
       "0000000000010",
       "0000000000011",
       "0000000000012",
+      "0000000000013",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -513,6 +523,7 @@ describe("tenancy entity schemas", () => {
       "0000000000010",
       "0000000000011",
       "0000000000012",
+      "0000000000013",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const names = createReserbaseMigrations(createDatabaseNamespace(config))
@@ -666,6 +677,7 @@ describe("tenancy entity schemas", () => {
         "0000000000010",
         "0000000000011",
         "0000000000012",
+        "0000000000013",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -674,10 +686,13 @@ describe("tenancy entity schemas", () => {
         .map(([, tableName]) => `tenant_${tableName}`);
       const expectedSystemOperationTableNames = systemOperationEntities
         .map(([, tableName]) => `tenant_${tableName}`);
+      const expectedAuthTableNames = authEntities
+        .map(([, tableName]) => `tenant_${tableName}`);
       const expectedTableNames = [
         ...expectedStageOneTableNames,
         ...expectedReservationTableNames,
         ...expectedSystemOperationTableNames,
+        ...expectedAuthTableNames,
       ];
       expect(await sqliteTableNames(dataSource)).toEqual(
         expect.arrayContaining(expectedTableNames),
@@ -765,6 +780,9 @@ describe("tenancy entity schemas", () => {
         ["system_audit_entry", ["audit_entry_id"]],
         ["system_idempotency_record", ["claim_id"]],
         ["rate_limit_bucket", ["bucket_key"]],
+        ["principal_credential", ["credential_id"]],
+        ["auth_session", ["session_id"]],
+        ["recovery_code", ["recovery_code_id"]],
       ]);
       for (const [tableName, columns] of expectedPrimaryKeys) {
         await expect(sqlitePrimaryKey(dataSource, `tenant_${tableName}`))
@@ -870,6 +888,16 @@ describe("tenancy entity schemas", () => {
         ["system_audit_entry", [["timestamp", "audit_entry_id"]]],
         ["system_idempotency_record", [["expires_at", "claim_id"]]],
         ["rate_limit_bucket", [["expires_at", "bucket_key"]]],
+        ["principal_credential", [["principal_id", "kind"]]],
+        ["auth_session", [
+          ["principal_id", "revoked_at", "expires_at"],
+          ["organization_id", "principal_id"],
+        ]],
+        ["recovery_code", [[
+          "principal_id",
+          "used_at",
+          "revoked_at",
+        ]]],
       ]);
       for (const [tableName, expectedIndices] of expectedLookupIndices) {
         const actualIndices = await sqliteIndexColumns(
@@ -1033,6 +1061,25 @@ describe("tenancy entity schemas", () => {
         dataSource,
         "tenant_system_idempotency_record",
       )).toEqual([["principal_id"]]);
+      expect(await sqliteForeignKeyColumns(
+        dataSource,
+        "tenant_principal_credential",
+      )).toEqual([["principal_id"]]);
+      expect(await sqliteForeignKeyColumns(
+        dataSource,
+        "tenant_auth_session",
+      )).toEqual(expect.arrayContaining([
+        ["organization_id"],
+        ["principal_id"],
+      ]));
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterAuthDown = await sqliteTableNames(dataSource);
+      for (const tableName of expectedAuthTableNames) {
+        expect(tablesAfterAuthDown).not.toContain(tableName);
+      }
+      expect(tablesAfterAuthDown).toContain("tenant_rate_limit_bucket");
 
       await dataSource.undoLastMigration();
 

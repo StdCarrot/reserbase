@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@reserbase/core": "workspace:*",
+    "argon2": "catalog:",
     "oidc-provider": "catalog:"
   },
   "devDependencies": {

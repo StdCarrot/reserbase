@@ -1,6 +1,7 @@
 import type { EntitySchema } from "typeorm";
 
 import { createAuditEntryEntity } from "./audit-entry.js";
+import { createAuthSessionEntity } from "./auth-session.js";
 import { createBookingAllocationEntity } from "./booking-allocation.js";
 import { createBookingOccurrenceOverrideEntity } from "./booking-occurrence-override.js";
 import { createBookingSeriesEntity } from "./booking-series.js";
@@ -16,9 +17,11 @@ import { createOrganizationEntity } from "./organization.js";
 import { createPolicyAssignmentEntity } from "./policy-assignment.js";
 import { createPrincipalSystemRoleEntity } from "./principal-system-role.js";
 import { createPrincipalEntity } from "./principal.js";
+import { createPrincipalCredentialEntity } from "./principal-credential.js";
 import { createProtocolProtectionGuardEntity } from "./protocol-protection-guard.js";
 import { createProtocolRecordEntity } from "./protocol-record.js";
 import { createRateLimitBucketEntity } from "./rate-limit-bucket.js";
+import { createRecoveryCodeEntity } from "./recovery-code.js";
 import { createResourcePoolMembershipEntity } from "./resource-pool-membership.js";
 import { createResourcePoolEntity } from "./resource-pool.js";
 import { createResourceRequirementEntity } from "./resource-requirement.js";
@@ -38,6 +41,24 @@ import type { DatabaseNamespace } from "../namespace.js";
 
 export type { ResourceRecord } from "./resource.js";
 export type { ServiceOfferingRecord } from "./service-offering.js";
+export {
+  authSessionBaseTableName,
+  authSessionEntityName,
+  type AuthSessionRecord,
+  type AuthSessionSource,
+} from "./auth-session.js";
+export {
+  principalCredentialBaseTableName,
+  principalCredentialEntityName,
+  type PrincipalCredentialKind,
+  type PrincipalCredentialRecord,
+  type PrincipalCredentialStatus,
+} from "./principal-credential.js";
+export {
+  recoveryCodeBaseTableName,
+  recoveryCodeEntityName,
+  type RecoveryCodeRecord,
+} from "./recovery-code.js";
 export {
   systemAuditEntryBaseTableName,
   systemAuditEntryEntityName,
@@ -93,6 +114,9 @@ export function createReserbaseEntities(
     createSystemAuditEntryEntity(namespace),
     createSystemIdempotencyRecordEntity(namespace),
     createRateLimitBucketEntity(namespace),
+    createPrincipalCredentialEntity(namespace),
+    createAuthSessionEntity(namespace),
+    createRecoveryCodeEntity(namespace),
   ];
 
   Object.freeze(entities);

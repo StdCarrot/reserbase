@@ -1,0 +1,278 @@
+import {
+  createHmac,
+  randomBytes,
+} from "node:crypto";
+
+import { DataSource } from "typeorm";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import {
+  createDatabaseNamespace,
+  createReserbaseDataSourceConfiguration,
+} from "../../typeorm/src/index.js";
+import {
+  PASSWORD_HASH_PARAMETERS,
+  createDefaultIdentityService,
+  hashPassword,
+  verifyPassword,
+  type SecurityAuditEvent,
+} from "../src/index.js";
+
+function decodeBase32(value: string) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = "";
+  for (const character of value.replaceAll("=", "")) {
+    const index = alphabet.indexOf(character);
+    if (index === -1) {
+      throw new TypeError("Invalid base32 value.");
+    }
+    bits += index.toString(2).padStart(5, "0");
+  }
+  const bytes: number[] = [];
+  for (let offset = 0; offset + 8 <= bits.length; offset += 8) {
+    bytes.push(Number.parseInt(bits.slice(offset, offset + 8), 2));
+  }
+  return Buffer.from(bytes);
+}
+
+function totpCode(secret: string, timestamp = Date.now()) {
+  const counter = Math.floor(timestamp / 30_000);
+  const counterBytes = Buffer.alloc(8);
+  counterBytes.writeBigUInt64BE(BigInt(counter));
+  const digest = createHmac("sha1", decodeBase32(secret))
+    .update(counterBytes)
+    .digest();
+  const offset = digest[digest.length - 1]! & 0x0f;
+  const binary = (
+    ((digest[offset]! & 0x7f) << 24)
+    | ((digest[offset + 1]! & 0xff) << 16)
+    | ((digest[offset + 2]! & 0xff) << 8)
+    | (digest[offset + 3]! & 0xff)
+  );
+  return String(binary % 1_000_000).padStart(6, "0");
+}
+
+describe("default credentials and sessions", () => {
+  let dataSource: DataSource;
+  let auditEvents: SecurityAuditEvent[];
+  const credentialProtectionKey = randomBytes(32);
+
+  beforeEach(async () => {
+    auditEvents = [];
+    const configuration = createReserbaseDataSourceConfiguration(
+      createDatabaseNamespace({
+        dialect: "sqlite",
+        tablePrefix: "default_auth_",
+      }),
+    );
+    dataSource = new DataSource({
+      type: "better-sqlite3",
+      database: ":memory:",
+      entities: [...configuration.entities],
+      migrations: [...configuration.migrations],
+      synchronize: configuration.synchronize,
+    });
+    await dataSource.initialize();
+    await dataSource.runMigrations();
+    await dataSource.getRepository("ReserbaseOrganization").insert({
+      organizationId: "organization-1",
+      displayName: "Organization 1",
+      state: "ACTIVE",
+    });
+    await dataSource.getRepository("ReserbaseOrganization").insert({
+      organizationId: "organization-2",
+      displayName: "Organization 2",
+      state: "ACTIVE",
+    });
+    await dataSource.getRepository("ReserbasePrincipal").insert({
+      principalId: "principal-1",
+      kind: "principal",
+    });
+  });
+
+  afterEach(async () => {
+    if (dataSource.isInitialized) {
+      await dataSource.destroy();
+    }
+  });
+
+  test("uses reviewed Argon2id parameters and never persists a password", async () => {
+    expect(PASSWORD_HASH_PARAMETERS).toEqual({
+      memoryCost: 19_456,
+      parallelism: 1,
+      timeCost: 2,
+    });
+    const encoded = await hashPassword("correct horse battery staple");
+    expect(encoded).toMatch(
+      /^\$argon2id\$v=19\$m=19456,p=1,t=2\$/,
+    );
+    await expect(
+      verifyPassword(encoded, "correct horse battery staple"),
+    ).resolves.toBe(true);
+    await expect(verifyPassword(encoded, "incorrect")).resolves.toBe(false);
+
+    const service = createDefaultIdentityService({
+      credentialProtectionKey,
+      dataSource,
+      audit: {
+        async append(event) {
+          auditEvents.push(event);
+        },
+      },
+    });
+    await service.setPassword({
+      principalId: "principal-1",
+      password: "credential-that-must-not-be-stored",
+    });
+    await expect(service.verifyPassword({
+      principalId: "principal-1",
+      password: "credential-that-must-not-be-stored",
+      rateLimitKey: "signin:principal-1:127.0.0.1",
+    })).resolves.toBe(true);
+    await expect(service.verifyPassword({
+      principalId: "principal-1",
+      password: "wrong",
+      rateLimitKey: "signin:principal-1:127.0.0.1",
+    })).resolves.toBe(false);
+
+    const rows = await dataSource.query(
+      'SELECT * FROM "default_auth_principal_credential"',
+    ) as unknown[];
+    expect(JSON.stringify(rows)).not.toContain(
+      "credential-that-must-not-be-stored",
+    );
+    expect(JSON.stringify(auditEvents)).not.toContain(
+      "credential-that-must-not-be-stored",
+    );
+  });
+
+  test("issues hashed sessions, enforces organization context, and revokes password sessions on reset", async () => {
+    const service = createDefaultIdentityService({
+      credentialProtectionKey,
+      dataSource,
+    });
+    await service.setPassword({
+      principalId: "principal-1",
+      password: "initial-password",
+    });
+    const issued = await service.issueSession({
+      principalId: "principal-1",
+      organizationId: "organization-1",
+      source: "PASSWORD",
+      permissionVersion: 4,
+      expiresInSeconds: 300,
+    });
+    expect(issued.token).not.toBe(issued.sessionId);
+    await expect(service.resolveSession({
+      token: issued.token,
+      currentPermissionVersion: 4,
+    })).resolves.toMatchObject({
+      principalId: "principal-1",
+      organizationId: "organization-1",
+      sessionId: issued.sessionId,
+      permissionVersion: 4,
+      source: "PASSWORD",
+    });
+    await expect(service.resolveSession({
+      token: issued.token,
+      currentPermissionVersion: 5,
+    })).resolves.toBeUndefined();
+    await expect(service.resolveSession({
+      token: issued.token,
+      currentPermissionVersion: 4,
+      organizationId: "organization-2",
+    })).resolves.toBeUndefined();
+
+    const rows = await dataSource.query(
+      'SELECT * FROM "default_auth_auth_session"',
+    ) as unknown[];
+    expect(JSON.stringify(rows)).not.toContain(issued.token);
+
+    await service.resetPassword({
+      principalId: "principal-1",
+      password: "replacement-password",
+    });
+    await expect(service.resolveSession({
+      token: issued.token,
+      currentPermissionVersion: 4,
+    })).resolves.toBeUndefined();
+  });
+
+  test("encrypts TOTP seeds, rejects replay, and consumes hashed recovery codes once", async () => {
+    const service = createDefaultIdentityService({
+      credentialProtectionKey,
+      dataSource,
+      audit: {
+        async append(event) {
+          auditEvents.push(event);
+        },
+      },
+    });
+    const enrollment = await service.enrollTotp({
+      principalId: "principal-1",
+      issuer: "Reserbase",
+      accountLabel: "principal-1",
+    });
+    expect(enrollment.uri).toContain("otpauth://totp/");
+    expect(enrollment.uri).toContain(
+      `secret=${enrollment.secret}`,
+    );
+    const code = totpCode(enrollment.secret);
+    await expect(service.verifyTotp({
+      principalId: "principal-1",
+      code,
+    })).resolves.toBe(true);
+    await expect(service.verifyTotp({
+      principalId: "principal-1",
+      code,
+    })).resolves.toBe(false);
+
+    const recovery = await service.issueRecoveryCodes({
+      principalId: "principal-1",
+      count: 4,
+    });
+    expect(recovery).toHaveLength(4);
+    await expect(service.consumeRecoveryCode({
+      principalId: "principal-1",
+      code: recovery[0]!,
+      rateLimitKey: "recovery:principal-1:127.0.0.1",
+    })).resolves.toBe(true);
+    await expect(service.consumeRecoveryCode({
+      principalId: "principal-1",
+      code: recovery[0]!,
+      rateLimitKey: "recovery:principal-1:127.0.0.1",
+    })).resolves.toBe(false);
+
+    const stored = await dataSource.query(
+      'SELECT * FROM "default_auth_principal_credential"',
+    ) as unknown[];
+    const storedRecovery = await dataSource.query(
+      'SELECT * FROM "default_auth_recovery_code"',
+    ) as unknown[];
+    expect(JSON.stringify(stored)).not.toContain(enrollment.secret);
+    for (const rawCode of recovery) {
+      expect(JSON.stringify(storedRecovery)).not.toContain(rawCode);
+      expect(JSON.stringify(auditEvents)).not.toContain(rawCode);
+    }
+
+    const wrongKeyService = createDefaultIdentityService({
+      credentialProtectionKey: randomBytes(32),
+      dataSource,
+    });
+    await expect(wrongKeyService.verifyTotp({
+      principalId: "principal-1",
+      code: totpCode(enrollment.secret),
+    })).rejects.toThrow("Credential protection key does not match");
+
+    await service.resetMultiFactor({ principalId: "principal-1" });
+    await expect(service.consumeRecoveryCode({
+      principalId: "principal-1",
+      code: recovery[1]!,
+      rateLimitKey: "recovery:principal-1:127.0.0.1",
+    })).resolves.toBe(false);
+    expect(auditEvents.at(-1)).toMatchObject({
+      action: "auth.mfa.reset",
+      principalId: "principal-1",
+    });
+  });
+});

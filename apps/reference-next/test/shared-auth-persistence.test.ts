@@ -76,7 +76,7 @@ describe("reference default authentication persistence", () => {
     await authAdapter.revokeSession({ sessionId: "reference-session-1" });
 
     expect(getRepository).toHaveBeenCalledWith("ReserbaseProtocolRecord");
-    expect(createTransactionalQueryRunner).toHaveBeenCalledOnce();
+    expect(createTransactionalQueryRunner).toHaveBeenCalledTimes(2);
     expect(deleteRecord).toBeDefined();
     expect(deleteRecord!).toHaveBeenCalledOnce();
     expect(deleteRecord!).toHaveBeenCalledWith({
