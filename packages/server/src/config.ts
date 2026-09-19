@@ -20,6 +20,7 @@ import {
   type RateLimitConfig,
   type ResolvedRateLimitConfig,
 } from "./http/rate-limit.js";
+import type { AuthProtocolRouteConfig } from "./auth/auth-routes.js";
 
 export interface ReserbaseDataSource {
   readonly isInitialized: boolean;
@@ -35,6 +36,7 @@ export interface ReserbaseServerConfig<
   readonly publicMountPaths?: Partial<PublicMountPaths>;
   readonly cors?: CorsConfig;
   readonly rateLimit?: RateLimitConfig;
+  readonly auth?: AuthProtocolRouteConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
 }
@@ -49,6 +51,7 @@ export interface ResolvedReserbaseServerConfig<
   readonly publicMountPaths: PublicMountPaths;
   readonly cors: ResolvedCorsConfig;
   readonly rateLimit: ResolvedRateLimitConfig;
+  readonly auth?: AuthProtocolRouteConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
 }
@@ -81,6 +84,14 @@ export function resolveReserbaseServerConfig<
     || !isObject(config.dataSource)
     || typeof config.dataSource.isInitialized !== "boolean"
     || (
+      config.auth !== undefined
+      && (
+        !isObject(config.auth)
+        || typeof config.auth.issuerPath !== "string"
+        || typeof config.auth.handle !== "function"
+      )
+    )
+    || (
       config.operations !== undefined
       && !hasCompleteOperations(config.operations)
     )
@@ -112,6 +123,7 @@ export function resolveReserbaseServerConfig<
     publicMountPaths: createPublicMountPaths(config.publicMountPaths),
     cors: resolveCorsConfig(config.cors),
     rateLimit: resolveRateLimitConfig(config.rateLimit),
+    ...(config.auth === undefined ? {} : { auth: config.auth }),
     ...(config.decorateResponse === undefined
       ? {}
       : { decorateResponse: config.decorateResponse }),

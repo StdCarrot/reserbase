@@ -49,12 +49,16 @@ function invalidKey(): never {
   throw new TypeError("Protocol record key is invalid.");
 }
 
+function isValidKey(value: unknown, maximumLength: number): value is string {
+  return (
+    typeof value === "string"
+    && value.length > 0
+    && value.length <= maximumLength
+  );
+}
+
 function validateKey(value: string, maximumLength: number) {
-  if (
-    typeof value !== "string"
-    || value.length === 0
-    || value.length > maximumLength
-  ) {
+  if (!isValidKey(value, maximumLength)) {
     invalidKey();
   }
   return value;
@@ -441,46 +445,68 @@ async function upsertWithProtectionDomain(
   record: StoredProtocolRecord,
 ) {
   await withDataSourceWriteLock(dataSource, async () => {
-    const queryRunner = dataSource.createQueryRunner();
-    let transactionStarted = false;
-    try {
-      await queryRunner.connect();
-      await queryRunner.query("BEGIN IMMEDIATE");
-      transactionStarted = true;
-      const guardRepository = queryRunner.manager.getRepository<
-        ProtocolProtectionGuard
-      >(protocolProtectionGuardEntityName);
-      const recordRepository = queryRunner.manager.getRepository<
-        StoredProtocolRecord
-      >(protocolRecordEntityName);
-      const existingGuard = await guardRepository.findOneBy({
-        guardKey: protocolProtectionGuardKey,
-      });
-      if (existingGuard === null) {
-        if (await recordRepository.count() !== 0) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const queryRunner = dataSource.createQueryRunner();
+      let transactionStarted = false;
+      try {
+        await queryRunner.connect();
+        if (dataSource.options.type === "better-sqlite3") {
+          await queryRunner.query("BEGIN IMMEDIATE");
+        } else {
+          await queryRunner.startTransaction("SERIALIZABLE");
+        }
+        transactionStarted = true;
+        const guardRepository = queryRunner.manager.getRepository<
+          ProtocolProtectionGuard
+        >(protocolProtectionGuardEntityName);
+        const recordRepository = queryRunner.manager.getRepository<
+          StoredProtocolRecord
+        >(protocolRecordEntityName);
+        const existingGuard = await guardRepository.findOne({
+          where: { guardKey: protocolProtectionGuardKey },
+          ...(
+            dataSource.options.type === "better-sqlite3"
+              ? {}
+              : { lock: { mode: "pessimistic_write" as const } }
+          ),
+        });
+        if (existingGuard === null) {
+          if (await recordRepository.count() !== 0) {
+            persistenceFailure();
+          }
+          await guardRepository.insert({
+            guardKey: protocolProtectionGuardKey,
+            protectionKeyId: context.protectionKeyId,
+          });
+        } else if (existingGuard.protectionKeyId !== context.protectionKeyId) {
           persistenceFailure();
         }
-        await guardRepository.insert({
-          guardKey: protocolProtectionGuardKey,
-          protectionKeyId: context.protectionKeyId,
-        });
-      } else if (existingGuard.protectionKeyId !== context.protectionKeyId) {
-        persistenceFailure();
-      }
-      await recordRepository.upsert(record, ["model", "identifierKey"]);
-      await queryRunner.query("COMMIT");
-      transactionStarted = false;
-    } catch {
-      if (transactionStarted) {
-        try {
-          await queryRunner.query("ROLLBACK");
-        } catch {
-          // The public failure remains independent of rollback diagnostics.
+        await recordRepository.upsert(record, ["model", "identifierKey"]);
+        if (dataSource.options.type === "better-sqlite3") {
+          await queryRunner.query("COMMIT");
+        } else {
+          await queryRunner.commitTransaction();
         }
+        transactionStarted = false;
+        return;
+      } catch {
+        if (transactionStarted) {
+          try {
+            if (dataSource.options.type === "better-sqlite3") {
+              await queryRunner.query("ROLLBACK");
+            } else {
+              await queryRunner.rollbackTransaction();
+            }
+          } catch {
+            // The public failure remains independent of rollback diagnostics.
+          }
+        }
+        if (attempt === 2) {
+          persistenceFailure();
+        }
+      } finally {
+        await queryRunner.release();
       }
-      persistenceFailure();
-    } finally {
-      await queryRunner.release();
     }
   });
 }
@@ -493,37 +519,54 @@ async function mutateWithinProtectionDomain(
   ) => Promise<void>,
 ) {
   await withDataSourceWriteLock(dataSource, async () => {
-    const queryRunner = dataSource.createQueryRunner();
-    let transactionStarted = false;
-    try {
-      await queryRunner.connect();
-      await queryRunner.query("BEGIN IMMEDIATE");
-      transactionStarted = true;
-      const guardRepository = queryRunner.manager.getRepository<
-        ProtocolProtectionGuard
-      >(protocolProtectionGuardEntityName);
-      const recordRepository = queryRunner.manager.getRepository<
-        StoredProtocolRecord
-      >(protocolRecordEntityName);
-      await assertProtectionDomain(
-        guardRepository,
-        recordRepository,
-        context,
-      );
-      await mutation(recordRepository);
-      await queryRunner.query("COMMIT");
-      transactionStarted = false;
-    } catch {
-      if (transactionStarted) {
-        try {
-          await queryRunner.query("ROLLBACK");
-        } catch {
-          // The public failure remains independent of rollback diagnostics.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const queryRunner = dataSource.createQueryRunner();
+      let transactionStarted = false;
+      try {
+        await queryRunner.connect();
+        if (dataSource.options.type === "better-sqlite3") {
+          await queryRunner.query("BEGIN IMMEDIATE");
+        } else {
+          await queryRunner.startTransaction("SERIALIZABLE");
         }
+        transactionStarted = true;
+        const guardRepository = queryRunner.manager.getRepository<
+          ProtocolProtectionGuard
+        >(protocolProtectionGuardEntityName);
+        const recordRepository = queryRunner.manager.getRepository<
+          StoredProtocolRecord
+        >(protocolRecordEntityName);
+        await assertProtectionDomain(
+          guardRepository,
+          recordRepository,
+          context,
+        );
+        await mutation(recordRepository);
+        if (dataSource.options.type === "better-sqlite3") {
+          await queryRunner.query("COMMIT");
+        } else {
+          await queryRunner.commitTransaction();
+        }
+        transactionStarted = false;
+        return;
+      } catch {
+        if (transactionStarted) {
+          try {
+            if (dataSource.options.type === "better-sqlite3") {
+              await queryRunner.query("ROLLBACK");
+            } else {
+              await queryRunner.rollbackTransaction();
+            }
+          } catch {
+            // The public failure remains independent of rollback diagnostics.
+          }
+        }
+        if (attempt === 2) {
+          persistenceFailure();
+        }
+      } finally {
+        await queryRunner.release();
       }
-      persistenceFailure();
-    } finally {
-      await queryRunner.release();
     }
   });
 }
@@ -606,7 +649,10 @@ function createAdapter(
     },
     async find(id: string) {
       assertInitializedMetadata(dataSource);
-      const identifier = validateKey(id, maximumIdentifierLength);
+      if (!isValidKey(id, maximumIdentifierLength)) {
+        return undefined;
+      }
+      const identifier = id;
       const record = await findRecord(
         repository,
         guardRepository,
@@ -621,10 +667,10 @@ function createAdapter(
     },
     async findByUserCode(userCode: string) {
       assertInitializedMetadata(dataSource);
-      const validatedUserCode = validateKey(
-        userCode,
-        maximumIdentifierLength,
-      );
+      if (!isValidKey(userCode, maximumIdentifierLength)) {
+        return undefined;
+      }
+      const validatedUserCode = userCode;
       const record = await findRecord(
         repository,
         guardRepository,
@@ -644,7 +690,10 @@ function createAdapter(
     },
     async findByUid(uid: string) {
       assertInitializedMetadata(dataSource);
-      const validatedUid = validateKey(uid, maximumIdentifierLength);
+      if (!isValidKey(uid, maximumIdentifierLength)) {
+        return undefined;
+      }
+      const validatedUid = uid;
       const record = await findRecord(
         repository,
         guardRepository,

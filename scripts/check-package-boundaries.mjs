@@ -78,7 +78,7 @@ export const allowedWorkspaceDevDependencies = new Map([
   ["@reserbase/server", ["@reserbase/testing", "@reserbase/typeorm"]],
   ["@reserbase/next", []],
   ["@reserbase/admin", []],
-  ["@reserbase/auth", ["@reserbase/typeorm"]],
+  ["@reserbase/auth", ["@reserbase/testing", "@reserbase/typeorm"]],
   ["@reserbase/caldav", []],
   ["@reserbase/notifications", []],
   ["@reserbase/payments", []],

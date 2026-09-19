@@ -50,15 +50,20 @@ type CopyState = {
   userCode: string | undefined;
 };
 
-function invalidPayload(): never {
-  throw new TypeError("Protocol record payload cannot be persisted.");
+function invalidPayload(cause?: unknown): never {
+  throw new TypeError("Protocol record payload cannot be persisted.", {
+    ...(cause === undefined ? {} : { cause }),
+  });
 }
 
 function invalidStoredPayload(): never {
   throw new TypeError("Protocol record payload cannot be read.");
 }
 
-function copyPrimitive(value: unknown) {
+function copyPrimitive(
+  value: unknown,
+  path: readonly SensitivePathSegment[],
+) {
   if (
     value === null
     || typeof value === "string"
@@ -73,7 +78,9 @@ function copyPrimitive(value: unknown) {
   ) {
     return value;
   }
-  invalidPayload();
+  invalidPayload(new TypeError(
+    `Unsupported ${typeof value} value at ${JSON.stringify(path)}.`,
+  ));
 }
 
 function ownDataDescriptor(value: object, key: PropertyKey) {
@@ -203,18 +210,24 @@ function copyData(
     invalidPayload();
   }
   if (typeof value !== "object" || value === null) {
-    return copyPrimitive(value);
+    return copyPrimitive(value, path);
   }
   if (types.isProxy(value)) {
     invalidPayload();
   }
   if (state.seen.has(value)) {
-    invalidPayload();
+    invalidPayload(new TypeError(
+      `Circular object reference at ${JSON.stringify(path)}.`,
+    ));
   }
   state.seen.add(value);
-  return Array.isArray(value)
-    ? copyArray(value, state, depth, path)
-    : copyObject(value, state, depth, path, root);
+  try {
+    return Array.isArray(value)
+      ? copyArray(value, state, depth, path)
+      : copyObject(value, state, depth, path, root);
+  } finally {
+    state.seen.delete(value);
+  }
 }
 
 function copyProtocolPayload(payload: unknown) {
@@ -391,8 +404,8 @@ export function prepareProtocolPayload(
       uid: prepared.uid,
       userCode: prepared.userCode,
     };
-  } catch {
-    invalidPayload();
+  } catch (error) {
+    invalidPayload(error);
   }
 }
 

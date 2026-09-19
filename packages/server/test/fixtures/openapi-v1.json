@@ -6825,6 +6825,666 @@
           "CX-10"
         ]
       }
+    },
+    "/system/oauth-clients": {
+      "get": {
+        "operationId": "oauthClient.list",
+        "tags": [
+          "oauthClient"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The oauthClient.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-09"
+        ]
+      },
+      "post": {
+        "operationId": "oauthClient.create",
+        "tags": [
+          "oauthClient"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "clientId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "clientType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "redirectUris": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "grantTypes": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  },
+                  "scopes": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "clientId",
+                  "clientType",
+                  "redirectUris",
+                  "grantTypes",
+                  "scopes"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The oauthClient.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-09"
+        ]
+      }
+    },
+    "/system/oauth-clients/{clientId}": {
+      "delete": {
+        "operationId": "oauthClient.revoke",
+        "tags": [
+          "oauthClient"
+        ],
+        "parameters": [
+          {
+            "name": "clientId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-09"
+        ]
+      }
+    },
+    "/system/signing-keys": {
+      "get": {
+        "operationId": "signingKey.list",
+        "tags": [
+          "signingKey"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The signingKey.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-09"
+        ]
+      }
+    },
+    "/system/signing-keys/rotate": {
+      "post": {
+        "operationId": "signingKey.rotate",
+        "tags": [
+          "signingKey"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "overlapSeconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "overlapSeconds"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The signingKey.rotate operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-09"
+        ]
+      }
+    },
+    "/system/signing-keys/{keyId}": {
+      "delete": {
+        "operationId": "signingKey.revoke",
+        "tags": [
+          "signingKey"
+        ],
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-09"
+        ]
+      }
+    },
+    "/system/external-identities": {
+      "get": {
+        "operationId": "externalIdentity.list",
+        "tags": [
+          "externalIdentity"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The externalIdentity.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-09"
+        ]
+      },
+      "post": {
+        "operationId": "externalIdentity.link",
+        "tags": [
+          "externalIdentity"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "issuer": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "subject": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "principalId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "issuer",
+                  "subject",
+                  "principalId"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The externalIdentity.link operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-09"
+        ]
+      }
+    },
+    "/system/external-identities/{externalIdentityId}": {
+      "delete": {
+        "operationId": "externalIdentity.revoke",
+        "tags": [
+          "externalIdentity"
+        ],
+        "parameters": [
+          {
+            "name": "externalIdentityId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": false,
+        "x-reserbase-scenarios": [
+          "CX-09"
+        ]
+      }
     }
   },
   "components": {
@@ -6875,8 +7535,12 @@
     "reserbase.catalog.manage",
     "reserbase.catalog.publish",
     "reserbase.catalog.read",
+    "reserbase.external-identity.manage",
+    "reserbase.external-identity.read",
     "reserbase.membership.manage",
     "reserbase.membership.read",
+    "reserbase.oauth-client.manage",
+    "reserbase.oauth-client.read",
     "reserbase.occurrence.manage",
     "reserbase.occurrence.read",
     "reserbase.organization.manage",
@@ -6887,6 +7551,8 @@
     "reserbase.schedule.read",
     "reserbase.scope.manage",
     "reserbase.scope.read",
+    "reserbase.signing-key.manage",
+    "reserbase.signing-key.read",
     "reserbase.system-organization.manage",
     "reserbase.system-organization.read",
     "reserbase.waitlist.join",

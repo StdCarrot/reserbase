@@ -1,0 +1,324 @@
+import {
+  randomBytes,
+} from "node:crypto";
+
+import type { ClientMetadata } from "oidc-provider";
+import { IsNull, type DataSource, type EntityManager } from "typeorm";
+
+import {
+  createCredentialProtectionContext,
+  protectCredential,
+  unprotectCredential,
+} from "../credentials/credential-protection.js";
+import {
+  hashPassword,
+  verifyPassword,
+} from "../credentials/password.js";
+
+const oauthClientEntityName = "ReserbaseOAuthClient";
+const clientIdPattern = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,63}$/u;
+const scopePattern = /^[A-Za-z][A-Za-z0-9:._-]{0,127}$/u;
+const allowedGrantTypes = new Set([
+  "authorization_code",
+  "refresh_token",
+  "client_credentials",
+]);
+
+type OAuthClientRow = {
+  clientId: string;
+  clientType: "PUBLIC" | "CONFIDENTIAL";
+  redirectUris: string;
+  grantTypes: string;
+  scopes: string;
+  clientSecretHash: string | null;
+  protectedClientSecret: string | null;
+  protectionKeyId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  revokedAt: Date | null;
+};
+
+export type OAuthClientRegistration = Readonly<{
+  clientId: string;
+  clientType: "PUBLIC" | "CONFIDENTIAL";
+  redirectUris: readonly string[];
+  grantTypes: readonly (
+    | "authorization_code"
+    | "refresh_token"
+    | "client_credentials"
+  )[];
+  scopes: readonly string[];
+}>;
+
+async function databaseTime(manager: EntityManager) {
+  const query = manager.connection.options.type === "mysql"
+    ? "SELECT ROUND(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000) AS value"
+    : manager.connection.options.type === "postgres"
+      ? `SELECT CURRENT_TIMESTAMP AS "value"`
+      : "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS value";
+  const rows = await manager.query(query) as Array<{ value: unknown }>;
+  if (manager.connection.options.type === "mysql") {
+    const milliseconds = Number(rows[0]?.value);
+    if (!Number.isSafeInteger(milliseconds)) {
+      throw new TypeError("Database time is invalid.");
+    }
+    return new Date(milliseconds);
+  }
+  const value = rows[0]?.value;
+  const date = value instanceof Date ? value : new Date(String(value));
+  if (Number.isNaN(date.getTime())) {
+    throw new TypeError("Database time is invalid.");
+  }
+  return date;
+}
+
+function snapshotStrings(
+  values: readonly string[],
+  label: string,
+  validate: (value: string) => boolean,
+  maximum = 64,
+) {
+  if (
+    !Array.isArray(values)
+    || values.length > maximum
+    || values.some((value) => typeof value !== "string" || !validate(value))
+    || new Set(values).size !== values.length
+  ) {
+    throw new TypeError(`${label} are invalid.`);
+  }
+  return Object.freeze([...values]);
+}
+
+function validateRedirectUri(value: string) {
+  try {
+    const url = new URL(value);
+    return (
+      url.href === value
+      && url.hash === ""
+      && (
+        url.protocol === "https:"
+        || (
+          url.protocol === "http:"
+          && (url.hostname === "127.0.0.1" || url.hostname === "localhost")
+        )
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function parseArray(value: string, label: string) {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (
+      !Array.isArray(parsed)
+      || parsed.some((entry) => typeof entry !== "string")
+    ) {
+      throw new TypeError();
+    }
+    return Object.freeze([...parsed] as string[]);
+  } catch (error) {
+    throw new TypeError(`Stored OAuth ${label} are invalid.`, {
+      cause: error,
+    });
+  }
+}
+
+export function createOAuthClientRegistry(options: Readonly<{
+  credentialProtectionKey: Uint8Array;
+  dataSource: DataSource;
+}>) {
+  const protection = createCredentialProtectionContext(
+    options.credentialProtectionKey,
+  );
+
+  async function activeRow(clientId: string) {
+    return options.dataSource.getRepository<OAuthClientRow>(
+      oauthClientEntityName,
+    ).findOne({
+      where: { clientId, revokedAt: IsNull() },
+    });
+  }
+
+  return Object.freeze({
+    async list() {
+      const rows = await options.dataSource.getRepository<OAuthClientRow>(
+        oauthClientEntityName,
+      ).find({ order: { clientId: "ASC" } });
+      return Object.freeze(rows.map((row) => Object.freeze({
+        clientId: row.clientId,
+        clientType: row.clientType,
+        redirectUris: parseArray(row.redirectUris, "redirect URIs"),
+        grantTypes: parseArray(row.grantTypes, "grant types"),
+        scopes: parseArray(row.scopes, "scopes"),
+        createdAt: new Date(row.createdAt).toISOString(),
+        updatedAt: new Date(row.updatedAt).toISOString(),
+        revokedAt: row.revokedAt === null
+          ? null
+          : new Date(row.revokedAt).toISOString(),
+      })));
+    },
+
+    async register(input: OAuthClientRegistration) {
+      if (!clientIdPattern.test(input.clientId)) {
+        throw new TypeError("OAuth client identifier is invalid.");
+      }
+      if (input.clientType !== "PUBLIC" && input.clientType !== "CONFIDENTIAL") {
+        throw new TypeError("OAuth client type is invalid.");
+      }
+      const redirectUris = snapshotStrings(
+        input.redirectUris,
+        "OAuth redirect URIs",
+        validateRedirectUri,
+        32,
+      );
+      const grantTypes = snapshotStrings(
+        input.grantTypes,
+        "OAuth grant types",
+        (value) => allowedGrantTypes.has(value),
+        3,
+      );
+      const scopes = snapshotStrings(
+        input.scopes,
+        "OAuth scopes",
+        (value) => scopePattern.test(value),
+      );
+      if (
+        grantTypes.length === 0
+        || scopes.length === 0
+        || (
+          grantTypes.includes("authorization_code")
+          && redirectUris.length === 0
+        )
+        || (
+          grantTypes.includes("client_credentials")
+          && input.clientType !== "CONFIDENTIAL"
+        )
+        || (
+          input.clientType === "PUBLIC"
+          && grantTypes.includes("client_credentials")
+        )
+      ) {
+        throw new TypeError("OAuth client grant configuration is invalid.");
+      }
+      const clientSecret = input.clientType === "CONFIDENTIAL"
+        ? randomBytes(32).toString("base64url")
+        : undefined;
+      const clientSecretHash = clientSecret === undefined
+        ? null
+        : await hashPassword(clientSecret);
+      const protectedClientSecret = clientSecret === undefined
+        ? null
+        : protectCredential(
+            protection,
+            "oauth-client-secret",
+            input.clientId,
+            Buffer.from(clientSecret, "utf8"),
+          );
+      await options.dataSource.transaction(async (manager) => {
+        const now = await databaseTime(manager);
+        await manager.getRepository<OAuthClientRow>(oauthClientEntityName)
+          .insert({
+            clientId: input.clientId,
+            clientType: input.clientType,
+            redirectUris: JSON.stringify(redirectUris),
+            grantTypes: JSON.stringify(grantTypes),
+            scopes: JSON.stringify(scopes),
+            clientSecretHash,
+            protectedClientSecret,
+            protectionKeyId: clientSecret === undefined
+              ? null
+              : protection.protectionKeyId,
+            createdAt: now,
+            updatedAt: now,
+            revokedAt: null,
+          });
+      });
+      return Object.freeze({
+        clientId: input.clientId,
+        ...(clientSecret === undefined ? {} : { clientSecret }),
+      });
+    },
+
+    async resolveRedirectUri(clientId: string, redirectUri: string) {
+      const row = await activeRow(clientId);
+      if (
+        row === null
+        || !parseArray(row.redirectUris, "redirect URIs").includes(redirectUri)
+      ) {
+        throw new TypeError("Redirect URI is not registered for this client.");
+      }
+      return redirectUri;
+    },
+
+    async verifyClientSecret(clientId: string, clientSecret: string) {
+      const row = await activeRow(clientId);
+      return row?.clientSecretHash === null || row?.clientSecretHash === undefined
+        ? false
+        : verifyPassword(row.clientSecretHash, clientSecret);
+    },
+
+    async revoke(clientId: string) {
+      await options.dataSource.transaction(async (manager) => {
+        const now = await databaseTime(manager);
+        await manager.getRepository<OAuthClientRow>(oauthClientEntityName)
+          .update({ clientId, revokedAt: IsNull() }, {
+            protectedClientSecret: null,
+            protectionKeyId: null,
+            revokedAt: now,
+            updatedAt: now,
+          });
+      });
+    },
+
+    async loadProviderClients(): Promise<readonly ClientMetadata[]> {
+      const rows = await options.dataSource.getRepository<OAuthClientRow>(
+        oauthClientEntityName,
+      ).find({
+        where: { revokedAt: IsNull() },
+        order: { clientId: "ASC" },
+      });
+      return Object.freeze(rows.map((row) => {
+        const redirectUris = parseArray(row.redirectUris, "redirect URIs");
+        const grantTypes = parseArray(row.grantTypes, "grant types");
+        const scopes = parseArray(row.scopes, "scopes");
+        let clientSecret: string | undefined;
+        if (
+          row.protectedClientSecret !== null
+          && row.protectionKeyId !== null
+        ) {
+          const plaintext = unprotectCredential(
+            protection,
+            "oauth-client-secret",
+            row.clientId,
+            row.protectionKeyId,
+            row.protectedClientSecret,
+          );
+          clientSecret = plaintext.toString("utf8");
+          plaintext.fill(0);
+        }
+        return {
+          client_id: row.clientId,
+          redirect_uris: [...redirectUris],
+          grant_types: [...grantTypes],
+          response_types: grantTypes.includes("authorization_code")
+            ? ["code"] as const
+            : [],
+          token_endpoint_auth_method: row.clientType === "PUBLIC"
+            ? "none" as const
+            : "client_secret_basic" as const,
+          ...(clientSecret === undefined
+            ? {}
+            : { client_secret: clientSecret }),
+          id_token_signed_response_alg: "ES256" as const,
+          scope: scopes.join(" "),
+        } satisfies ClientMetadata;
+      }));
+    },
+  });
+}
+
+export type OAuthClientRegistry = ReturnType<
+  typeof createOAuthClientRegistry
+>;

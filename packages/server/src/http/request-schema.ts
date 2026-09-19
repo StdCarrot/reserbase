@@ -15,6 +15,7 @@ const INTEGER_FIELDS = new Set([
   "durationMinutes",
   "intervalWeeks",
   "limit",
+  "overlapSeconds",
   "partySize",
   "quantity",
 ]);
@@ -22,6 +23,7 @@ const ARRAY_FIELDS = new Set([
   "additionalScopeNodeIds",
   "assignedScopeNodeIds",
   "byWeekday",
+  "grantTypes",
   "exclusionRecurrenceIds",
   "occurrenceIds",
   "participantIds",
@@ -29,6 +31,8 @@ const ARRAY_FIELDS = new Set([
   "resourceIds",
   "resourceSelections",
   "roles",
+  "redirectUris",
+  "scopes",
 ]);
 const UNCONSTRAINED_JSON_FIELDS = new Set([
   "capacityState",

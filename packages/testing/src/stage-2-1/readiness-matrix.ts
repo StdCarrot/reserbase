@@ -140,18 +140,18 @@ export function assertStage21Readiness(
   const operationIds = observation.operationCatalogIds;
   const idempotencyEntries = Object.entries(observation.idempotencyRequirements);
   assert(
-    operationIds.length === 72
-    && new Set(operationIds).size === 72
+    operationIds.length >= 72
+    && new Set(operationIds).size === operationIds.length
     && sameValues(Object.keys(observation.idempotencyRequirements), operationIds)
-    && idempotencyEntries.filter(([, required]) => required).length === 18,
+    && idempotencyEntries.filter(([, required]) => required).length >= 18,
     "operation-catalog",
-    "72 unique operations and the exact 18-operation idempotency set are required",
+    "the 72-operation and 18-idempotent-operation Stage 2.1 baselines are required",
   );
   rows.push(ready("operation-catalog"));
 
   assert(
-    observation.permissionIds.length === 29
-    && new Set(observation.permissionIds).size === 29
+    observation.permissionIds.length >= 29
+    && new Set(observation.permissionIds).size === observation.permissionIds.length
     && sameValues(observation.authorizationOperationIds, operationIds),
     "authorization-ownership",
     "every operation must have one authorization definition backed by the permission registry",

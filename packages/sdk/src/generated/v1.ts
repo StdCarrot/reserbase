@@ -111,6 +111,21 @@ export const CORE_OPERATIONS = Object.freeze([
     path: "/booking-series/{bookingSeriesId}/split-forward"
   },
   {
+    operationId: "externalIdentity.link",
+    method: "POST",
+    path: "/system/external-identities"
+  },
+  {
+    operationId: "externalIdentity.list",
+    method: "GET",
+    path: "/system/external-identities"
+  },
+  {
+    operationId: "externalIdentity.revoke",
+    method: "DELETE",
+    path: "/system/external-identities/{externalIdentityId}"
+  },
+  {
     operationId: "membership.create",
     method: "POST",
     path: "/memberships"
@@ -134,6 +149,21 @@ export const CORE_OPERATIONS = Object.freeze([
     operationId: "membership.update",
     method: "PATCH",
     path: "/memberships/{membershipId}"
+  },
+  {
+    operationId: "oauthClient.create",
+    method: "POST",
+    path: "/system/oauth-clients"
+  },
+  {
+    operationId: "oauthClient.list",
+    method: "GET",
+    path: "/system/oauth-clients"
+  },
+  {
+    operationId: "oauthClient.revoke",
+    method: "DELETE",
+    path: "/system/oauth-clients/{clientId}"
   },
   {
     operationId: "occurrence.create",
@@ -326,6 +356,21 @@ export const CORE_OPERATIONS = Object.freeze([
     path: "/service-offerings/{serviceOfferingId}"
   },
   {
+    operationId: "signingKey.list",
+    method: "GET",
+    path: "/system/signing-keys"
+  },
+  {
+    operationId: "signingKey.revoke",
+    method: "DELETE",
+    path: "/system/signing-keys/{keyId}"
+  },
+  {
+    operationId: "signingKey.rotate",
+    method: "POST",
+    path: "/system/signing-keys/rotate"
+  },
+  {
     operationId: "systemOrganization.create",
     method: "POST",
     path: "/system/organizations"
@@ -398,11 +443,17 @@ export type CoreOperationId = "audit.list"
   | "bookingSeries.editWhole"
   | "bookingSeries.read"
   | "bookingSeries.splitForward"
+  | "externalIdentity.link"
+  | "externalIdentity.list"
+  | "externalIdentity.revoke"
   | "membership.create"
   | "membership.deactivate"
   | "membership.list"
   | "membership.read"
   | "membership.update"
+  | "oauthClient.create"
+  | "oauthClient.list"
+  | "oauthClient.revoke"
   | "occurrence.create"
   | "occurrence.deactivate"
   | "occurrence.list"
@@ -441,6 +492,9 @@ export type CoreOperationId = "audit.list"
   | "serviceOffering.list"
   | "serviceOffering.read"
   | "serviceOffering.update"
+  | "signingKey.list"
+  | "signingKey.revoke"
+  | "signingKey.rotate"
   | "systemOrganization.create"
   | "systemOrganization.deactivate"
   | "systemOrganization.list"
@@ -666,6 +720,18 @@ export class ReserbaseClient {
     return this.invoke("bookingSeries.splitForward", input);
   }
 
+  externalIdentityLink(input: OperationInput = {}) {
+    return this.invoke("externalIdentity.link", input);
+  }
+
+  externalIdentityList(input: OperationInput = {}) {
+    return this.invoke("externalIdentity.list", input);
+  }
+
+  externalIdentityRevoke(input: OperationInput = {}) {
+    return this.invoke("externalIdentity.revoke", input);
+  }
+
   membershipCreate(input: OperationInput = {}) {
     return this.invoke("membership.create", input);
   }
@@ -684,6 +750,18 @@ export class ReserbaseClient {
 
   membershipUpdate(input: OperationInput = {}) {
     return this.invoke("membership.update", input);
+  }
+
+  oauthClientCreate(input: OperationInput = {}) {
+    return this.invoke("oauthClient.create", input);
+  }
+
+  oauthClientList(input: OperationInput = {}) {
+    return this.invoke("oauthClient.list", input);
+  }
+
+  oauthClientRevoke(input: OperationInput = {}) {
+    return this.invoke("oauthClient.revoke", input);
   }
 
   occurrenceCreate(input: OperationInput = {}) {
@@ -836,6 +914,18 @@ export class ReserbaseClient {
 
   serviceOfferingUpdate(input: OperationInput = {}) {
     return this.invoke("serviceOffering.update", input);
+  }
+
+  signingKeyList(input: OperationInput = {}) {
+    return this.invoke("signingKey.list", input);
+  }
+
+  signingKeyRevoke(input: OperationInput = {}) {
+    return this.invoke("signingKey.revoke", input);
+  }
+
+  signingKeyRotate(input: OperationInput = {}) {
+    return this.invoke("signingKey.rotate", input);
   }
 
   systemOrganizationCreate(input: OperationInput = {}) {

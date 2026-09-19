@@ -966,6 +966,38 @@ describe("oidc-provider TypeORM adapter contract", () => {
     await expect(session.find("session-1")).resolves.toEqual({ uid: "uid-1" });
   });
 
+  test("persists repeated non-circular object references as JSON data", async () => {
+    const adapter = adapterFactory("Interaction");
+    const shared = { name: "shared-consent-detail" };
+    const payload = {
+      extra: {
+        first: shared,
+        second: shared,
+      },
+    };
+
+    await adapter.upsert("shared-reference", payload, 60);
+
+    await expect(adapter.find("shared-reference")).resolves.toEqual({
+      extra: {
+        first: { name: "shared-consent-detail" },
+        second: { name: "shared-consent-detail" },
+      },
+    });
+  });
+
+  test("treats malformed public lookup values as cache misses", async () => {
+    const accessToken = adapterFactory("AccessToken");
+    const deviceCode = adapterFactory("DeviceCode");
+    const session = adapterFactory("Session");
+    const oversized = "x".repeat(256);
+
+    await expect(accessToken.find(oversized)).resolves.toBeUndefined();
+    await expect(deviceCode.findByUserCode(oversized))
+      .resolves.toBeUndefined();
+    await expect(session.findByUid(oversized)).resolves.toBeUndefined();
+  });
+
   test("rejects unsafe or oversized payloads without exposing their values", async () => {
     const adapter = adapterFactory("AccessToken");
     const sensitiveValue = "sensitive-payload-marker";

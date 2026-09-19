@@ -82,6 +82,15 @@ const EXPECTED_OPERATION_IDS = [
   "waitlist.listManaged",
   "audit.list",
   "audit.read",
+  "oauthClient.list",
+  "oauthClient.create",
+  "oauthClient.revoke",
+  "signingKey.list",
+  "signingKey.rotate",
+  "signingKey.revoke",
+  "externalIdentity.list",
+  "externalIdentity.link",
+  "externalIdentity.revoke",
 ] as const;
 
 const REQUIRED_IDEMPOTENCY_IDS = new Set<string>([
@@ -103,6 +112,12 @@ const REQUIRED_IDEMPOTENCY_IDS = new Set<string>([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
+  "oauthClient.create",
+  "oauthClient.revoke",
+  "signingKey.rotate",
+  "signingKey.revoke",
+  "externalIdentity.link",
+  "externalIdentity.revoke",
 ]);
 
 const EXPECTED_IDEMPOTENCY_MAP = Object.freeze(Object.fromEntries(
@@ -134,6 +149,9 @@ const FAMILY_SCENARIOS = {
   bookingSeries: ["AC-02", "AC-05"],
   waitlist: ["MU-05", "AC-04"],
   audit: ["MR-04", "CX-01", "CX-10"],
+  oauthClient: ["CX-09"],
+  signingKey: ["CX-09"],
+  externalIdentity: ["CX-09"],
 } as const;
 
 const ANONYMOUS_OPERATION_IDS = new Set<string>([
@@ -370,6 +388,15 @@ const EXPECTED_ERROR_CODE_MAP = {
   "waitlist.listManaged": ORGANIZATION_ERRORS,
   "audit.list": ORGANIZATION_ERRORS,
   "audit.read": TENANT_TARGET_ERRORS,
+  "oauthClient.list": AUTH_ERRORS,
+  "oauthClient.create": SYSTEM_MUTATION_ERRORS,
+  "oauthClient.revoke": SYSTEM_MUTATION_ERRORS,
+  "signingKey.list": AUTH_ERRORS,
+  "signingKey.rotate": SYSTEM_MUTATION_ERRORS,
+  "signingKey.revoke": SYSTEM_MUTATION_ERRORS,
+  "externalIdentity.list": AUTH_ERRORS,
+  "externalIdentity.link": SYSTEM_MUTATION_ERRORS,
+  "externalIdentity.revoke": SYSTEM_MUTATION_ERRORS,
 } as const satisfies Record<
   (typeof EXPECTED_OPERATION_IDS)[number],
   readonly string[]
@@ -403,24 +430,24 @@ function validDefinitionInput() {
 }
 
 describe("core public operation catalog", () => {
-  test("publishes the exact 72 stable operation identifiers", () => {
+  test("publishes the exact stable operation identifiers", () => {
     expect(CORE_OPERATION_IDS).toEqual(EXPECTED_OPERATION_IDS);
     expect(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId))
       .toEqual(EXPECTED_OPERATION_IDS);
-    expect(new Set(CORE_OPERATION_IDS).size).toBe(72);
+    expect(new Set(CORE_OPERATION_IDS).size).toBe(81);
     expect(Object.isFrozen(CORE_OPERATION_IDS)).toBe(true);
     expect(Object.isFrozen(CORE_OPERATION_CATALOG)).toBe(true);
   });
 
-  test("publishes the complete closed 72-entry idempotency truth map", () => {
+  test("publishes the complete closed idempotency truth map", () => {
     expect(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS)
       .toEqual(EXPECTED_IDEMPOTENCY_MAP);
     expect(Object.keys(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
       .toEqual(EXPECTED_OPERATION_IDS);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
-      .toHaveLength(72);
+      .toHaveLength(81);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS)
-      .filter(Boolean)).toHaveLength(18);
+      .filter(Boolean)).toHaveLength(24);
 
     for (const operation of CORE_OPERATION_CATALOG) {
       expect(operation.idempotencyRequired)
@@ -451,7 +478,10 @@ describe("core public operation catalog", () => {
       expect(operation.organizationContextRequired)
         .toBe(
           !operation.operationId.startsWith("systemOrganization.")
-          && !operation.operationId.startsWith("audit."),
+          && !operation.operationId.startsWith("audit.")
+          && !operation.operationId.startsWith("oauthClient.")
+          && !operation.operationId.startsWith("signingKey.")
+          && !operation.operationId.startsWith("externalIdentity."),
         );
       expect(operation.authorization.alternatives.length).toBeGreaterThan(0);
       expect(successCategories.has(operation.success)).toBe(true);

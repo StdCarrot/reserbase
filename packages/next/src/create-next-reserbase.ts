@@ -5,8 +5,10 @@ import type {
 import type { NextRequestContextConfig } from "./request-context.js";
 import {
   createNextRouteHandlers,
+  type NextRouteHandlers,
   type RouteHandler,
 } from "./route-handlers.js";
+import { createNextAuthRouteHandlers } from "./auth-route-handlers.js";
 
 export type { RouteHandler } from "./route-handlers.js";
 
@@ -25,6 +27,7 @@ export interface NextReserbaseInstance {
   readonly DELETE: RouteHandler;
   readonly HEAD: RouteHandler;
   readonly OPTIONS: RouteHandler;
+  readonly authRouteHandlers?: NextRouteHandlers;
   isApiRequest(request: Request): boolean;
 }
 
@@ -55,11 +58,15 @@ export function createNextReserbase(
       ? {}
       : { requestContext: config.requestContext }),
   });
+  const authRouteHandlers = server.authRoutes === undefined
+    ? undefined
+    : createNextAuthRouteHandlers(server);
 
   return Object.freeze({
     server,
     publicMountPaths: server.publicMountPaths,
     ...handlers,
+    ...(authRouteHandlers === undefined ? {} : { authRouteHandlers }),
     isApiRequest(request: Request) {
       const pathname = new URL(request.url).pathname;
       const apiPath = server.publicMountPaths.apiPath;

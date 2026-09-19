@@ -9,6 +9,10 @@ import type { PublicMountPaths } from "./public-mount-paths.js";
 import type { ExtensionRegistry } from "./extensions/extension-registry.js";
 import { createTypeOrmRateLimitRepository } from "@reserbase/typeorm";
 import { createRestRouter } from "./http/rest-router.js";
+import {
+  createAuthProtocolRoutes,
+  type AuthProtocolRoutes,
+} from "./auth/auth-routes.js";
 
 export interface ReserbaseServerInstance<
   TDataSource extends ReserbaseDataSource = ReserbaseDataSource,
@@ -19,6 +23,7 @@ export interface ReserbaseServerInstance<
   readonly operations?: AuthorizedCoreOperationServices;
   readonly extensionRegistry?: ExtensionRegistry;
   readonly publicMountPaths: PublicMountPaths;
+  readonly authRoutes?: AuthProtocolRoutes;
   handle(request: Request): Promise<Response>;
 }
 
@@ -77,6 +82,11 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       throw new TypeError(INVALID_INITIALIZER_RESULT);
     }
   };
+  const rateLimit = {
+    ...config.rateLimit,
+    store: config.rateLimit.store
+      ?? createTypeOrmRateLimitRepository(config.dataSource as never),
+  } as const;
   const restRouter = config.operations === undefined
       && config.extensionRegistry === undefined
     ? undefined
@@ -88,12 +98,16 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
           : { extensionRegistry: config.extensionRegistry }),
         publicMountPaths: config.publicMountPaths,
         cors: config.cors,
-        rateLimit: {
-          ...config.rateLimit,
-          store: config.rateLimit.store
-            ?? createTypeOrmRateLimitRepository(config.dataSource as never),
-        },
+        rateLimit,
         initializeDataSource,
+      });
+  const authRoutes = config.auth === undefined
+    ? undefined
+    : createAuthProtocolRoutes({
+        config: config.auth,
+        initializeDataSource,
+        rateLimit,
+        resolveRequestContext: config.core.resolveRequestContext,
       });
 
   return Object.freeze({
@@ -107,6 +121,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     ...(config.extensionRegistry === undefined
       ? {}
       : { extensionRegistry: config.extensionRegistry }),
+    ...(authRoutes === undefined ? {} : { authRoutes }),
     async handle(request: Request) {
       const pathname = new URL(request.url).pathname;
       const isDavRequest = isDavPath(
@@ -115,6 +130,11 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       )
         && DAV_METHODS.has(request.method);
       const isHealthRequest = pathname === "/api/reserbase/health";
+
+      if (authRoutes !== undefined) {
+        const response = await authRoutes.handle(request);
+        if (response !== null) return decorate(response);
+      }
 
       if (restRouter !== undefined) {
         const response = await restRouter.handle(request);

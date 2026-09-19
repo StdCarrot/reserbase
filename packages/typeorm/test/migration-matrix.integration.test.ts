@@ -161,6 +161,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000011",
       "0000000000012",
       "0000000000013",
+      "0000000000014",
     ]
     : [
       "0000000000001",
@@ -175,6 +176,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000011",
       "0000000000012",
       "0000000000013",
+      "0000000000014",
     ];
 }
 
@@ -1191,6 +1193,155 @@ describe("empty-database migration matrix", () => {
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
       await expect(
         dataSource.getRepository("ReserbasePrincipalCredential").count(),
+      ).resolves.toBe(0);
+    } finally {
+      try {
+        if (dataSource?.isInitialized) await dataSource.destroy();
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
+  test.each<MatrixDialect>([
+    "postgres",
+    "mysql-database",
+    "mysql-prefix",
+    "sqlite",
+  ])("applies and reverses %s migration 14 protocol configuration", async (dialect) => {
+    const fixture = await createDatabaseFixture(fixtureDialect(dialect));
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    );
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000013",
+        ),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await seedMigrationTenState(dataSource, dialect);
+      const stateBeforeMigrationFourteen = await migrationTenState(
+        dataSource,
+        dialect,
+      );
+      await dataSource.destroy();
+
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000014",
+        ),
+      });
+      await dataSource.initialize();
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      for (const tableName of [
+        "protocol_protection_guard",
+        "protocol_record",
+        "oauth_client",
+        "oauth_signing_key",
+        "external_identity",
+        "external_identity_transaction",
+      ]) {
+        await expect(namespacedTableExists(
+          dataSource,
+          namespace,
+          tableName,
+        )).resolves.toBe(true);
+      }
+
+      const now = new Date("2026-07-23T12:00:00.000Z");
+      await dataSource.getRepository("ReserbaseOAuthClient").insert({
+        clientId: "migration-14-client",
+        clientType: "CONFIDENTIAL",
+        redirectUris: "[]",
+        grantTypes: '["client_credentials"]',
+        scopes: '["api:read"]',
+        clientSecretHash: "$argon2id$redacted",
+        protectedClientSecret: "protected-client-secret",
+        protectionKeyId: "protection-key",
+        createdAt: now,
+        updatedAt: now,
+        revokedAt: null,
+      });
+      await dataSource.getRepository("ReserbaseOAuthSigningKey").insert({
+        keyId: "migration-14-signing-key",
+        publicJwk: '{"kty":"EC"}',
+        protectedPrivateJwk: "protected-private-key",
+        protectionKeyId: "protection-key",
+        createdAt: now,
+        activatedAt: now,
+        retireAfter: null,
+        revokedAt: null,
+      });
+      await dataSource.getRepository("ReserbaseExternalIdentity").insert({
+        externalIdentityId: "migration-14-external",
+        issuer: "https://issuer.example.test",
+        subjectKey: "subject-key",
+        principalId: "system-records-principal",
+        createdAt: now,
+        revokedAt: null,
+      });
+      await dataSource.getRepository(
+        "ReserbaseExternalIdentityTransaction",
+      ).insert({
+        transactionId: "migration-14-transaction",
+        stateKey: "state-key",
+        nonceKey: "nonce-key",
+        providerId: "provider",
+        redirectUri: "https://client.example.test/callback",
+        createdAt: now,
+        expiresAt: new Date("2026-07-23T12:10:00.000Z"),
+        consumedAt: null,
+      });
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationFourteen,
+      );
+
+      await dataSource.undoLastMigration();
+      for (const tableName of [
+        "oauth_client",
+        "oauth_signing_key",
+        "external_identity",
+        "external_identity_transaction",
+      ]) {
+        await expect(namespacedTableExists(
+          dataSource,
+          namespace,
+          tableName,
+        )).resolves.toBe(false);
+      }
+      for (const tableName of [
+        "protocol_protection_guard",
+        "protocol_record",
+      ]) {
+        await expect(namespacedTableExists(
+          dataSource,
+          namespace,
+          tableName,
+        )).resolves.toBe(dialect === "sqlite");
+      }
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "principal_credential",
+      )).resolves.toBe(true);
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationFourteen,
+      );
+
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(
+        dataSource.getRepository("ReserbaseOAuthClient").count(),
       ).resolves.toBe(0);
     } finally {
       try {

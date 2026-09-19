@@ -466,6 +466,15 @@ export const CORE_OPERATION_IDS = Object.freeze([
   "waitlist.listManaged",
   "audit.list",
   "audit.read",
+  "oauthClient.list",
+  "oauthClient.create",
+  "oauthClient.revoke",
+  "signingKey.list",
+  "signingKey.rotate",
+  "signingKey.revoke",
+  "externalIdentity.list",
+  "externalIdentity.link",
+  "externalIdentity.revoke",
 ] as const);
 
 export type CoreOperationId = (typeof CORE_OPERATION_IDS)[number];
@@ -489,6 +498,12 @@ const REQUIRED_IDEMPOTENCY_OPERATION_IDS = Object.freeze([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
+  "oauthClient.create",
+  "oauthClient.revoke",
+  "signingKey.rotate",
+  "signingKey.revoke",
+  "externalIdentity.link",
+  "externalIdentity.revoke",
 ] as const satisfies readonly CoreOperationId[]);
 const REQUIRED_IDEMPOTENCY_OPERATION_ID_SET = new Set<string>(
   REQUIRED_IDEMPOTENCY_OPERATION_IDS,
@@ -532,6 +547,9 @@ const FAMILY_SCENARIOS = {
   bookingSeries: ["AC-02", "AC-05"],
   waitlist: ["MU-05", "AC-04"],
   audit: ["MR-04", "CX-01", "CX-10"],
+  oauthClient: ["CX-09"],
+  signingKey: ["CX-09"],
+  externalIdentity: ["CX-09"],
 } as const;
 
 type CoreOperationFamily = keyof typeof FAMILY_SCENARIOS;
@@ -555,6 +573,30 @@ const systemRead = authorization(alternative(
 ));
 const systemManage = authorization(alternative(
   "reserbase.system-organization.manage",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const oauthClientRead = authorization(alternative(
+  "reserbase.oauth-client.read",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const oauthClientManage = authorization(alternative(
+  "reserbase.oauth-client.manage",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const signingKeyRead = authorization(alternative(
+  "reserbase.signing-key.read",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const signingKeyManage = authorization(alternative(
+  "reserbase.signing-key.manage",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const externalIdentityRead = authorization(alternative(
+  "reserbase.external-identity.read",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const externalIdentityManage = authorization(alternative(
+  "reserbase.external-identity.manage",
   { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
 ));
 const organizationRead = authorization(alternative(
@@ -1025,6 +1067,15 @@ const CORE_OPERATION_ERROR_CODES = {
   "waitlist.listManaged": ORGANIZATION_ERRORS,
   "audit.list": ORGANIZATION_ERRORS,
   "audit.read": TENANT_TARGET_ERRORS,
+  "oauthClient.list": AUTH_ERRORS,
+  "oauthClient.create": SYSTEM_MUTATION_ERRORS,
+  "oauthClient.revoke": SYSTEM_MUTATION_ERRORS,
+  "signingKey.list": AUTH_ERRORS,
+  "signingKey.rotate": SYSTEM_MUTATION_ERRORS,
+  "signingKey.revoke": SYSTEM_MUTATION_ERRORS,
+  "externalIdentity.list": AUTH_ERRORS,
+  "externalIdentity.link": SYSTEM_MUTATION_ERRORS,
+  "externalIdentity.revoke": SYSTEM_MUTATION_ERRORS,
 } as const satisfies Record<CoreOperationId, readonly string[]>;
 
 interface DefineCoreOperationOptions {
@@ -1048,7 +1099,10 @@ function defineCoreOperation(
       : { allowed: false },
     organizationContextRequired:
       !operationId.startsWith("systemOrganization.")
-      && !operationId.startsWith("audit."),
+      && !operationId.startsWith("audit.")
+      && !operationId.startsWith("oauthClient.")
+      && !operationId.startsWith("signingKey.")
+      && !operationId.startsWith("externalIdentity."),
     mutation,
     idempotencyRequired: REQUIRED_IDEMPOTENCY_OPERATION_ID_SET.has(operationId),
     idempotencyScope: mutation ? "PRINCIPAL_OR_SERVICE_PRINCIPAL" : "NONE",
@@ -1237,6 +1291,29 @@ const CORE_OPERATION_DEFINITIONS = [
   defineCoreOperation("waitlist.listManaged", { authorization: waitlistManage }),
   defineCoreOperation("audit.list", { authorization: auditRead }),
   defineCoreOperation("audit.read", { authorization: auditRead }),
+  defineCoreOperation("oauthClient.list", { authorization: oauthClientRead }),
+  defineCoreOperation("oauthClient.create", {
+    authorization: oauthClientManage, mutation: true, success: "CREATED",
+  }),
+  defineCoreOperation("oauthClient.revoke", {
+    authorization: oauthClientManage, mutation: true, success: "EMPTY",
+  }),
+  defineCoreOperation("signingKey.list", { authorization: signingKeyRead }),
+  defineCoreOperation("signingKey.rotate", {
+    authorization: signingKeyManage, mutation: true, success: "CREATED",
+  }),
+  defineCoreOperation("signingKey.revoke", {
+    authorization: signingKeyManage, mutation: true, success: "EMPTY",
+  }),
+  defineCoreOperation("externalIdentity.list", {
+    authorization: externalIdentityRead,
+  }),
+  defineCoreOperation("externalIdentity.link", {
+    authorization: externalIdentityManage, mutation: true, success: "CREATED",
+  }),
+  defineCoreOperation("externalIdentity.revoke", {
+    authorization: externalIdentityManage, mutation: true, success: "EMPTY",
+  }),
 ] as const;
 
 export const CORE_OPERATION_CATALOG = createPublicOperationCatalog({

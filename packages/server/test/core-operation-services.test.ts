@@ -23,7 +23,7 @@ function handler(): PublicOperationHandler {
 }
 
 describe("core operation services", () => {
-  test("registers exactly one concrete handler for all 72 core operations", () => {
+  test("registers exactly one concrete handler for every core operation", () => {
     const services = createCoreOperationServices({
       systemOrganization: {
         list: handler(), read: handler(), create: handler(),
@@ -77,6 +77,15 @@ describe("core operation services", () => {
         join: handler(), readOwn: handler(), leave: handler(), listManaged: handler(),
       },
       audit: { list: handler(), read: handler() },
+      oauthClient: {
+        list: handler(), create: handler(), revoke: handler(),
+      },
+      signingKey: {
+        list: handler(), rotate: handler(), revoke: handler(),
+      },
+      externalIdentity: {
+        list: handler(), link: handler(), revoke: handler(),
+      },
     });
 
     expect(Object.keys(services)).toEqual(CORE_OPERATION_IDS);

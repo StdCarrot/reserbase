@@ -62,6 +62,15 @@ const PREVIOUSLY_PROVEN_OPERATION_IDS = Object.freeze([
   "bookingSeries.editWhole",
   "audit.list",
   "audit.read",
+  "oauthClient.list",
+  "oauthClient.create",
+  "oauthClient.revoke",
+  "signingKey.list",
+  "signingKey.rotate",
+  "signingKey.revoke",
+  "externalIdentity.list",
+  "externalIdentity.link",
+  "externalIdentity.revoke",
 ] as const satisfies readonly CoreOperationId[]);
 
 const CORRECTIVE_OPERATION_IDS = Object.freeze([
@@ -467,6 +476,21 @@ describe("public operation service contracts", () => {
       audit: {
         list: provenElsewhere(),
         read: provenElsewhere(),
+      },
+      oauthClient: {
+        list: provenElsewhere(),
+        create: provenElsewhere(),
+        revoke: provenElsewhere(),
+      },
+      signingKey: {
+        list: provenElsewhere(),
+        rotate: provenElsewhere(),
+        revoke: provenElsewhere(),
+      },
+      externalIdentity: {
+        list: provenElsewhere(),
+        link: provenElsewhere(),
+        revoke: provenElsewhere(),
       },
     });
     const executed: CoreOperationId[] = [];

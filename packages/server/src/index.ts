@@ -1,5 +1,6 @@
 export * from "./audit/audit-service.js";
 export * from "./audit/system-audit-service.js";
+export * from "./auth/auth-routes.js";
 export * from "./authorization/authorization-service.js";
 export * from "./bookings/booking-service.js";
 export * from "./bookings/booking-series-service.js";

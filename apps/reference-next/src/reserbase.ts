@@ -30,11 +30,12 @@ function createReferenceReserbase() {
   const dataSource = getReferenceDataSource();
   const compositionId = crypto.randomUUID();
   const publicMountPaths = createPublicMountPaths();
+  const authIssuer = process.env.RESERBASE_AUTH_ISSUER
+    ?? "http://localhost:3000/api/reserbase/auth";
   const authAdapter = createAuthAdapter({
     credentialProtectionKey: getCredentialProtectionKey(),
     dataSource,
-    issuer: process.env.RESERBASE_AUTH_ISSUER
-      ?? "http://localhost:3000/api/reserbase/auth",
+    issuer: authIssuer,
     publicClients: [{
       clientId: "reserbase-reference-public",
       redirectUris: ["http://localhost:3000/auth/callback"],
@@ -82,6 +83,10 @@ function createReferenceReserbase() {
   const server = createReserbaseServer({
     core,
     dataSource,
+    auth: {
+      issuerPath: new URL(authIssuer).pathname.replace(/\/$/u, ""),
+      handle: authAdapter.oauth.handle,
+    },
     publicMountPaths,
     decorateResponse(response) {
       response.headers.set(

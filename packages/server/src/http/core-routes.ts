@@ -402,6 +402,42 @@ const definitions = [
   cursorRoute("waitlist.listManaged", "/waitlist/managed"),
   cursorRoute("audit.list", "/audit"),
   readRoute("audit.read", "/audit/:auditEntryId", "auditEntryId"),
+  cursorRoute("oauthClient.list", "/system/oauth-clients"),
+  directRoute("oauthClient.create", "POST", "/system/oauth-clients", [
+    "clientId", "clientType", "redirectUris", "grantTypes", "scopes",
+  ]),
+  directRoute(
+    "oauthClient.revoke",
+    "DELETE",
+    "/system/oauth-clients/:clientId",
+    [],
+    "clientId",
+  ),
+  cursorRoute("signingKey.list", "/system/signing-keys"),
+  directRoute("signingKey.rotate", "POST", "/system/signing-keys/rotate", [
+    "overlapSeconds",
+  ]),
+  directRoute(
+    "signingKey.revoke",
+    "DELETE",
+    "/system/signing-keys/:keyId",
+    [],
+    "keyId",
+  ),
+  cursorRoute("externalIdentity.list", "/system/external-identities"),
+  directRoute(
+    "externalIdentity.link",
+    "POST",
+    "/system/external-identities",
+    ["issuer", "subject", "principalId"],
+  ),
+  directRoute(
+    "externalIdentity.revoke",
+    "DELETE",
+    "/system/external-identities/:externalIdentityId",
+    [],
+    "externalIdentityId",
+  ),
 ] as const;
 
 if (

@@ -401,6 +401,9 @@ importers:
         specifier: 'catalog:'
         version: 9.9.1
     devDependencies:
+      '@reserbase/testing':
+        specifier: workspace:*
+        version: link:../testing
       '@reserbase/typeorm':
         specifier: workspace:*
         version: link:../typeorm

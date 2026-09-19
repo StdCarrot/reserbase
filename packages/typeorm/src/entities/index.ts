@@ -2,6 +2,8 @@ import type { EntitySchema } from "typeorm";
 
 import { createAuditEntryEntity } from "./audit-entry.js";
 import { createAuthSessionEntity } from "./auth-session.js";
+import { createExternalIdentityEntity } from "./external-identity.js";
+import { createExternalIdentityTransactionEntity } from "./external-identity-transaction.js";
 import { createBookingAllocationEntity } from "./booking-allocation.js";
 import { createBookingOccurrenceOverrideEntity } from "./booking-occurrence-override.js";
 import { createBookingSeriesEntity } from "./booking-series.js";
@@ -12,6 +14,8 @@ import { createInventoryGuardEntity } from "./inventory-guard.js";
 import { createMembershipScopeAssignmentEntity } from "./membership-scope-assignment.js";
 import { createMembershipEntity } from "./membership.js";
 import { createOccurrenceEntity } from "./occurrence.js";
+import { createOAuthClientEntity } from "./oauth-client.js";
+import { createOAuthSigningKeyEntity } from "./oauth-signing-key.js";
 import { createOfferingAssignmentPolicyEntity } from "./offering-assignment-policy.js";
 import { createOrganizationEntity } from "./organization.js";
 import { createPolicyAssignmentEntity } from "./policy-assignment.js";
@@ -117,6 +121,10 @@ export function createReserbaseEntities(
     createPrincipalCredentialEntity(namespace),
     createAuthSessionEntity(namespace),
     createRecoveryCodeEntity(namespace),
+    createOAuthClientEntity(namespace),
+    createOAuthSigningKeyEntity(namespace),
+    createExternalIdentityEntity(namespace),
+    createExternalIdentityTransactionEntity(namespace),
   ];
 
   Object.freeze(entities);

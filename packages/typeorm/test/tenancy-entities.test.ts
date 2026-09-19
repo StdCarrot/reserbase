@@ -73,6 +73,16 @@ const authEntities = [
   ["ReserbaseRecoveryCode", "recovery_code"],
 ] as const;
 
+const protocolConfigurationEntities = [
+  ["ReserbaseOAuthClient", "oauth_client"],
+  ["ReserbaseOAuthSigningKey", "oauth_signing_key"],
+  ["ReserbaseExternalIdentity", "external_identity"],
+  [
+    "ReserbaseExternalIdentityTransaction",
+    "external_identity_transaction",
+  ],
+] as const;
+
 const tenantKeys = new Map<string, readonly string[]>([
   ["ReserbaseOrganization", ["organizationId"]],
   ["ReserbaseScopeNode", ["organizationId", "scopeNodeId"]],
@@ -347,11 +357,13 @@ describe("tenancy entity schemas", () => {
     expect(reservationEntities).toHaveLength(12);
     expect(systemOperationEntities).toHaveLength(3);
     expect(authEntities).toHaveLength(3);
+    expect(protocolConfigurationEntities).toHaveLength(4);
     for (const entityGroup of [
       stageOneEntities,
       reservationEntities,
       systemOperationEntities,
       authEntities,
+      protocolConfigurationEntities,
     ]) {
       for (const [entityName, baseTableName] of entityGroup) {
         expect(options.get(entityName)).toMatchObject({
@@ -495,6 +507,7 @@ describe("tenancy entity schemas", () => {
       "0000000000011",
       "0000000000012",
       "0000000000013",
+      "0000000000014",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -509,6 +522,7 @@ describe("tenancy entity schemas", () => {
       "0000000000011",
       "0000000000012",
       "0000000000013",
+      "0000000000014",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -524,6 +538,7 @@ describe("tenancy entity schemas", () => {
       "0000000000011",
       "0000000000012",
       "0000000000013",
+      "0000000000014",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const names = createReserbaseMigrations(createDatabaseNamespace(config))
@@ -678,6 +693,7 @@ describe("tenancy entity schemas", () => {
         "0000000000011",
         "0000000000012",
         "0000000000013",
+        "0000000000014",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -688,11 +704,15 @@ describe("tenancy entity schemas", () => {
         .map(([, tableName]) => `tenant_${tableName}`);
       const expectedAuthTableNames = authEntities
         .map(([, tableName]) => `tenant_${tableName}`);
+      const expectedProtocolConfigurationTableNames =
+        protocolConfigurationEntities
+          .map(([, tableName]) => `tenant_${tableName}`);
       const expectedTableNames = [
         ...expectedStageOneTableNames,
         ...expectedReservationTableNames,
         ...expectedSystemOperationTableNames,
         ...expectedAuthTableNames,
+        ...expectedProtocolConfigurationTableNames,
       ];
       expect(await sqliteTableNames(dataSource)).toEqual(
         expect.arrayContaining(expectedTableNames),
@@ -783,6 +803,10 @@ describe("tenancy entity schemas", () => {
         ["principal_credential", ["credential_id"]],
         ["auth_session", ["session_id"]],
         ["recovery_code", ["recovery_code_id"]],
+        ["oauth_client", ["client_id"]],
+        ["oauth_signing_key", ["key_id"]],
+        ["external_identity", ["external_identity_id"]],
+        ["external_identity_transaction", ["transaction_id"]],
       ]);
       for (const [tableName, columns] of expectedPrimaryKeys) {
         await expect(sqlitePrimaryKey(dataSource, `tenant_${tableName}`))
@@ -897,6 +921,16 @@ describe("tenancy entity schemas", () => {
           "principal_id",
           "used_at",
           "revoked_at",
+        ]]],
+        ["oauth_signing_key", [[
+          "revoked_at",
+          "retire_after",
+          "activated_at",
+        ]]],
+        ["external_identity", [["issuer", "subject_key"]]],
+        ["external_identity_transaction", [[
+          "expires_at",
+          "state_key",
         ]]],
       ]);
       for (const [tableName, expectedIndices] of expectedLookupIndices) {
@@ -1072,6 +1106,21 @@ describe("tenancy entity schemas", () => {
         ["organization_id"],
         ["principal_id"],
       ]));
+      expect(await sqliteForeignKeyColumns(
+        dataSource,
+        "tenant_external_identity",
+      )).toEqual([["principal_id"]]);
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterProtocolConfigurationDown =
+        await sqliteTableNames(dataSource);
+      for (const tableName of expectedProtocolConfigurationTableNames) {
+        expect(tablesAfterProtocolConfigurationDown).not.toContain(tableName);
+      }
+      for (const tableName of expectedAuthTableNames) {
+        expect(tablesAfterProtocolConfigurationDown).toContain(tableName);
+      }
 
       await dataSource.undoLastMigration();
 
@@ -1084,8 +1133,7 @@ describe("tenancy entity schemas", () => {
       await dataSource.undoLastMigration();
 
       const tablesAfterRateLimitDown = await sqliteTableNames(dataSource);
-      expect(tablesAfterRateLimitDown)
-        .not.toContain("tenant_rate_limit_bucket");
+      expect(tablesAfterRateLimitDown).not.toContain("tenant_rate_limit_bucket");
       expect(tablesAfterRateLimitDown)
         .toContain("tenant_system_audit_entry");
       expect(tablesAfterRateLimitDown)

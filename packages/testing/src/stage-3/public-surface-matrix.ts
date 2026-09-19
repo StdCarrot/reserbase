@@ -66,7 +66,7 @@ export const STAGE_3_PUBLIC_SURFACE_ROWS = Object.freeze([
   row({
     id: "rest-api",
     requirements: [
-      "all 72 core operations have one versioned route and authorized service",
+      "the Stage 3 baseline operations have one versioned route and authorized service",
       "validation, stable errors, idempotency, CORS, and rate limits are enforced",
     ],
     verificationCommands: ["pnpm verify"],

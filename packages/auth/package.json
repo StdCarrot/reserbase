@@ -28,6 +28,7 @@
     "oidc-provider": "catalog:"
   },
   "devDependencies": {
+    "@reserbase/testing": "workspace:*",
     "@reserbase/typeorm": "workspace:*",
     "@types/node": "catalog:",
     "@types/oidc-provider": "catalog:",

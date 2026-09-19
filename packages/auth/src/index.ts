@@ -21,5 +21,27 @@ export type {
   IssuedSession,
   ResolvedDefaultSession,
 } from "./sessions/session-service.js";
+export {
+  createOAuthClientRegistry,
+  type OAuthClientRegistration,
+  type OAuthClientRegistry,
+} from "./oauth/client-registry.js";
+export {
+  createOAuthSigningKeyService,
+  type OAuthSigningKeyService,
+} from "./oauth/signing-keys.js";
+export {
+  createExternalIdentityService,
+  type ExternalIdentityService,
+  type VerifiedExternalIdentity,
+} from "./oauth/external-identity.js";
+export {
+  createOAuthOidcProvider,
+  type CreateOAuthOidcProviderOptions,
+} from "./oauth/protocol-handler.js";
+export {
+  SUPPORTED_OAUTH_GRANT_TYPES,
+  UNSUPPORTED_OAUTH_GRANT_TYPES,
+} from "./oauth/grant-policy.js";
 
 export const packageName = "@reserbase/auth" as const;

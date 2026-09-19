@@ -68,6 +68,9 @@ export interface CoreOperationServiceFamilies {
   >;
   readonly waitlist: Family<"join" | "readOwn" | "leave" | "listManaged">;
   readonly audit: Family<"list" | "read">;
+  readonly oauthClient: Family<"list" | "create" | "revoke">;
+  readonly signingKey: Family<"list" | "rotate" | "revoke">;
+  readonly externalIdentity: Family<"list" | "link" | "revoke">;
 }
 
 export type CoreOperationServices = Readonly<
@@ -110,6 +113,9 @@ const FAMILY_METHODS = Object.freeze({
   ],
   waitlist: ["join", "readOwn", "leave", "listManaged"],
   audit: ["list", "read"],
+  oauthClient: ["list", "create", "revoke"],
+  signingKey: ["list", "rotate", "revoke"],
+  externalIdentity: ["list", "link", "revoke"],
 } as const satisfies Readonly<Record<
   keyof CoreOperationServiceFamilies,
   readonly string[]
@@ -221,6 +227,15 @@ export function createCoreOperationServices(
     "waitlist.listManaged": f.waitlist.listManaged,
     "audit.list": f.audit.list,
     "audit.read": f.audit.read,
+    "oauthClient.list": f.oauthClient.list,
+    "oauthClient.create": f.oauthClient.create,
+    "oauthClient.revoke": f.oauthClient.revoke,
+    "signingKey.list": f.signingKey.list,
+    "signingKey.rotate": f.signingKey.rotate,
+    "signingKey.revoke": f.signingKey.revoke,
+    "externalIdentity.list": f.externalIdentity.list,
+    "externalIdentity.link": f.externalIdentity.link,
+    "externalIdentity.revoke": f.externalIdentity.revoke,
   } as const satisfies Record<CoreOperationId, PublicOperationHandler>;
   if (Object.keys(services).length !== CORE_OPERATION_IDS.length) {
     throw new TypeError("Core operation service registry is incomplete.");

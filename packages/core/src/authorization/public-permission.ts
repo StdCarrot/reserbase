@@ -34,6 +34,12 @@ export const CORE_PUBLIC_PERMISSION_IDS = Object.freeze([
   "reserbase.waitlist.join",
   "reserbase.waitlist.manage",
   "reserbase.audit.read",
+  "reserbase.oauth-client.read",
+  "reserbase.oauth-client.manage",
+  "reserbase.signing-key.read",
+  "reserbase.signing-key.manage",
+  "reserbase.external-identity.read",
+  "reserbase.external-identity.manage",
 ] as const);
 
 export type CorePublicPermissionId = (typeof CORE_PUBLIC_PERMISSION_IDS)[number];
