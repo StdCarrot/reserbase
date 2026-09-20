@@ -16,6 +16,10 @@ import {
   type OAuthSigningKeyService,
 } from "./signing-keys.js";
 import { createOAuthFetchHandler } from "./fetch-handler.js";
+import {
+  createOAuthInteractionController,
+  type OAuthInteractionController,
+} from "./interaction-controller.js";
 
 export interface CreateOAuthOidcProviderOptions {
   readonly accountClaims: OAuthAccountClaimsResolver;
@@ -23,6 +27,7 @@ export interface CreateOAuthOidcProviderOptions {
   readonly credentialProtectionKey: Uint8Array;
   readonly dataSource: DataSource;
   readonly issuer: string;
+  readonly interactionPath?: string;
   readonly resourceAudience: string;
   readonly resourceScopes: readonly string[];
 }
@@ -59,6 +64,7 @@ export async function createOAuthOidcProvider(
   clients: OAuthClientRegistry;
   handle(request: Request): Promise<Response>;
   provider: Provider;
+  interactions: OAuthInteractionController;
   signingKeys: OAuthSigningKeyService;
 }>> {
   if (!options.dataSource.isInitialized) {
@@ -76,12 +82,16 @@ export async function createOAuthOidcProvider(
   const configuration = createOAuthProviderConfiguration({
     accountClaims: options.accountClaims,
     clients: providerClients,
+    cookiePath: new URL(issuer).pathname.replace(/\/$/u, "") || "/",
     cookieKeys: options.cookieKeys ?? [
       createHmac("sha256", options.credentialProtectionKey)
         .update("reserbase/oauth-cookie-key/v1", "utf8")
         .digest("base64url"),
     ],
     jwks,
+    ...(options.interactionPath === undefined
+      ? {}
+      : { interactionPath: options.interactionPath }),
     resourceAudience: options.resourceAudience,
     resourceScopes: options.resourceScopes,
   });
@@ -93,5 +103,12 @@ export async function createOAuthOidcProvider(
     ),
   });
   const handle = createOAuthFetchHandler(provider, issuer);
-  return Object.freeze({ clients, handle, provider, signingKeys });
+  const interactions = createOAuthInteractionController(provider, issuer);
+  return Object.freeze({
+    clients,
+    handle,
+    interactions,
+    provider,
+    signingKeys,
+  });
 }

@@ -17,7 +17,7 @@
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "test": "vitest run --config ../../vitest.config.ts --project unit packages/next/test --passWithNoTests",
     "test:integration": "vitest run --config ../../vitest.config.ts --project integration packages/next/test --passWithNoTests",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types vite/client test/*.test.ts"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --jsx react-jsx --strict --skipLibCheck --types vite/client test/*.test.ts test/*.test.tsx"
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
@@ -31,6 +31,8 @@
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "next": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:"

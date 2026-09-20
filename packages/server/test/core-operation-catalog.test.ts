@@ -82,6 +82,12 @@ const EXPECTED_OPERATION_IDS = [
   "waitlist.listManaged",
   "audit.list",
   "audit.read",
+  "user.list",
+  "user.create",
+  "authSession.list",
+  "authSession.revoke",
+  "multiFactor.read",
+  "multiFactor.reset",
   "oauthClient.list",
   "oauthClient.create",
   "oauthClient.revoke",
@@ -118,6 +124,9 @@ const REQUIRED_IDEMPOTENCY_IDS = new Set<string>([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
+  "user.create",
+  "authSession.revoke",
+  "multiFactor.reset",
   "oauthClient.create",
   "oauthClient.revoke",
   "signingKey.rotate",
@@ -159,6 +168,9 @@ const FAMILY_SCENARIOS = {
   bookingSeries: ["AC-02", "AC-05"],
   waitlist: ["MU-05", "AC-04"],
   audit: ["MR-04", "CX-01", "CX-10"],
+  user: ["CX-09"],
+  authSession: ["CX-09"],
+  multiFactor: ["CX-09"],
   oauthClient: ["CX-09"],
   signingKey: ["CX-09"],
   externalIdentity: ["CX-09"],
@@ -400,6 +412,12 @@ const EXPECTED_ERROR_CODE_MAP = {
   "waitlist.listManaged": ORGANIZATION_ERRORS,
   "audit.list": ORGANIZATION_ERRORS,
   "audit.read": TENANT_TARGET_ERRORS,
+  "user.list": AUTH_ERRORS,
+  "user.create": SYSTEM_MUTATION_ERRORS,
+  "authSession.list": AUTH_ERRORS,
+  "authSession.revoke": SYSTEM_MUTATION_ERRORS,
+  "multiFactor.read": AUTH_ERRORS,
+  "multiFactor.reset": SYSTEM_MUTATION_ERRORS,
   "oauthClient.list": AUTH_ERRORS,
   "oauthClient.create": SYSTEM_MUTATION_ERRORS,
   "oauthClient.revoke": SYSTEM_MUTATION_ERRORS,
@@ -452,7 +470,7 @@ describe("core public operation catalog", () => {
     expect(CORE_OPERATION_IDS).toEqual(EXPECTED_OPERATION_IDS);
     expect(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId))
       .toEqual(EXPECTED_OPERATION_IDS);
-    expect(new Set(CORE_OPERATION_IDS).size).toBe(87);
+    expect(new Set(CORE_OPERATION_IDS).size).toBe(93);
     expect(Object.isFrozen(CORE_OPERATION_IDS)).toBe(true);
     expect(Object.isFrozen(CORE_OPERATION_CATALOG)).toBe(true);
   });
@@ -463,9 +481,9 @@ describe("core public operation catalog", () => {
     expect(Object.keys(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
       .toEqual(EXPECTED_OPERATION_IDS);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
-      .toHaveLength(87);
+      .toHaveLength(93);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS)
-      .filter(Boolean)).toHaveLength(28);
+      .filter(Boolean)).toHaveLength(31);
 
     for (const operation of CORE_OPERATION_CATALOG) {
       expect(operation.idempotencyRequired)
@@ -497,6 +515,9 @@ describe("core public operation catalog", () => {
         .toBe(
           !operation.operationId.startsWith("systemOrganization.")
           && !operation.operationId.startsWith("audit.")
+          && !operation.operationId.startsWith("user.")
+          && !operation.operationId.startsWith("authSession.")
+          && !operation.operationId.startsWith("multiFactor.")
           && !operation.operationId.startsWith("oauthClient.")
           && !operation.operationId.startsWith("signingKey.")
           && !operation.operationId.startsWith("externalIdentity."),

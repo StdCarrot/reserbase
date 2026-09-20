@@ -137,6 +137,99 @@ function parseNodeResponse(
   });
 }
 
+async function createNodeExchange(request: Request, issuer: URL) {
+  const requestUrl = new URL(request.url);
+  const declaredLength = request.headers.get("content-length");
+  if (
+    declaredLength !== null
+    && (
+      !/^[0-9]+$/u.test(declaredLength)
+      || Number(declaredLength) > maximumRequestBodyBytes
+    )
+  ) {
+    throw new RangeError("OAuth request body is too large.");
+  }
+  const requestBody = request.body === null
+    ? Buffer.alloc(0)
+    : Buffer.from(await request.arrayBuffer());
+  if (requestBody.byteLength > maximumRequestBodyBytes) {
+    throw new RangeError("OAuth request body is too large.");
+  }
+
+  const socket = new MemorySocket();
+  const nodeSocket = socket as unknown as Socket;
+  const incoming = new IncomingMessage(nodeSocket);
+  incoming.method = request.method;
+  incoming.url = relativeProviderPath(requestUrl, issuer);
+  (incoming as IncomingMessage & { originalUrl?: string }).originalUrl =
+    `${requestUrl.pathname}${requestUrl.search}`;
+  const headers = Object.fromEntries(request.headers);
+  headers.host ??= requestUrl.host;
+  if (requestBody.byteLength > 0) {
+    headers["content-length"] = String(requestBody.byteLength);
+  }
+  incoming.headers = headers;
+  incoming.rawHeaders = Object.entries(headers).flatMap(([name, value]) => [
+    name,
+    value,
+  ]);
+
+  const outgoing = new ServerResponse(incoming);
+  outgoing.assignSocket(nodeSocket);
+  const finished = new Promise<void>((resolve, reject) => {
+    outgoing.once("finish", resolve);
+    outgoing.once("error", reject);
+    socket.once("error", reject);
+  });
+  incoming.push(requestBody);
+  incoming.push(null);
+
+  return {
+    incoming,
+    outgoing,
+    async response() {
+      await finished;
+      return parseNodeResponse(
+        Buffer.concat(socket.responseChunks),
+        request.method,
+      );
+    },
+  };
+}
+
+export async function executeOAuthInteractionCommand<T>(
+  request: Request,
+  issuerValue: string,
+  command: (
+    request: IncomingMessage,
+    response: ServerResponse,
+  ) => Promise<T>,
+) {
+  if (!(request instanceof Request) || typeof command !== "function") {
+    throw new TypeError("OAuth interaction request is invalid.");
+  }
+  const exchange = await createNodeExchange(request, new URL(issuerValue));
+  let result: T;
+  try {
+    result = await command(exchange.incoming, exchange.outgoing);
+  } catch (error) {
+    if (!exchange.outgoing.writableEnded) {
+      exchange.outgoing.statusCode = 500;
+      exchange.outgoing.end();
+    }
+    await exchange.response().catch(() => undefined);
+    throw error;
+  }
+  if (!exchange.outgoing.writableEnded) {
+    exchange.outgoing.statusCode = 204;
+    exchange.outgoing.end();
+  }
+  return Object.freeze({
+    result,
+    response: await exchange.response(),
+  });
+}
+
 export function createOAuthFetchHandler(
   provider: Provider,
   issuerValue: string,
@@ -148,57 +241,17 @@ export function createOAuthFetchHandler(
     if (!(request instanceof Request)) {
       throw new TypeError("OAuth protocol request is invalid.");
     }
-    const requestUrl = new URL(request.url);
-    const declaredLength = request.headers.get("content-length");
-    if (
-      declaredLength !== null
-      && (
-        !/^[0-9]+$/u.test(declaredLength)
-        || Number(declaredLength) > maximumRequestBodyBytes
-      )
-    ) {
-      return new Response(null, { status: 413 });
-    }
-    const requestBody = request.body === null
-      ? Buffer.alloc(0)
-      : Buffer.from(await request.arrayBuffer());
-    if (requestBody.byteLength > maximumRequestBodyBytes) {
-      return new Response(null, { status: 413 });
+    let exchange: Awaited<ReturnType<typeof createNodeExchange>>;
+    try {
+      exchange = await createNodeExchange(request, issuer);
+    } catch (error) {
+      if (error instanceof RangeError) {
+        return new Response(null, { status: 413 });
+      }
+      throw error;
     }
 
-    const socket = new MemorySocket();
-    const nodeSocket = socket as unknown as Socket;
-    const incoming = new IncomingMessage(nodeSocket);
-    incoming.method = request.method;
-    incoming.url = relativeProviderPath(requestUrl, issuer);
-    (incoming as IncomingMessage & { originalUrl?: string }).originalUrl =
-      `${requestUrl.pathname}${requestUrl.search}`;
-    const headers = Object.fromEntries(request.headers);
-    headers.host ??= requestUrl.host;
-    if (requestBody.byteLength > 0) {
-      headers["content-length"] = String(requestBody.byteLength);
-    }
-    incoming.headers = headers;
-    incoming.rawHeaders = Object.entries(headers).flatMap(([name, value]) => [
-      name,
-      value,
-    ]);
-
-    const outgoing = new ServerResponse(incoming);
-    outgoing.assignSocket(nodeSocket);
-    const finished = new Promise<void>((resolve, reject) => {
-      outgoing.once("finish", resolve);
-      outgoing.once("error", reject);
-      socket.once("error", reject);
-    });
-    incoming.push(requestBody);
-    incoming.push(null);
-    callback(incoming, outgoing);
-    await finished;
-
-    return parseNodeResponse(
-      Buffer.concat(socket.responseChunks),
-      request.method,
-    );
+    callback(exchange.incoming, exchange.outgoing);
+    return exchange.response();
   };
 }

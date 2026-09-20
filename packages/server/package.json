@@ -23,6 +23,7 @@
     "node": "^22.13.0 || >=24.11.0"
   },
   "dependencies": {
+    "@reserbase/auth": "workspace:*",
     "@reserbase/core": "workspace:*",
     "@reserbase/typeorm": "workspace:*"
   },

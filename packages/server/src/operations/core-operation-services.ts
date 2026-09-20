@@ -68,6 +68,9 @@ export interface CoreOperationServiceFamilies {
   >;
   readonly waitlist: Family<"join" | "readOwn" | "leave" | "listManaged">;
   readonly audit: Family<"list" | "read">;
+  readonly user: Family<"list" | "create">;
+  readonly authSession: Family<"list" | "revoke">;
+  readonly multiFactor: Family<"read" | "reset">;
   readonly oauthClient: Family<"list" | "create" | "revoke">;
   readonly signingKey: Family<"list" | "rotate" | "revoke">;
   readonly externalIdentity: Family<"list" | "link" | "revoke">;
@@ -115,6 +118,9 @@ const FAMILY_METHODS = Object.freeze({
   ],
   waitlist: ["join", "readOwn", "leave", "listManaged"],
   audit: ["list", "read"],
+  user: ["list", "create"],
+  authSession: ["list", "revoke"],
+  multiFactor: ["read", "reset"],
   oauthClient: ["list", "create", "revoke"],
   signingKey: ["list", "rotate", "revoke"],
   externalIdentity: ["list", "link", "revoke"],
@@ -231,6 +237,12 @@ export function createCoreOperationServices(
     "waitlist.listManaged": f.waitlist.listManaged,
     "audit.list": f.audit.list,
     "audit.read": f.audit.read,
+    "user.list": f.user.list,
+    "user.create": f.user.create,
+    "authSession.list": f.authSession.list,
+    "authSession.revoke": f.authSession.revoke,
+    "multiFactor.read": f.multiFactor.read,
+    "multiFactor.reset": f.multiFactor.reset,
     "oauthClient.list": f.oauthClient.list,
     "oauthClient.create": f.oauthClient.create,
     "oauthClient.revoke": f.oauthClient.revoke,

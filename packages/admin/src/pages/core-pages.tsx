@@ -16,6 +16,7 @@ import {
   ENGLISH_ADMIN_TRANSLATOR,
 } from "../i18n/resolve-locale.js";
 import type { AdminTranslator } from "../i18n/catalog.js";
+import { IDENTITY_ADMIN_PAGES } from "./identity-pages.js";
 
 export type CoreAdminPageId =
   | "organization"
@@ -29,7 +30,13 @@ export type CoreAdminPageId =
   | "bookings"
   | "approvals"
   | "assignments"
-  | "audit";
+  | "audit"
+  | "users"
+  | "sessions"
+  | "credentials"
+  | "oauth-clients"
+  | "signing-keys"
+  | "multi-factor";
 
 export interface CoreAdminPageDefinition extends AdminNavigationDefinition {
   readonly id: CoreAdminPageId;
@@ -213,6 +220,7 @@ const pages: readonly CoreAdminPageDefinition[] = [
     capability: "auditRead", description: "Append-only security and booking history.",
     queryOperation: "audit.list",
   },
+  ...IDENTITY_ADMIN_PAGES,
 ] as const;
 
 function freezePage(page: CoreAdminPageDefinition): CoreAdminPageDefinition {

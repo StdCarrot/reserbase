@@ -14,6 +14,7 @@ import {
 import {
   createOAuthOidcProvider,
 } from "./oauth/protocol-handler.js";
+import type { OAuthInteractionController } from "./oauth/interaction-controller.js";
 import {
   createOAuthSigningKeyService,
 } from "./oauth/signing-keys.js";
@@ -42,6 +43,7 @@ export interface DefaultAuthAdapter extends AuthAdapter {
   readonly identity: DefaultIdentityService;
   readonly oauth: Readonly<{
     handle(request: Request): Promise<Response>;
+    interactions: OAuthInteractionController;
   }>;
 }
 
@@ -50,14 +52,17 @@ function sessionCookie(request: Request) {
   if (cookie === null) {
     return undefined;
   }
+  const values = new Map<string, string>();
   for (const entry of cookie.split(";")) {
     const [name, ...valueParts] = entry.trim().split("=");
-    if (name === "reserbase_session") {
-      const value = valueParts.join("=");
-      return value.length === 0 ? undefined : value;
+    if (name !== undefined && !values.has(name)) {
+      values.set(name, valueParts.join("="));
     }
   }
-  return undefined;
+  const value = values.has("__Host-reserbase_session")
+    ? values.get("__Host-reserbase_session")
+    : values.get("reserbase_session");
+  return value === undefined || value.length === 0 ? undefined : value;
 }
 
 function bearerToken(request: Request) {
@@ -126,6 +131,53 @@ export function createAuthAdapter(
       .map((permissionId) => Object.freeze({ permissionId })));
   };
   let oauthProvider: ReturnType<typeof createOAuthOidcProvider> | undefined;
+  const resolveOAuthProvider = () => (
+    oauthProvider ??= (async () => {
+      const clients = createOAuthClientRegistry(options);
+      const registered = await clients.loadProviderClients();
+      for (const client of options.publicClients) {
+        if (!registered.some(({ client_id: clientId }) => (
+          clientId === client.clientId
+        ))) {
+          await clients.register({
+            clientId: client.clientId,
+            clientType: "PUBLIC",
+            redirectUris: client.redirectUris,
+            grantTypes: ["authorization_code", "refresh_token"],
+            scopes: [
+              "openid",
+              "offline_access",
+              "profile",
+              ...(options.resourceScopes ?? ["api:read"]),
+            ],
+          });
+        }
+      }
+      const issuerPath = new URL(options.issuer).pathname.replace(/\/$/u, "");
+      return createOAuthOidcProvider({
+        accountClaims: async (principalId) => {
+          const principal = await options.dataSource
+            .getRepository("ReserbasePrincipal")
+            .findOneBy({ principalId });
+          if (principal === null) {
+            throw new TypeError("OAuth principal is not available.");
+          }
+          return {
+            sub: principalId,
+            credential_id: `oauth-login:${principalId}`,
+            permission_version: 0,
+          };
+        },
+        credentialProtectionKey: options.credentialProtectionKey,
+        dataSource: options.dataSource,
+        issuer: options.issuer,
+        interactionPath: `${issuerPath}/interactions/consent`,
+        resourceAudience: options.resourceAudience
+          ?? resourceAudience,
+        resourceScopes: options.resourceScopes ?? ["api:read"],
+      });
+    })()
+  );
   const oauth = Object.freeze({
     async handle(request: Request) {
       if (!options.dataSource.isInitialized) {
@@ -133,51 +185,20 @@ export function createAuthAdapter(
           "The OAuth protocol DataSource must be initialized.",
         );
       }
-      oauthProvider ??= (async () => {
-        const clients = createOAuthClientRegistry(options);
-        const registered = await clients.loadProviderClients();
-        for (const client of options.publicClients) {
-          if (!registered.some(({ client_id: clientId }) => (
-            clientId === client.clientId
-          ))) {
-            await clients.register({
-              clientId: client.clientId,
-              clientType: "PUBLIC",
-              redirectUris: client.redirectUris,
-              grantTypes: ["authorization_code", "refresh_token"],
-              scopes: [
-                "openid",
-                "offline_access",
-                "profile",
-                ...(options.resourceScopes ?? ["api:read"]),
-              ],
-            });
-          }
-        }
-        return createOAuthOidcProvider({
-          accountClaims: async (principalId) => {
-            const principal = await options.dataSource
-              .getRepository("ReserbasePrincipal")
-              .findOneBy({ principalId });
-            if (principal === null) {
-              throw new TypeError("OAuth principal is not available.");
-            }
-            return {
-              sub: principalId,
-              credential_id: `oauth-login:${principalId}`,
-              permission_version: 0,
-            };
-          },
-          credentialProtectionKey: options.credentialProtectionKey,
-          dataSource: options.dataSource,
-          issuer: options.issuer,
-          resourceAudience: options.resourceAudience
-            ?? resourceAudience,
-          resourceScopes: options.resourceScopes ?? ["api:read"],
-        });
-      })();
-      return (await oauthProvider).handle(request);
+      return (await resolveOAuthProvider()).handle(request);
     },
+    interactions: Object.freeze({
+      async describe(
+        input: Parameters<OAuthInteractionController["describe"]>[0],
+      ) {
+        return (await resolveOAuthProvider()).interactions.describe(input);
+      },
+      async finish(
+        input: Parameters<OAuthInteractionController["finish"]>[0],
+      ) {
+        return (await resolveOAuthProvider()).interactions.finish(input);
+      },
+    }),
   });
   const authAdapter = Object.freeze({
     identity,

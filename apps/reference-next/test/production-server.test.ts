@@ -7,6 +7,9 @@ import {
   referenceDataSource,
 } from "../src/data-source.js";
 import {
+  resolveReferenceCredentialProtectionKey,
+} from "../src/credential-protection-key.js";
+import {
   coreReserbase,
   referenceReserbase,
   referenceProxy,
@@ -151,6 +154,21 @@ async function startProductionServer() {
 }
 
 describe("reference host composition", () => {
+  test("accepts only canonical 32-byte credential protection keys", () => {
+    const configured = Buffer.alloc(32, 7).toString("base64url");
+
+    expect(resolveReferenceCredentialProtectionKey(configured))
+      .toEqual(Uint8Array.from(Buffer.alloc(32, 7)));
+    expect(resolveReferenceCredentialProtectionKey(
+      undefined,
+      () => Uint8Array.from(Buffer.alloc(32, 9)),
+    )).toEqual(Uint8Array.from(Buffer.alloc(32, 9)));
+    expect(() => resolveReferenceCredentialProtectionKey("short"))
+      .toThrow("32 bytes");
+    expect(() => resolveReferenceCredentialProtectionKey(`${configured}=`))
+      .toThrow("base64url");
+  });
+
   test("shares one immutable composition across the health route and root Proxy", () => {
     expect(Object.isFrozen(referenceReserbase)).toBe(true);
     expect(referenceReserbase.core).toBe(coreReserbase);
@@ -171,6 +189,7 @@ describe("reference host composition", () => {
     expect(referenceServerReserbase.core).toBe(coreReserbase);
     expect(referenceServerReserbase.dataSource).toBe(referenceDataSource);
     expect(referenceServerReserbase.credentialExchangeRoutes).toBeDefined();
+    expect(referenceServerReserbase.authInteractionRoutes).toBeDefined();
     expect(referenceNextReserbase.server).toBe(referenceServerReserbase);
     expect(GET).toBe(referenceNextReserbase.GET);
     expect(rootProxy).toBe(referenceProxy);

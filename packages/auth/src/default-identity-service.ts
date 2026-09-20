@@ -79,6 +79,11 @@ type RecoveryCodeRow = {
   revokedAt: Date | null;
 };
 
+type PrincipalRow = {
+  principalId: string;
+  kind: string;
+};
+
 export type SecurityAuditEvent = Readonly<{
   action:
     | "auth.password.changed"
@@ -88,7 +93,8 @@ export type SecurityAuditEvent = Readonly<{
     | "auth.totp.enrolled"
     | "auth.recovery.issued"
     | "auth.recovery.used"
-    | "auth.mfa.reset";
+    | "auth.mfa.reset"
+    | "auth.user.created";
   credentialId?: string;
   principalId: string;
   sessionId?: string;
@@ -234,6 +240,28 @@ export function createDefaultIdentityService(
   }
 
   const service = {
+    async listUsers() {
+      const rows = await options.dataSource.getRepository<PrincipalRow>(
+        "ReserbasePrincipal",
+      ).find({ order: { principalId: "ASC" } });
+      return Object.freeze(rows.map((row) => Object.freeze({
+        kind: row.kind,
+        principalId: row.principalId,
+      })));
+    },
+
+    async createUser(input: Readonly<{ principalId: string }>) {
+      const principalId = requireIdentifier(
+        input.principalId,
+        "Principal identifier",
+      );
+      await options.dataSource.getRepository<PrincipalRow>(
+        "ReserbasePrincipal",
+      ).insert({ kind: "principal", principalId });
+      await audit({ action: "auth.user.created", principalId });
+      return Object.freeze({ kind: "principal", principalId });
+    },
+
     async setPassword(input: Readonly<{
       password: string;
       principalId: string;
@@ -446,6 +474,24 @@ export function createDefaultIdentityService(
           sessionId,
         });
       }
+    },
+
+    async listSessions() {
+      const rows = await options.dataSource.getRepository<AuthSessionRow>(
+        authSessionEntityName,
+      ).find({ order: { createdAt: "DESC", sessionId: "ASC" } });
+      return Object.freeze(rows.map((row) => Object.freeze({
+        createdAt: new Date(row.createdAt).toISOString(),
+        expiresAt: new Date(row.expiresAt).toISOString(),
+        organizationId: row.organizationId,
+        permissionVersion: row.permissionVersion,
+        principalId: row.principalId,
+        revokedAt: row.revokedAt === null
+          ? null
+          : new Date(row.revokedAt).toISOString(),
+        sessionId: row.sessionId,
+        source: row.source,
+      })));
     },
 
     async enrollTotp(input: Readonly<{
@@ -683,6 +729,39 @@ export function createDefaultIdentityService(
           );
       });
       await audit({ action: "auth.mfa.reset", principalId });
+    },
+
+    async readMultiFactor(input: Readonly<{ principalId: string }>) {
+      const principalId = requireIdentifier(
+        input.principalId,
+        "Principal identifier",
+      );
+      const [credential, recoveryCodes] = await Promise.all([
+        options.dataSource.getRepository<PrincipalCredentialRow>(
+          principalCredentialEntityName,
+        ).findOne({
+          where: {
+            principalId,
+            kind: "TOTP",
+            status: "ACTIVE",
+            revokedAt: IsNull(),
+          },
+        }),
+        options.dataSource.getRepository<RecoveryCodeRow>(
+          recoveryCodeEntityName,
+        ).count({
+          where: {
+            principalId,
+            usedAt: IsNull(),
+            revokedAt: IsNull(),
+          },
+        }),
+      ]);
+      return Object.freeze({
+        principalId,
+        recoveryCodesRemaining: recoveryCodes,
+        totpEnabled: credential !== null,
+      });
     },
   };
 

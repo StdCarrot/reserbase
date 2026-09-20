@@ -12,6 +12,7 @@ import {
 } from "../../typeorm/src/index.js";
 import {
   PASSWORD_HASH_PARAMETERS,
+  createAuthAdapter,
   createDefaultIdentityService,
   hashPassword,
   verifyPassword,
@@ -196,6 +197,79 @@ describe("default credentials and sessions", () => {
       token: issued.token,
       currentPermissionVersion: 4,
     })).resolves.toBeUndefined();
+  });
+
+  test("resolves host-prefixed browser session cookies before the legacy cookie", async () => {
+    const adapter = createAuthAdapter({
+      credentialProtectionKey,
+      dataSource,
+      issuer: "https://booking.example.test/api/reserbase/auth",
+      publicClients: [],
+    });
+    const issued = await adapter.identity.issueSession({
+      principalId: "principal-1",
+      source: "PASSWORD",
+      permissionVersion: 0,
+      expiresInSeconds: 300,
+    });
+    await expect(adapter.resolve(new Request(
+      "https://booking.example.test/api/reserbase/v1/me",
+      {
+        headers: {
+          cookie: "reserbase_session=invalid-legacy-value; "
+            + `__Host-reserbase_session=${issued.token}`,
+        },
+      },
+    ))).resolves.toMatchObject({
+      principal: {
+        kind: "principal",
+        principalId: "principal-1",
+      },
+      sessionId: issued.sessionId,
+    });
+  });
+
+  test("returns safe user, session, and multi-factor administration metadata", async () => {
+    const service = createDefaultIdentityService({
+      credentialProtectionKey,
+      dataSource,
+    });
+    await expect(service.createUser({
+      principalId: "principal-2",
+    })).resolves.toEqual({
+      kind: "principal",
+      principalId: "principal-2",
+    });
+    await expect(service.listUsers()).resolves.toEqual([
+      { kind: "principal", principalId: "principal-1" },
+      { kind: "principal", principalId: "principal-2" },
+    ]);
+    const session = await service.issueSession({
+      principalId: "principal-2",
+      source: "PASSWORD",
+      permissionVersion: 0,
+      expiresInSeconds: 300,
+    });
+    const sessions = await service.listSessions();
+    expect(sessions).toEqual([
+      expect.objectContaining({
+        principalId: "principal-2",
+        sessionId: session.sessionId,
+        revokedAt: null,
+      }),
+    ]);
+    expect(JSON.stringify(sessions)).not.toContain(session.token);
+    await expect(service.readMultiFactor({
+      principalId: "principal-2",
+    })).resolves.toEqual({
+      principalId: "principal-2",
+      recoveryCodesRemaining: 0,
+      totpEnabled: false,
+    });
+    await service.revokeSession({ sessionId: session.sessionId });
+    await expect(service.listSessions()).resolves.toEqual([
+      expect.objectContaining({ revokedAt: expect.any(String) }),
+    ]);
   });
 
   test("encrypts TOTP seeds, rejects replay, and consumes hashed recovery codes once", async () => {

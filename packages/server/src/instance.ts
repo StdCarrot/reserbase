@@ -17,6 +17,10 @@ import {
   createCredentialExchangeRoutes,
   type CredentialExchangeRoutes,
 } from "./auth/exchange-routes.js";
+import {
+  createAuthInteractionRoutes,
+  type AuthInteractionRoutes,
+} from "./auth/interaction-routes.js";
 
 export interface ReserbaseServerInstance<
   TDataSource extends ReserbaseDataSource = ReserbaseDataSource,
@@ -29,6 +33,7 @@ export interface ReserbaseServerInstance<
   readonly publicMountPaths: PublicMountPaths;
   readonly authRoutes?: AuthProtocolRoutes;
   readonly credentialExchangeRoutes?: CredentialExchangeRoutes;
+  readonly authInteractionRoutes?: AuthInteractionRoutes;
   handle(request: Request): Promise<Response>;
 }
 
@@ -122,6 +127,14 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         rateLimit,
         resolveRequestContext: config.core.resolveRequestContext,
       });
+  const authInteractionRoutes = config.authInteractions === undefined
+    ? undefined
+    : createAuthInteractionRoutes({
+        config: config.authInteractions,
+        initializeDataSource,
+        rateLimit,
+        resolveRequestContext: config.core.resolveRequestContext,
+      });
 
   return Object.freeze({
     config,
@@ -138,6 +151,9 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     ...(credentialExchangeRoutes === undefined
       ? {}
       : { credentialExchangeRoutes }),
+    ...(authInteractionRoutes === undefined
+      ? {}
+      : { authInteractionRoutes }),
     async handle(request: Request) {
       const pathname = new URL(request.url).pathname;
       const isDavRequest = isDavPath(
@@ -149,6 +165,11 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
 
       if (credentialExchangeRoutes !== undefined) {
         const response = await credentialExchangeRoutes.handle(request);
+        if (response !== null) return decorate(response);
+      }
+
+      if (authInteractionRoutes !== undefined) {
+        const response = await authInteractionRoutes.handle(request);
         if (response !== null) return decorate(response);
       }
 

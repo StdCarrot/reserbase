@@ -436,6 +436,12 @@ importers:
         specifier: workspace:*
         version: link:../server
     devDependencies:
+      '@types/react':
+        specifier: 'catalog:'
+        version: 19.2.2
+      '@types/react-dom':
+        specifier: 'catalog:'
+        version: 19.2.2(@types/react@19.2.2)
       next:
         specifier: 'catalog:'
         version: 16.2.10(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
@@ -454,6 +460,9 @@ importers:
 
   packages/server:
     dependencies:
+      '@reserbase/auth':
+        specifier: workspace:*
+        version: link:../auth
       '@reserbase/core':
         specifier: workspace:*
         version: link:../core

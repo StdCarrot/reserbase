@@ -15,8 +15,10 @@ import { requirePkceForPublicClient } from "./grant-policy.js";
 export interface OAuthProviderConfigurationInput {
   readonly accountClaims: OAuthAccountClaimsResolver;
   readonly clients: readonly ClientMetadata[];
+  readonly cookiePath?: string;
   readonly cookieKeys?: readonly string[];
   readonly jwks: JWKS;
+  readonly interactionPath?: string;
   readonly resourceAudience: string;
   readonly resourceScopes: readonly string[];
 }
@@ -37,6 +39,24 @@ export function createOAuthProviderConfiguration(
     "profile",
     ...resourceScopes,
   ]);
+  const interactionPath = input.interactionPath ?? "/interaction";
+  const cookiePath = input.cookiePath ?? "/";
+  if (
+    !interactionPath.startsWith("/")
+    || interactionPath.startsWith("//")
+    || interactionPath.endsWith("/")
+    || interactionPath.includes("\\")
+  ) {
+    throw new TypeError("OAuth interaction path is invalid.");
+  }
+  if (
+    !cookiePath.startsWith("/")
+    || cookiePath.startsWith("//")
+    || (cookiePath !== "/" && cookiePath.endsWith("/"))
+    || cookiePath.includes("\\")
+  ) {
+    throw new TypeError("OAuth cookie path is invalid.");
+  }
   return {
     clients: [...input.clients],
     claims: {
@@ -54,11 +74,13 @@ export function createOAuthProviderConfiguration(
         : [...input.cookieKeys],
       long: {
         httpOnly: true,
+        path: cookiePath,
         sameSite: "lax",
         signed: true,
       },
       short: {
         httpOnly: true,
+        path: cookiePath,
         sameSite: "lax",
         signed: true,
       },
@@ -108,7 +130,11 @@ export function createOAuthProviderConfiguration(
       },
     },
     interactions: {
-      url: (_context, interaction) => `/interaction/${interaction.uid}`,
+      url: (_context, interaction) => input.interactionPath === undefined
+        ? `/interaction/${encodeURIComponent(interaction.uid)}`
+        : `${interactionPath}?interaction=${
+            encodeURIComponent(interaction.uid)
+          }`,
     },
     issueRefreshToken: (_context, client) => (
       client.grantTypeAllowed("refresh_token")

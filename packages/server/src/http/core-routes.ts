@@ -402,6 +402,28 @@ const definitions = [
   cursorRoute("waitlist.listManaged", "/waitlist/managed"),
   cursorRoute("audit.list", "/audit"),
   readRoute("audit.read", "/audit/:auditEntryId", "auditEntryId"),
+  cursorRoute("user.list", "/system/users"),
+  directRoute("user.create", "POST", "/system/users", ["principalId"]),
+  cursorRoute("authSession.list", "/system/auth-sessions"),
+  directRoute(
+    "authSession.revoke",
+    "DELETE",
+    "/system/auth-sessions/:sessionId",
+    [],
+    "sessionId",
+  ),
+  readRoute(
+    "multiFactor.read",
+    "/system/users/:principalId/multi-factor",
+    "principalId",
+  ),
+  directRoute(
+    "multiFactor.reset",
+    "DELETE",
+    "/system/users/:principalId/multi-factor",
+    [],
+    "principalId",
+  ),
   cursorRoute("oauthClient.list", "/system/oauth-clients"),
   directRoute("oauthClient.create", "POST", "/system/oauth-clients", [
     "clientId", "clientType", "redirectUris", "grantTypes", "scopes",

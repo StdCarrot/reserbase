@@ -466,6 +466,12 @@ export const CORE_OPERATION_IDS = Object.freeze([
   "waitlist.listManaged",
   "audit.list",
   "audit.read",
+  "user.list",
+  "user.create",
+  "authSession.list",
+  "authSession.revoke",
+  "multiFactor.read",
+  "multiFactor.reset",
   "oauthClient.list",
   "oauthClient.create",
   "oauthClient.revoke",
@@ -504,6 +510,9 @@ const REQUIRED_IDEMPOTENCY_OPERATION_IDS = Object.freeze([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
+  "user.create",
+  "authSession.revoke",
+  "multiFactor.reset",
   "oauthClient.create",
   "oauthClient.revoke",
   "signingKey.rotate",
@@ -557,6 +566,9 @@ const FAMILY_SCENARIOS = {
   bookingSeries: ["AC-02", "AC-05"],
   waitlist: ["MU-05", "AC-04"],
   audit: ["MR-04", "CX-01", "CX-10"],
+  user: ["CX-09"],
+  authSession: ["CX-09"],
+  multiFactor: ["CX-09"],
   oauthClient: ["CX-09"],
   signingKey: ["CX-09"],
   externalIdentity: ["CX-09"],
@@ -585,6 +597,30 @@ const systemRead = authorization(alternative(
 ));
 const systemManage = authorization(alternative(
   "reserbase.system-organization.manage",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const userRead = authorization(alternative(
+  "reserbase.user.read",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const userManage = authorization(alternative(
+  "reserbase.user.manage",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const authSessionRead = authorization(alternative(
+  "reserbase.auth-session.read",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const authSessionManage = authorization(alternative(
+  "reserbase.auth-session.manage",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const multiFactorRead = authorization(alternative(
+  "reserbase.multi-factor.read",
+  { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
+));
+const multiFactorManage = authorization(alternative(
+  "reserbase.multi-factor.manage",
   { kind: "SYSTEM", role: "SYSTEM_ADMIN" },
 ));
 const oauthClientRead = authorization(alternative(
@@ -1095,6 +1131,12 @@ const CORE_OPERATION_ERROR_CODES = {
   "waitlist.listManaged": ORGANIZATION_ERRORS,
   "audit.list": ORGANIZATION_ERRORS,
   "audit.read": TENANT_TARGET_ERRORS,
+  "user.list": AUTH_ERRORS,
+  "user.create": SYSTEM_MUTATION_ERRORS,
+  "authSession.list": AUTH_ERRORS,
+  "authSession.revoke": SYSTEM_MUTATION_ERRORS,
+  "multiFactor.read": AUTH_ERRORS,
+  "multiFactor.reset": SYSTEM_MUTATION_ERRORS,
   "oauthClient.list": AUTH_ERRORS,
   "oauthClient.create": SYSTEM_MUTATION_ERRORS,
   "oauthClient.revoke": SYSTEM_MUTATION_ERRORS,
@@ -1134,6 +1176,9 @@ function defineCoreOperation(
     organizationContextRequired:
       !operationId.startsWith("systemOrganization.")
       && !operationId.startsWith("audit.")
+      && !operationId.startsWith("user.")
+      && !operationId.startsWith("authSession.")
+      && !operationId.startsWith("multiFactor.")
       && !operationId.startsWith("oauthClient.")
       && !operationId.startsWith("signingKey.")
       && !operationId.startsWith("externalIdentity."),
@@ -1325,6 +1370,22 @@ const CORE_OPERATION_DEFINITIONS = [
   defineCoreOperation("waitlist.listManaged", { authorization: waitlistManage }),
   defineCoreOperation("audit.list", { authorization: auditRead }),
   defineCoreOperation("audit.read", { authorization: auditRead }),
+  defineCoreOperation("user.list", { authorization: userRead }),
+  defineCoreOperation("user.create", {
+    authorization: userManage, mutation: true, success: "CREATED",
+  }),
+  defineCoreOperation("authSession.list", {
+    authorization: authSessionRead,
+  }),
+  defineCoreOperation("authSession.revoke", {
+    authorization: authSessionManage, mutation: true, success: "EMPTY",
+  }),
+  defineCoreOperation("multiFactor.read", {
+    authorization: multiFactorRead,
+  }),
+  defineCoreOperation("multiFactor.reset", {
+    authorization: multiFactorManage, mutation: true, success: "EMPTY",
+  }),
   defineCoreOperation("oauthClient.list", { authorization: oauthClientRead }),
   defineCoreOperation("oauthClient.create", {
     authorization: oauthClientManage, mutation: true, success: "CREATED",

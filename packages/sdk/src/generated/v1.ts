@@ -51,6 +51,16 @@ export const CORE_OPERATIONS = Object.freeze([
     path: "/audit/{auditEntryId}"
   },
   {
+    operationId: "authSession.list",
+    method: "GET",
+    path: "/system/auth-sessions"
+  },
+  {
+    operationId: "authSession.revoke",
+    method: "DELETE",
+    path: "/system/auth-sessions/{sessionId}"
+  },
+  {
     operationId: "availability.read",
     method: "GET",
     path: "/availability"
@@ -179,6 +189,16 @@ export const CORE_OPERATIONS = Object.freeze([
     operationId: "membership.update",
     method: "PATCH",
     path: "/memberships/{membershipId}"
+  },
+  {
+    operationId: "multiFactor.read",
+    method: "GET",
+    path: "/system/users/{principalId}/multi-factor"
+  },
+  {
+    operationId: "multiFactor.reset",
+    method: "DELETE",
+    path: "/system/users/{principalId}/multi-factor"
   },
   {
     operationId: "oauthClient.create",
@@ -426,6 +446,16 @@ export const CORE_OPERATIONS = Object.freeze([
     path: "/system/organizations/{organizationId}"
   },
   {
+    operationId: "user.create",
+    method: "POST",
+    path: "/system/users"
+  },
+  {
+    operationId: "user.list",
+    method: "GET",
+    path: "/system/users"
+  },
+  {
     operationId: "waitlist.join",
     method: "POST",
     path: "/waitlist"
@@ -461,6 +491,8 @@ export type CoreOperationId = "apiCredential.create"
   | "applicationPassword.revoke"
   | "audit.list"
   | "audit.read"
+  | "authSession.list"
+  | "authSession.revoke"
   | "availability.read"
   | "booking.approve"
   | "booking.assign"
@@ -487,6 +519,8 @@ export type CoreOperationId = "apiCredential.create"
   | "membership.list"
   | "membership.read"
   | "membership.update"
+  | "multiFactor.read"
+  | "multiFactor.reset"
   | "oauthClient.create"
   | "oauthClient.list"
   | "oauthClient.revoke"
@@ -536,6 +570,8 @@ export type CoreOperationId = "apiCredential.create"
   | "systemOrganization.list"
   | "systemOrganization.read"
   | "systemOrganization.update"
+  | "user.create"
+  | "user.list"
   | "waitlist.join"
   | "waitlist.leave"
   | "waitlist.listManaged"
@@ -708,6 +744,14 @@ export class ReserbaseClient {
     return this.invoke("audit.read", input);
   }
 
+  authSessionList(input: OperationInput = {}) {
+    return this.invoke("authSession.list", input);
+  }
+
+  authSessionRevoke(input: OperationInput = {}) {
+    return this.invoke("authSession.revoke", input);
+  }
+
   availabilityRead(input: OperationInput = {}) {
     return this.invoke("availability.read", input);
   }
@@ -810,6 +854,14 @@ export class ReserbaseClient {
 
   membershipUpdate(input: OperationInput = {}) {
     return this.invoke("membership.update", input);
+  }
+
+  multiFactorRead(input: OperationInput = {}) {
+    return this.invoke("multiFactor.read", input);
+  }
+
+  multiFactorReset(input: OperationInput = {}) {
+    return this.invoke("multiFactor.reset", input);
   }
 
   oauthClientCreate(input: OperationInput = {}) {
@@ -1006,6 +1058,14 @@ export class ReserbaseClient {
 
   systemOrganizationUpdate(input: OperationInput = {}) {
     return this.invoke("systemOrganization.update", input);
+  }
+
+  userCreate(input: OperationInput = {}) {
+    return this.invoke("user.create", input);
+  }
+
+  userList(input: OperationInput = {}) {
+    return this.invoke("user.list", input);
   }
 
   waitlistJoin(input: OperationInput = {}) {

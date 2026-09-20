@@ -20,6 +20,18 @@ export const ADMIN_CAPABILITY_PERMISSIONS = Object.freeze({
   bookingApprove: "reserbase.booking.approve",
   bookingAssign: "reserbase.booking.assign",
   auditRead: "reserbase.audit.read",
+  userRead: "reserbase.user.read",
+  userManage: "reserbase.user.manage",
+  sessionRead: "reserbase.auth-session.read",
+  sessionManage: "reserbase.auth-session.manage",
+  multiFactorRead: "reserbase.multi-factor.read",
+  multiFactorManage: "reserbase.multi-factor.manage",
+  oauthClientRead: "reserbase.oauth-client.read",
+  oauthClientManage: "reserbase.oauth-client.manage",
+  signingKeyRead: "reserbase.signing-key.read",
+  signingKeyManage: "reserbase.signing-key.manage",
+  apiCredentialRead: "reserbase.api-credential.read",
+  apiCredentialManage: "reserbase.api-credential.manage",
 } as const);
 
 export type AdminCapability = keyof typeof ADMIN_CAPABILITY_PERMISSIONS;

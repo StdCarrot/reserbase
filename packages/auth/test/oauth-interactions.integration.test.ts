@@ -1,0 +1,197 @@
+import {
+  createHash,
+  randomBytes,
+} from "node:crypto";
+
+import {
+  createDatabaseNamespace,
+  createReserbaseDataSourceConfiguration,
+} from "@reserbase/typeorm";
+import { DataSource } from "typeorm";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import {
+  createOAuthClientRegistry,
+  createOAuthOidcProvider,
+} from "../src/index.js";
+
+function updateCookies(cookies: Map<string, string>, response: Response) {
+  const values = "getSetCookie" in response.headers
+    ? response.headers.getSetCookie()
+    : [];
+  for (const header of values) {
+    const pair = header.split(";", 1)[0];
+    const separator = pair?.indexOf("=") ?? -1;
+    if (pair !== undefined && separator > 0) {
+      cookies.set(pair.slice(0, separator), pair.slice(separator + 1));
+    }
+  }
+}
+
+function cookieHeader(cookies: Map<string, string>) {
+  return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
+}
+
+function request(url: string, cookies: Map<string, string>) {
+  return new Request(url, {
+    headers: cookies.size === 0 ? {} : { cookie: cookieHeader(cookies) },
+  });
+}
+
+function interaction(response: Response, base: string) {
+  const location = response.headers.get("location");
+  if (location === null) throw new Error("OAuth response did not redirect.");
+  const url = new URL(location, base);
+  const interactionId = url.searchParams.get("interaction");
+  if (interactionId === null) {
+    throw new Error(`OAuth redirect is not an interaction: ${url.href}`);
+  }
+  return { interactionId, url };
+}
+
+describe("OAuth interaction controller", () => {
+  let dataSource: DataSource;
+  const credentialProtectionKey = randomBytes(32);
+
+  beforeEach(async () => {
+    const configuration = createReserbaseDataSourceConfiguration(
+      createDatabaseNamespace({
+        dialect: "sqlite",
+        tablePrefix: "oauth_interaction_",
+      }),
+    );
+    dataSource = new DataSource({
+      type: "better-sqlite3",
+      database: ":memory:",
+      ...configuration,
+    });
+    await dataSource.initialize();
+    await dataSource.runMigrations();
+    await dataSource.getRepository("ReserbasePrincipal").insert({
+      principalId: "principal-1",
+      kind: "principal",
+    });
+  });
+
+  afterEach(async () => {
+    if (dataSource.isInitialized) await dataSource.destroy();
+  });
+
+  test("completes login and explicit consent through bounded interaction data", async () => {
+    const issuer = "http://localhost/api/reserbase/auth";
+    const clientOrigin = "https://client.example.test";
+    const resourceAudience = "https://booking.example.test/api/reserbase/v1";
+    const clients = createOAuthClientRegistry({
+      credentialProtectionKey,
+      dataSource,
+    });
+    await clients.register({
+      clientId: "public-client",
+      clientType: "PUBLIC",
+      redirectUris: [`${clientOrigin}/callback`],
+      grantTypes: ["authorization_code", "refresh_token"],
+      scopes: ["openid", "api:read"],
+    });
+    const protocol = await createOAuthOidcProvider({
+      accountClaims: async (principalId) => ({
+        sub: principalId,
+        credential_id: `login:${principalId}`,
+        permission_version: 0,
+      }),
+      credentialProtectionKey,
+      dataSource,
+      interactionPath: "/api/reserbase/auth/interactions/consent",
+      issuer,
+      resourceAudience,
+      resourceScopes: ["api:read"],
+    });
+    const verifier = randomBytes(48).toString("base64url");
+    const authorize = new URL(`${issuer}/auth`);
+    authorize.search = new URLSearchParams({
+      client_id: "public-client",
+      code_challenge: createHash("sha256")
+        .update(verifier, "ascii")
+        .digest("base64url"),
+      code_challenge_method: "S256",
+      nonce: randomBytes(16).toString("base64url"),
+      redirect_uri: `${clientOrigin}/callback`,
+      resource: resourceAudience,
+      response_type: "code",
+      scope: "openid api:read",
+    }).toString();
+    const cookies = new Map<string, string>();
+
+    const authorization = await protocol.handle(request(authorize.href, cookies));
+    const interactionCookies = "getSetCookie" in authorization.headers
+      ? authorization.headers.getSetCookie()
+      : [];
+    const promptCookies = interactionCookies.filter((header) => (
+      header.startsWith("_interaction=")
+      || header.startsWith("_interaction.sig=")
+    ));
+    expect(promptCookies).toHaveLength(2);
+    expect(promptCookies).toEqual([
+      expect.stringMatching(/path=\/api\/reserbase\/auth;/iu),
+      expect.stringMatching(/path=\/api\/reserbase\/auth;/iu),
+    ]);
+    updateCookies(cookies, authorization);
+    const login = interaction(authorization, issuer);
+    expect(login.url.pathname)
+      .toBe("/api/reserbase/auth/interactions/consent");
+    await expect(protocol.interactions.describe({
+      interactionId: login.interactionId,
+      request: request(login.url.href, cookies),
+    })).resolves.toEqual({
+      interactionId: login.interactionId,
+      kind: "SIGN_IN",
+    });
+
+    let response = await protocol.interactions.finish({
+      approved: true,
+      interactionId: login.interactionId,
+      principalId: "principal-1",
+      request: request(login.url.href, cookies),
+    });
+    updateCookies(cookies, response);
+    response = await protocol.handle(request(
+      new URL(response.headers.get("location")!, issuer).href,
+      cookies,
+    ));
+    updateCookies(cookies, response);
+    const consent = interaction(response, issuer);
+    const description = await protocol.interactions.describe({
+      interactionId: consent.interactionId,
+      request: request(consent.url.href, cookies),
+    });
+    expect(description).toMatchObject({
+      interactionId: consent.interactionId,
+      kind: "OAUTH_CONSENT",
+      oauth: {
+        clientId: "public-client",
+        clientName: "public-client",
+        scopes: expect.arrayContaining(["openid", "api:read"]),
+      },
+    });
+    expect(JSON.stringify(description)).not.toContain(verifier);
+
+    response = await protocol.interactions.finish({
+      approved: true,
+      interactionId: consent.interactionId,
+      principalId: "principal-1",
+      request: request(consent.url.href, cookies),
+    });
+    updateCookies(cookies, response);
+    for (let redirect = 0; redirect < 3; redirect += 1) {
+      const location = response.headers.get("location");
+      if (location === null) throw new Error("OAuth flow stopped.");
+      const next = new URL(location, issuer);
+      if (next.origin === clientOrigin) {
+        expect(next.searchParams.get("code")).toEqual(expect.any(String));
+        return;
+      }
+      response = await protocol.handle(request(next.href, cookies));
+      updateCookies(cookies, response);
+    }
+    throw new Error("OAuth consent did not return to the public client.");
+  });
+});

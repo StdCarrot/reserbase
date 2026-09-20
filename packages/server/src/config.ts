@@ -22,6 +22,7 @@ import {
 } from "./http/rate-limit.js";
 import type { AuthProtocolRouteConfig } from "./auth/auth-routes.js";
 import type { CredentialExchangeRouteConfig } from "./auth/exchange-routes.js";
+import type { AuthInteractionRouteConfig } from "./auth/interaction-routes.js";
 
 export interface ReserbaseDataSource {
   readonly isInitialized: boolean;
@@ -39,6 +40,7 @@ export interface ReserbaseServerConfig<
   readonly rateLimit?: RateLimitConfig;
   readonly auth?: AuthProtocolRouteConfig;
   readonly credentialExchange?: CredentialExchangeRouteConfig;
+  readonly authInteractions?: AuthInteractionRouteConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
 }
@@ -55,6 +57,7 @@ export interface ResolvedReserbaseServerConfig<
   readonly rateLimit: ResolvedRateLimitConfig;
   readonly auth?: AuthProtocolRouteConfig;
   readonly credentialExchange?: CredentialExchangeRouteConfig;
+  readonly authInteractions?: AuthInteractionRouteConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
 }
@@ -103,6 +106,18 @@ export function resolveReserbaseServerConfig<
       )
     )
     || (
+      config.authInteractions !== undefined
+      && (
+        !isObject(config.authInteractions)
+        || typeof config.authInteractions.basePath !== "string"
+        || typeof config.authInteractions.publicOrigin !== "string"
+        || !isObject(config.authInteractions.renderer)
+        || typeof config.authInteractions.renderer.render !== "function"
+        || !isObject(config.authInteractions.service)
+        || typeof config.authInteractions.service.view !== "function"
+      )
+    )
+    || (
       config.operations !== undefined
       && !hasCompleteOperations(config.operations)
     )
@@ -138,6 +153,9 @@ export function resolveReserbaseServerConfig<
     ...(config.credentialExchange === undefined
       ? {}
       : { credentialExchange: config.credentialExchange }),
+    ...(config.authInteractions === undefined
+      ? {}
+      : { authInteractions: config.authInteractions }),
     ...(config.decorateResponse === undefined
       ? {}
       : { decorateResponse: config.decorateResponse }),

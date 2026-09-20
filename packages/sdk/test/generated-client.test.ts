@@ -14,9 +14,9 @@ describe("generated v1 client", () => {
       new URL("../src/generated/v1.ts", import.meta.url),
       "utf8",
     );
-    expect(CORE_OPERATIONS).toHaveLength(87);
+    expect(CORE_OPERATIONS).toHaveLength(93);
     expect(new Set(CORE_OPERATIONS.map(({ operationId }) => operationId)).size)
-      .toBe(87);
+      .toBe(93);
     expect(source).not.toContain("@reserbase/server");
     expect(source).not.toContain(process.cwd());
   });

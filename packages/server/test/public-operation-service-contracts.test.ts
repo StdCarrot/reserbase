@@ -62,6 +62,12 @@ const PREVIOUSLY_PROVEN_OPERATION_IDS = Object.freeze([
   "bookingSeries.editWhole",
   "audit.list",
   "audit.read",
+  "user.list",
+  "user.create",
+  "authSession.list",
+  "authSession.revoke",
+  "multiFactor.read",
+  "multiFactor.reset",
   "oauthClient.list",
   "oauthClient.create",
   "oauthClient.revoke",
@@ -482,6 +488,18 @@ describe("public operation service contracts", () => {
       audit: {
         list: provenElsewhere(),
         read: provenElsewhere(),
+      },
+      user: {
+        list: provenElsewhere(),
+        create: provenElsewhere(),
+      },
+      authSession: {
+        list: provenElsewhere(),
+        revoke: provenElsewhere(),
+      },
+      multiFactor: {
+        read: provenElsewhere(),
+        reset: provenElsewhere(),
       },
       oauthClient: {
         list: provenElsewhere(),

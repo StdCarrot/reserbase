@@ -22,7 +22,7 @@ function capabilities(...granted: readonly string[]) {
 }
 
 describe("administration navigation", () => {
-  test("covers every Stage 3 core administration area", () => {
+  test("covers every core and identity administration area", () => {
     expect(CORE_ADMIN_PAGES.map(({ id }) => id)).toEqual([
       "organization",
       "scopes",
@@ -36,7 +36,33 @@ describe("administration navigation", () => {
       "approvals",
       "assignments",
       "audit",
+      "users",
+      "sessions",
+      "credentials",
+      "oauth-clients",
+      "signing-keys",
+      "multi-factor",
     ]);
+  });
+
+  test("filters identity administration by read and manage capabilities", () => {
+    const navigation = createAdminNavigation({
+      mountPath: "/operations",
+      capabilities: capabilities(
+        "userRead",
+        "sessionRead",
+        "oauthClientRead",
+      ),
+    });
+    expect(navigation.map(({ id }) => id)).toEqual([
+      "users",
+      "sessions",
+      "oauth-clients",
+    ]);
+    expect(ADMIN_CAPABILITY_PERMISSIONS.sessionManage)
+      .toBe("reserbase.auth-session.manage");
+    expect(ADMIN_CAPABILITY_PERMISSIONS.multiFactorManage)
+      .toBe("reserbase.multi-factor.manage");
   });
 
   test("requires each page's declared permission-derived capability", () => {

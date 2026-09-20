@@ -1,5 +1,6 @@
 import {
   createAuthAdapter,
+  createAuthInteractionService,
   createExchangeCredentialService,
   createOAuthSigningKeyService,
 } from "@reserbase/auth";
@@ -10,6 +11,7 @@ import {
 } from "@reserbase/core";
 import {
   composeReserbaseProxy,
+  createNextAuthInteractionRenderer,
   createNextReserbase,
 } from "@reserbase/next";
 import {
@@ -21,6 +23,9 @@ import {
   getReferenceDataSource,
   initializeReferenceDataSource,
 } from "./data-source.js";
+import {
+  resolveReferenceCredentialProtectionKey,
+} from "./credential-protection-key.js";
 import {
   createTypeOrmExchangeCredentialRepository,
 } from "@reserbase/typeorm";
@@ -39,6 +44,10 @@ function createReferenceReserbase() {
   const publicMountPaths = createPublicMountPaths();
   const authIssuer = process.env.RESERBASE_AUTH_ISSUER
     ?? "http://localhost:3000/api/reserbase/auth";
+  const authIssuerUrl = new URL(authIssuer);
+  const authInteractionBasePath = `${
+    authIssuerUrl.pathname.replace(/\/$/u, "")
+  }/interactions`;
   const authAdapter = createAuthAdapter({
     credentialProtectionKey: getCredentialProtectionKey(),
     dataSource,
@@ -110,6 +119,11 @@ function createReferenceReserbase() {
     },
   } satisfies ReserbaseConfig);
   const core = createReserbase(coreConfig);
+  const authInteractionService = createAuthInteractionService({
+    identity: authAdapter.identity,
+    interactionBasePath: authInteractionBasePath,
+    permissionVersion: async () => 0,
+  });
   const server = createReserbaseServer({
     core,
     dataSource,
@@ -123,6 +137,13 @@ function createReferenceReserbase() {
         return (await resolveExchangeCredentials())
           .exchangeApiCredential(input);
       },
+    },
+    authInteractions: {
+      basePath: authInteractionBasePath,
+      oauth: authAdapter.oauth.interactions,
+      publicOrigin: authIssuerUrl.origin,
+      renderer: createNextAuthInteractionRenderer(),
+      service: authInteractionService,
     },
     publicMountPaths,
     decorateResponse(response) {
@@ -139,6 +160,7 @@ function createReferenceReserbase() {
 
   return Object.freeze({
     authAdapter,
+    authInteractionService,
     core,
     coreConfig,
     dataSource,
@@ -164,7 +186,9 @@ function getCredentialProtectionKey() {
   if (existing !== undefined) {
     return existing as Uint8Array;
   }
-  const key = crypto.getRandomValues(new Uint8Array(32));
+  const key = resolveReferenceCredentialProtectionKey(
+    process.env.RESERBASE_CREDENTIAL_PROTECTION_KEY,
+  );
   globalCompositions[credentialProtectionKey] = key;
   return key;
 }
