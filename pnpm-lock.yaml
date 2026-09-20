@@ -83,6 +83,9 @@ importers:
       '@reserbase/auth':
         specifier: workspace:*
         version: link:../../packages/auth
+      '@reserbase/caldav':
+        specifier: workspace:*
+        version: link:../../packages/caldav
       '@reserbase/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -424,7 +427,7 @@ importers:
         version: 1.1.0(better-sqlite3@12.11.1)(mysql2@3.22.6(@types/node@22.20.1))(pg@8.22.0)
 
   packages/caldav:
-    devDependencies:
+    dependencies:
       ical.js:
         specifier: 'catalog:'
         version: 2.2.1
@@ -470,6 +473,9 @@ importers:
       '@reserbase/auth':
         specifier: workspace:*
         version: link:../auth
+      '@reserbase/caldav':
+        specifier: workspace:*
+        version: link:../caldav
       '@reserbase/core':
         specifier: workspace:*
         version: link:../core

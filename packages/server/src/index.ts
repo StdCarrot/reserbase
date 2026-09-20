@@ -6,6 +6,7 @@ export * from "./auth/interaction-routes.js";
 export * from "./authorization/authorization-service.js";
 export * from "./bookings/booking-service.js";
 export * from "./bookings/booking-series-service.js";
+export * from "./caldav/caldav-booking-adapter.js";
 export * from "./config.js";
 export * from "./extensions/extension-definition.js";
 export * from "./extensions/extension-hooks.js";

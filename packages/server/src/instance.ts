@@ -21,6 +21,13 @@ import {
   createAuthInteractionRoutes,
   type AuthInteractionRoutes,
 } from "./auth/interaction-routes.js";
+import {
+  createDavRouter,
+  type DavAuthenticationContext,
+  type DavRouter,
+} from "@reserbase/caldav";
+import { createCalDavBookingAdapter } from "./caldav/caldav-booking-adapter.js";
+import { hashRateLimitKey } from "./http/rate-limit.js";
 
 export interface ReserbaseServerInstance<
   TDataSource extends ReserbaseDataSource = ReserbaseDataSource,
@@ -34,6 +41,7 @@ export interface ReserbaseServerInstance<
   readonly authRoutes?: AuthProtocolRoutes;
   readonly credentialExchangeRoutes?: CredentialExchangeRoutes;
   readonly authInteractionRoutes?: AuthInteractionRoutes;
+  readonly caldavRoutes?: DavRouter;
   handle(request: Request): Promise<Response>;
 }
 
@@ -135,6 +143,44 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         rateLimit,
         resolveRequestContext: config.core.resolveRequestContext,
       });
+  const caldavContexts = new WeakMap<
+    DavAuthenticationContext,
+    Promise<Awaited<ReturnType<
+      NonNullable<typeof config.caldav>["requestContext"]
+    >>>
+  >();
+  const caldavRequestContext = config.caldav === undefined
+    ? undefined
+    : (auth: DavAuthenticationContext, request: Request) => {
+        const existing = caldavContexts.get(auth);
+        if (existing !== undefined) return existing;
+        const resolved = Promise.resolve(
+          config.caldav!.requestContext(auth, request),
+        );
+        caldavContexts.set(auth, resolved);
+        return resolved;
+      };
+  const caldavRoutes = config.caldav === undefined
+    ? undefined
+    : createDavRouter({
+        authenticate: config.caldav.authenticate,
+        basePath: config.publicMountPaths.caldavPath,
+        bookings: createCalDavBookingAdapter({
+          operations: config.caldav.bookingOperations ?? config.operations!,
+          requestContext: caldavRequestContext!,
+        }),
+        async rateLimit(request, auth) {
+          const context = await caldavRequestContext!(auth, request);
+          const key = await rateLimit.key(request, context);
+          const result = await rateLimit.store.consume({
+            bucketKey: hashRateLimitKey(`caldav:${key}`),
+            limit: rateLimit.limit,
+            windowSeconds: rateLimit.windowSeconds,
+          });
+          return result.allowed;
+        },
+        store: config.caldav.store,
+      });
 
   return Object.freeze({
     config,
@@ -154,6 +200,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     ...(authInteractionRoutes === undefined
       ? {}
       : { authInteractionRoutes }),
+    ...(caldavRoutes === undefined ? {} : { caldavRoutes }),
     async handle(request: Request) {
       const pathname = new URL(request.url).pathname;
       const isDavRequest = isDavPath(
@@ -162,6 +209,15 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       )
         && DAV_METHODS.has(request.method);
       const isHealthRequest = pathname === "/api/reserbase/health";
+
+      if (
+        caldavRoutes !== undefined
+        && isDavPath(pathname, config.publicMountPaths.caldavPath)
+      ) {
+        await initializeDataSource();
+        const response = await caldavRoutes.handle(request);
+        if (response !== null) return decorate(response);
+      }
 
       if (credentialExchangeRoutes !== undefined) {
         const response = await credentialExchangeRoutes.handle(request);

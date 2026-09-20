@@ -5,6 +5,12 @@ export type {
   ServiceOfferingRecord,
 } from "./entities/index.js";
 export {
+  calendarObjectBaseTableName,
+  calendarObjectEntityName,
+  calendarSyncChangeBaseTableName,
+  calendarSyncChangeEntityName,
+  type CalendarObjectRecord,
+  type CalendarSyncChangeRecord,
   MAX_SYSTEM_OPERATION_OUTCOME_LENGTH,
   systemAuditEntryBaseTableName,
   systemAuditEntryEntityName,
@@ -13,6 +19,11 @@ export {
   type SystemAuditEntryRecord,
   type SystemIdempotencyRecordRow,
 } from "./entities/index.js";
+export {
+  createTypeOrmCalendarRepository,
+  type CalendarRepositoryObject,
+  type CalendarRepositorySyncChange,
+} from "./repositories/calendar-repository.js";
 export {
   createDatabaseNamespace,
   type DatabaseNamespace,

@@ -20,6 +20,7 @@
   "dependencies": {
     "@reserbase/admin": "workspace:*",
     "@reserbase/auth": "workspace:*",
+    "@reserbase/caldav": "workspace:*",
     "@reserbase/core": "workspace:*",
     "@reserbase/next": "workspace:*",
     "@reserbase/server": "workspace:*",

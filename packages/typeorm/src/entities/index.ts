@@ -10,6 +10,8 @@ import { createBookingAllocationEntity } from "./booking-allocation.js";
 import { createBookingOccurrenceOverrideEntity } from "./booking-occurrence-override.js";
 import { createBookingSeriesEntity } from "./booking-series.js";
 import { createBookingEntity } from "./booking.js";
+import { createCalendarObjectEntity } from "./calendar-object.js";
+import { createCalendarSyncChangeEntity } from "./calendar-sync-change.js";
 import { createCompatibilityProofEntity } from "./compatibility-proof.js";
 import { createIdempotencyRecordEntity } from "./idempotency-record.js";
 import { createInventoryGuardEntity } from "./inventory-guard.js";
@@ -47,6 +49,16 @@ import type { DatabaseNamespace } from "../namespace.js";
 
 export type { ResourceRecord } from "./resource.js";
 export type { ServiceOfferingRecord } from "./service-offering.js";
+export {
+  calendarObjectBaseTableName,
+  calendarObjectEntityName,
+  type CalendarObjectRecord,
+} from "./calendar-object.js";
+export {
+  calendarSyncChangeBaseTableName,
+  calendarSyncChangeEntityName,
+  type CalendarSyncChangeRecord,
+} from "./calendar-sync-change.js";
 export {
   apiCredentialBaseTableName,
   apiCredentialEntityName,
@@ -140,6 +152,8 @@ export function createReserbaseEntities(
     createExternalIdentityTransactionEntity(namespace),
     createApiCredentialEntity(namespace),
     createApplicationPasswordEntity(namespace),
+    createCalendarObjectEntity(namespace),
+    createCalendarSyncChangeEntity(namespace),
   ];
 
   Object.freeze(entities);

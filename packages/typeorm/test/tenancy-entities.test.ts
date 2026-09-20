@@ -88,6 +88,11 @@ const exchangeCredentialEntities = [
   ["ReserbaseApplicationPassword", "application_password"],
 ] as const;
 
+const calendarProjectionEntities = [
+  ["ReserbaseCalendarObject", "calendar_object"],
+  ["ReserbaseCalendarSyncChange", "calendar_sync_change"],
+] as const;
+
 const tenantKeys = new Map<string, readonly string[]>([
   ["ReserbaseOrganization", ["organizationId"]],
   ["ReserbaseScopeNode", ["organizationId", "scopeNodeId"]],
@@ -175,6 +180,16 @@ const tenantKeys = new Map<string, readonly string[]>([
   ["ReserbaseWaitlistEntry", [
     "organizationId",
     "waitlistEntryId",
+  ]],
+  ["ReserbaseCalendarObject", [
+    "organizationId",
+    "principalId",
+    "href",
+  ]],
+  ["ReserbaseCalendarSyncChange", [
+    "organizationId",
+    "principalId",
+    "sequence",
   ]],
 ]);
 
@@ -369,6 +384,7 @@ describe("tenancy entity schemas", () => {
     expect(authEntities).toHaveLength(3);
     expect(protocolConfigurationEntities).toHaveLength(4);
     expect(exchangeCredentialEntities).toHaveLength(2);
+    expect(calendarProjectionEntities).toHaveLength(2);
     for (const entityGroup of [
       stageOneEntities,
       reservationEntities,
@@ -376,6 +392,7 @@ describe("tenancy entity schemas", () => {
       authEntities,
       protocolConfigurationEntities,
       exchangeCredentialEntities,
+      calendarProjectionEntities,
     ]) {
       for (const [entityName, baseTableName] of entityGroup) {
         expect(options.get(entityName)).toMatchObject({
@@ -521,6 +538,7 @@ describe("tenancy entity schemas", () => {
       "0000000000013",
       "0000000000014",
       "0000000000015",
+      "0000000000016",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -537,6 +555,7 @@ describe("tenancy entity schemas", () => {
       "0000000000013",
       "0000000000014",
       "0000000000015",
+      "0000000000016",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -554,6 +573,7 @@ describe("tenancy entity schemas", () => {
       "0000000000013",
       "0000000000014",
       "0000000000015",
+      "0000000000016",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const names = createReserbaseMigrations(createDatabaseNamespace(config))
@@ -710,6 +730,7 @@ describe("tenancy entity schemas", () => {
         "0000000000013",
         "0000000000014",
         "0000000000015",
+        "0000000000016",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -726,6 +747,9 @@ describe("tenancy entity schemas", () => {
       const expectedExchangeCredentialTableNames =
         exchangeCredentialEntities
           .map(([, tableName]) => `tenant_${tableName}`);
+      const expectedCalendarProjectionTableNames =
+        calendarProjectionEntities
+          .map(([, tableName]) => `tenant_${tableName}`);
       const expectedTableNames = [
         ...expectedStageOneTableNames,
         ...expectedReservationTableNames,
@@ -733,6 +757,7 @@ describe("tenancy entity schemas", () => {
         ...expectedAuthTableNames,
         ...expectedProtocolConfigurationTableNames,
         ...expectedExchangeCredentialTableNames,
+        ...expectedCalendarProjectionTableNames,
       ];
       expect(await sqliteTableNames(dataSource)).toEqual(
         expect.arrayContaining(expectedTableNames),
@@ -829,6 +854,16 @@ describe("tenancy entity schemas", () => {
         ["external_identity_transaction", ["transaction_id"]],
         ["api_credential", ["credential_id"]],
         ["application_password", ["application_password_id"]],
+        ["calendar_object", [
+          "organization_id",
+          "principal_id",
+          "href",
+        ]],
+        ["calendar_sync_change", [
+          "organization_id",
+          "principal_id",
+          "sequence",
+        ]],
       ]);
       for (const [tableName, columns] of expectedPrimaryKeys) {
         await expect(sqlitePrimaryKey(dataSource, `tenant_${tableName}`))
@@ -954,6 +989,12 @@ describe("tenancy entity schemas", () => {
           "expires_at",
           "state_key",
         ]]],
+        ["calendar_sync_change", [[
+          "organization_id",
+          "principal_id",
+          "href",
+          "sequence",
+        ]]],
       ]);
       for (const [tableName, expectedIndices] of expectedLookupIndices) {
         const actualIndices = await sqliteIndexColumns(
@@ -1058,6 +1099,14 @@ describe("tenancy entity schemas", () => {
           ["organization_id", "occurrence_id"],
           ["organization_id", "booking_series_id"],
         ]],
+        ["calendar_object", [
+          ["organization_id"],
+          ["principal_id"],
+        ]],
+        ["calendar_sync_change", [
+          ["organization_id"],
+          ["principal_id"],
+        ]],
       ]);
       for (const [tableName, expectedForeignKeys] of expectedTenantForeignKeys) {
         const actualForeignKeys = await sqliteForeignKeyColumns(
@@ -1132,6 +1181,17 @@ describe("tenancy entity schemas", () => {
         dataSource,
         "tenant_external_identity",
       )).toEqual([["principal_id"]]);
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterCalendarProjectionDown =
+        await sqliteTableNames(dataSource);
+      for (const tableName of expectedCalendarProjectionTableNames) {
+        expect(tablesAfterCalendarProjectionDown).not.toContain(tableName);
+      }
+      for (const tableName of expectedExchangeCredentialTableNames) {
+        expect(tablesAfterCalendarProjectionDown).toContain(tableName);
+      }
 
       await dataSource.undoLastMigration();
 

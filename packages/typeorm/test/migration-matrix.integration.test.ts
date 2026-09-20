@@ -8,6 +8,7 @@ import {
 import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
+  createTypeOrmCalendarRepository,
   type DatabaseNamespace,
 } from "../src/index.js";
 import { compatibilityProofBaseTableName } from "../src/entities/compatibility-proof.js";
@@ -163,6 +164,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000013",
       "0000000000014",
       "0000000000015",
+      "0000000000016",
     ]
     : [
       "0000000000001",
@@ -179,6 +181,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000013",
       "0000000000014",
       "0000000000015",
+      "0000000000016",
     ];
 }
 
@@ -1469,6 +1472,124 @@ describe("empty-database migration matrix", () => {
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
       await expect(
         dataSource.getRepository("ReserbaseApiCredential").count(),
+      ).resolves.toBe(0);
+    } finally {
+      try {
+        if (dataSource?.isInitialized) await dataSource.destroy();
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
+  test.each<MatrixDialect>([
+    "postgres",
+    "mysql-database",
+    "mysql-prefix",
+    "sqlite",
+  ])("applies and reverses %s migration 16 calendar projection", async (
+    dialect,
+  ) => {
+    const fixture = await createDatabaseFixture(fixtureDialect(dialect));
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    );
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000015",
+        ),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await seedMigrationTenState(dataSource, dialect);
+      const stateBeforeMigrationSixteen = await migrationTenState(
+        dataSource,
+        dialect,
+      );
+      await dataSource.destroy();
+
+      dataSource = fixture.createDataSource(configuration);
+      await dataSource.initialize();
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      for (const tableName of [
+        "calendar_object",
+        "calendar_sync_change",
+      ]) {
+        await expect(namespacedTableExists(
+          dataSource,
+          namespace,
+          tableName,
+        )).resolves.toBe(true);
+      }
+      const now = new Date("2026-07-23T13:00:00.000Z");
+      await dataSource.getRepository("ReserbaseCalendarObject").insert({
+        bookingId: "calendar-booking",
+        content: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+        etag: "\"calendar-etag\"",
+        href: "/dav/calendars/system-records-principal/bookings/object.ics",
+        organizationId: "system-records-organization",
+        principalId: "system-records-principal",
+        sequence: 0,
+        uid: "calendar-booking@reserbase.test",
+        updatedAt: now,
+      });
+      await dataSource.getRepository("ReserbaseCalendarSyncChange").insert({
+        changedAt: now,
+        deleted: false,
+        etag: "\"calendar-etag\"",
+        href: "/dav/calendars/system-records-principal/bookings/object.ics",
+        organizationId: "system-records-organization",
+        principalId: "system-records-principal",
+        sequence: 1,
+      });
+      await expect(
+        dataSource.getRepository("ReserbaseCalendarObject")
+          .findOneByOrFail({ bookingId: "calendar-booking" }),
+      ).resolves.toMatchObject({ sequence: 0, updatedAt: now });
+      await expect(
+        dataSource.getRepository("ReserbaseCalendarSyncChange")
+          .findOneByOrFail({ sequence: 1 }),
+      ).resolves.toMatchObject({ deleted: false, etag: "\"calendar-etag\"" });
+      await expect(createTypeOrmCalendarRepository(dataSource).withObjectLock({
+        href: "/dav/calendars/system-records-principal/bookings/object.ics",
+        organizationId: "system-records-organization",
+        principalId: "system-records-principal",
+      }, async () => "locked")).resolves.toBe("locked");
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationSixteen,
+      );
+
+      await dataSource.undoLastMigration();
+      for (const tableName of [
+        "calendar_object",
+        "calendar_sync_change",
+      ]) {
+        await expect(namespacedTableExists(
+          dataSource,
+          namespace,
+          tableName,
+        )).resolves.toBe(false);
+      }
+      await expect(namespacedTableExists(
+        dataSource,
+        namespace,
+        "application_password",
+      )).resolves.toBe(true);
+      await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
+        stateBeforeMigrationSixteen,
+      );
+
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(
+        dataSource.getRepository("ReserbaseCalendarObject").count(),
       ).resolves.toBe(0);
     } finally {
       try {

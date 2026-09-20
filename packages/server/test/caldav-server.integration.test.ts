@@ -1,0 +1,210 @@
+import {
+  createApplicationResult,
+  createReserbase,
+  type ProbeResult,
+  type ReserbaseConfig,
+} from "@reserbase/core";
+import {
+  createMemoryCalendarStore,
+  type DavAuthenticationContext,
+} from "@reserbase/caldav";
+import { describe, expect, test, vi } from "vitest";
+
+import {
+  CORE_OPERATION_IDS,
+  createMemoryRateLimitStore,
+  createReserbaseServer,
+  type AuthorizedCoreOperationServices,
+} from "../src/index.js";
+
+const calendarObject = [
+  "BEGIN:VCALENDAR",
+  "VERSION:2.0",
+  "BEGIN:VEVENT",
+  "UID:server-calendar-1@example.test",
+  "SEQUENCE:0",
+  "DTSTART:20260801T090000Z",
+  "DTEND:20260801T100000Z",
+  "SUMMARY:Server calendar booking",
+  "X-RESERBASE-SERVICE-OFFERING-ID:offering-1",
+  "END:VEVENT",
+  "END:VCALENDAR",
+  "",
+].join("\r\n");
+
+function core() {
+  const available: ProbeResult = {
+    components: [{ name: "database", status: "available" }],
+  };
+  const config: ReserbaseConfig = {
+    authAdapter: {
+      managementCapabilities: [],
+      async resolve() {
+        return { principal: { kind: "anonymous" }, permissions: [] };
+      },
+      async revokeSession() {},
+    },
+    requestEnvironment: {
+      async resolve() {
+        return {
+          locale: "en",
+          requestId: "caldav-server-request",
+          timeZone: "UTC",
+        };
+      },
+    },
+    healthProbe: { async check() { return available; } },
+    readinessProbe: { async check() { return available; } },
+  };
+  return createReserbase(config);
+}
+
+function operations() {
+  return Object.freeze(Object.fromEntries(CORE_OPERATION_IDS.map(
+    (operationId) => [operationId, vi.fn(async () => (
+      createApplicationResult({
+        category: operationId === "booking.create" ? "CREATED" : "VALUE",
+        payload: { bookingId: "booking-1" },
+      })
+    ))],
+  ))) as unknown as AuthorizedCoreOperationServices;
+}
+
+function authentication(): DavAuthenticationContext {
+  return Object.freeze({
+    credentialId: "application-password-1",
+    organizationId: "organization-1",
+    principalId: "principal-1",
+    scopes: Object.freeze([
+      "calendar:read",
+      "calendar:write",
+    ] as const),
+  });
+}
+
+describe("server CalDAV composition", () => {
+  test("routes authenticated DAV writes through the configured booking registry", async () => {
+    const registry = operations();
+    const authenticate = vi.fn(async () => authentication());
+    const server = createReserbaseServer({
+      core: core(),
+      dataSource: { isInitialized: true },
+      operations: registry,
+      rateLimit: {
+        limit: 10,
+        store: createMemoryRateLimitStore(),
+        windowSeconds: 60,
+      },
+      caldav: {
+        authenticate,
+        requestContext: () => ({
+          locale: "en",
+          organizationId: "organization-1",
+          permissions: [{
+            permissionId: "reserbase.booking.create",
+          }],
+          principal: {
+            kind: "principal",
+            principalId: "principal-1",
+          },
+          requestId: "caldav-server-request",
+          timeZone: "UTC",
+        }),
+        store: createMemoryCalendarStore(),
+      },
+    });
+    const path =
+      "/reserbase/dav/calendars/principal-1/bookings/object-1.ics";
+    const response = await server.handle(new Request(
+      `https://example.test${path}`,
+      {
+        method: "PUT",
+        headers: {
+          authorization: "Basic fixture",
+          "content-type": "text/calendar",
+          "if-none-match": "*",
+        },
+        body: calendarObject,
+      },
+    ));
+
+    expect(response.status).toBe(201);
+    expect(authenticate).toHaveBeenCalledOnce();
+    expect(registry["booking.create"]).toHaveBeenCalledOnce();
+    expect(registry["booking.create"]).toHaveBeenCalledWith(
+      expect.objectContaining({
+        arguments: [expect.objectContaining({
+          idempotencyKey: expect.stringMatching(/^caldav-create-/u),
+        })],
+      }),
+    );
+  });
+
+  test("requires a complete operation registry for a configured DAV service", () => {
+    expect(() => createReserbaseServer({
+      core: core(),
+      dataSource: { isInitialized: true },
+      caldav: {
+        authenticate: async () => authentication(),
+        requestContext: async () => {
+          throw new Error("not reached");
+        },
+        store: createMemoryCalendarStore(),
+      },
+    })).toThrow("Reserbase server configuration is invalid");
+  });
+
+  test("accepts the exact CalDAV booking subset without a full REST registry", async () => {
+    const registry = operations();
+    const bookingOperations = Object.freeze({
+      "booking.create": registry["booking.create"],
+      "booking.reschedule": registry["booking.reschedule"],
+      "booking.cancel": registry["booking.cancel"],
+    });
+    const server = createReserbaseServer({
+      core: core(),
+      dataSource: { isInitialized: true },
+      rateLimit: {
+        limit: 10,
+        store: createMemoryRateLimitStore(),
+        windowSeconds: 60,
+      },
+      caldav: {
+        authenticate: async () => authentication(),
+        bookingOperations,
+        requestContext: () => ({
+          locale: "en",
+          organizationId: "organization-1",
+          permissions: [{
+            permissionId: "reserbase.booking.create",
+          }],
+          principal: {
+            kind: "principal",
+            principalId: "principal-1",
+          },
+          requestId: "caldav-server-request",
+          timeZone: "UTC",
+        }),
+        store: createMemoryCalendarStore(),
+      },
+    });
+    const response = await server.handle(new Request(
+      "https://example.test/reserbase/dav/calendars/principal-1/bookings/object-2.ics",
+      {
+        method: "PUT",
+        headers: {
+          authorization: "Basic fixture",
+          "content-type": "text/calendar",
+          "if-none-match": "*",
+        },
+        body: calendarObject.replace(
+          "server-calendar-1",
+          "server-calendar-2",
+        ),
+      },
+    ));
+
+    expect(response.status).toBe(201);
+    expect(bookingOperations["booking.create"]).toHaveBeenCalledOnce();
+  });
+});

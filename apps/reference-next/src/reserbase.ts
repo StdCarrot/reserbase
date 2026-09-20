@@ -3,7 +3,11 @@ import {
   createAuthInteractionService,
   createExchangeCredentialService,
   createOAuthSigningKeyService,
+  verifyBearerAccessToken,
 } from "@reserbase/auth";
+import {
+  createDavHeaderAuthenticator,
+} from "@reserbase/caldav";
 import {
   createReserbase,
   type ProbeResult,
@@ -15,6 +19,9 @@ import {
   createNextReserbase,
 } from "@reserbase/next";
 import {
+  createAuthorizedCalDavBookingOperations,
+  createBookingService,
+  createPublicAuthorizationService,
   createPublicMountPaths,
   createReserbaseServer,
 } from "@reserbase/server";
@@ -27,7 +34,9 @@ import {
   resolveReferenceCredentialProtectionKey,
 } from "./credential-protection-key.js";
 import {
+  createTypeOrmCalendarRepository,
   createTypeOrmExchangeCredentialRepository,
+  createTypeOrmPublicAuthorizationStateRepository,
 } from "@reserbase/typeorm";
 
 function available(componentName: string): ProbeResult {
@@ -56,27 +65,34 @@ function createReferenceReserbase() {
       clientId: "reserbase-reference-public",
       redirectUris: ["http://localhost:3000/auth/callback"],
     }],
+    resourceScopes: ["api:read", "api:write", "calendar:read", "calendar:write"],
   });
   let exchangeCredentials: ReturnType<
     typeof createExchangeCredentialService
   > | undefined;
-  const resolveExchangeCredentials = async () => {
+  let signingKeys: ReturnType<typeof createOAuthSigningKeyService> | undefined;
+  const resolveSigningKeys = async () => {
     await initializeReferenceDataSource();
-    if (exchangeCredentials !== undefined) return exchangeCredentials;
-    const signingKeys = createOAuthSigningKeyService({
+    if (signingKeys !== undefined) return signingKeys;
+    signingKeys = createOAuthSigningKeyService({
       credentialProtectionKey: getCredentialProtectionKey(),
       dataSource,
     });
     if ((await signingKeys.loadProviderJwks()).keys.length === 0) {
       await signingKeys.rotate({ overlapSeconds: 15 * 60 });
     }
+    return signingKeys;
+  };
+  const resolveExchangeCredentials = async () => {
+    await initializeReferenceDataSource();
+    if (exchangeCredentials !== undefined) return exchangeCredentials;
     exchangeCredentials = createExchangeCredentialService({
       audience: new URL("/api/reserbase/v1", authIssuer).href,
       credentialProtectionKey: getCredentialProtectionKey(),
       issuer: authIssuer,
       permissionVersion: async () => 0,
       repository: createTypeOrmExchangeCredentialRepository(dataSource),
-      signingKeys,
+      signingKeys: await resolveSigningKeys(),
     });
     return exchangeCredentials;
   };
@@ -124,6 +140,92 @@ function createReferenceReserbase() {
     interactionBasePath: authInteractionBasePath,
     permissionVersion: async () => 0,
   });
+  const caldavAuthenticate = createDavHeaderAuthenticator({
+    async verifyApplicationPassword(input) {
+      const verified = await (
+        await resolveExchangeCredentials()
+      ).verifyCalDavBasic(input);
+      return verified === undefined
+        ? undefined
+        : Object.freeze({
+            credentialId: verified.applicationPasswordId,
+            organizationId: verified.organizationId,
+            principalId: verified.principalId,
+            scopes: verified.scopes.filter((scope): scope is
+              "calendar:read" | "calendar:write" => (
+              scope === "calendar:read" || scope === "calendar:write"
+            )),
+          });
+    },
+    async verifyBearer(bearerToken) {
+      try {
+        const verified = await verifyBearerAccessToken(bearerToken, {
+          audience: new URL("/api/reserbase/v1", authIssuer).href,
+          issuer: authIssuer,
+          permissionVersion: async () => 0,
+          signingKeys: await resolveSigningKeys(),
+        });
+        const scopes = verified.scope.split(" ").filter((scope): scope is
+          "calendar:read" | "calendar:write" => (
+          scope === "calendar:read" || scope === "calendar:write"
+        ));
+        if (
+          verified.organizationId === undefined
+          || verified.sessionOrCredentialId === undefined
+          || scopes.length === 0
+        ) {
+          return undefined;
+        }
+        return Object.freeze({
+          credentialId: verified.sessionOrCredentialId,
+          organizationId: verified.organizationId,
+          principalId: verified.principalId,
+          scopes: Object.freeze(scopes),
+        });
+      } catch {
+        return undefined;
+      }
+    },
+  });
+  let bookingService: ReturnType<typeof createBookingService> | undefined;
+  const resolveBookingService = async () => {
+    await initializeReferenceDataSource();
+    return bookingService ??= createBookingService({ dataSource });
+  };
+  let authorization: ReturnType<
+    typeof createPublicAuthorizationService
+  > | undefined;
+  const resolveAuthorization = async () => {
+    await initializeReferenceDataSource();
+    return authorization ??= createPublicAuthorizationService({
+      state: createTypeOrmPublicAuthorizationStateRepository(dataSource),
+    });
+  };
+  const caldavBookingOperations = createAuthorizedCalDavBookingOperations({
+    authorization: {
+      async authorize(context, definition, target) {
+        return (await resolveAuthorization()).authorize(
+          context,
+          definition,
+          target,
+        );
+      },
+    },
+    services: {
+      async create(context, command) {
+        return (await resolveBookingService()).createPublic(context, command);
+      },
+      async reschedule(context, command) {
+        return (await resolveBookingService()).reschedulePublic(
+          context,
+          command,
+        );
+      },
+      async cancel(context, command) {
+        return (await resolveBookingService()).cancelPublic(context, command);
+      },
+    },
+  });
   const server = createReserbaseServer({
     core,
     dataSource,
@@ -144,6 +246,41 @@ function createReferenceReserbase() {
       publicOrigin: authIssuerUrl.origin,
       renderer: createNextAuthInteractionRenderer(),
       service: authInteractionService,
+    },
+    caldav: {
+      authenticate: caldavAuthenticate,
+      bookingOperations: caldavBookingOperations,
+      async requestContext(auth, request) {
+        await initializeReferenceDataSource();
+        const membership = await dataSource
+          .getRepository("ReserbaseMembership")
+          .findOneBy({
+            organizationId: auth.organizationId,
+            principalId: auth.principalId,
+            state: "ACTIVE",
+          }) as Readonly<{ permissionIds?: unknown }> | null;
+        const permissionIds = membership?.permissionIds;
+        return Object.freeze({
+          locale: request.headers.get("accept-language")?.split(",")[0] ?? "en",
+          organizationId: auth.organizationId,
+          permissions: Object.freeze(
+            Array.isArray(permissionIds)
+              ? permissionIds
+                  .filter((value): value is string => typeof value === "string")
+                  .map((permissionId) => Object.freeze({ permissionId }))
+              : [],
+          ),
+          principal: Object.freeze({
+            kind: "principal" as const,
+            principalId: auth.principalId,
+          }),
+          requestId: request.headers.get("x-request-id")
+            ?? crypto.randomUUID(),
+          sessionId: auth.credentialId,
+          timeZone: "UTC",
+        });
+      },
+      store: createTypeOrmCalendarRepository(dataSource),
     },
     publicMountPaths,
     decorateResponse(response) {

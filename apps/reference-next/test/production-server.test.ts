@@ -190,6 +190,7 @@ describe("reference host composition", () => {
     expect(referenceServerReserbase.dataSource).toBe(referenceDataSource);
     expect(referenceServerReserbase.credentialExchangeRoutes).toBeDefined();
     expect(referenceServerReserbase.authInteractionRoutes).toBeDefined();
+    expect(referenceServerReserbase.caldavRoutes).toBeDefined();
     expect(referenceNextReserbase.server).toBe(referenceServerReserbase);
     expect(GET).toBe(referenceNextReserbase.GET);
     expect(rootProxy).toBe(referenceProxy);
@@ -238,7 +239,7 @@ describe("reference host composition", () => {
 
       expect(responses).toHaveLength(48);
       expect(responses.filter((response) => response?.status === 200)).toHaveLength(24);
-      expect(responses.filter((response) => response?.status === 207)).toHaveLength(24);
+      expect(responses.filter((response) => response?.status === 401)).toHaveLength(24);
       expect(healthBodies).toEqual(Array.from({ length: 24 }, () => ({
         components: [{ name: "reference-database", status: "available" }],
       })));
@@ -315,13 +316,9 @@ describe("production Next.js server", () => {
         }),
       ]);
 
-      expect(davResponse.status).toBe(207);
-      expect(davResponse.headers.get("content-type")).toBe(
-        "application/xml; charset=utf-8",
-      );
-      await expect(davResponse.text()).resolves.toContain(
-        '<D:multistatus xmlns:D="DAV:"/>',
-      );
+      expect(davResponse.status).toBe(401);
+      expect(davResponse.headers.get("www-authenticate")).toContain("Basic");
+      expect(davResponse.headers.get("cache-control")).toBe("no-store");
 
       expect(healthResponse.status).toBe(200);
       await expect(healthResponse.json()).resolves.toEqual({

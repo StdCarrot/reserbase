@@ -1,4 +1,11 @@
-import type { ReserbaseInstance } from "@reserbase/core";
+import type {
+  ReserbaseInstance,
+  ReserbaseRequestContext,
+} from "@reserbase/core";
+import type {
+  DavAuthenticationContext,
+  DavCalendarStore,
+} from "@reserbase/caldav";
 
 import { CORE_OPERATION_IDS } from "./operations/core-operation-catalog.js";
 import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
@@ -23,9 +30,24 @@ import {
 import type { AuthProtocolRouteConfig } from "./auth/auth-routes.js";
 import type { CredentialExchangeRouteConfig } from "./auth/exchange-routes.js";
 import type { AuthInteractionRouteConfig } from "./auth/interaction-routes.js";
+import type {
+  CalDavBookingOperations,
+} from "./caldav/caldav-booking-adapter.js";
 
 export interface ReserbaseDataSource {
   readonly isInitialized: boolean;
+}
+
+export interface CalDavServerConfig {
+  authenticate(
+    request: Request,
+  ): Promise<DavAuthenticationContext | undefined>;
+  requestContext(
+    auth: DavAuthenticationContext,
+    request: Request,
+  ): ReserbaseRequestContext | Promise<ReserbaseRequestContext>;
+  readonly bookingOperations?: CalDavBookingOperations;
+  readonly store: DavCalendarStore;
 }
 
 export interface ReserbaseServerConfig<
@@ -41,6 +63,7 @@ export interface ReserbaseServerConfig<
   readonly auth?: AuthProtocolRouteConfig;
   readonly credentialExchange?: CredentialExchangeRouteConfig;
   readonly authInteractions?: AuthInteractionRouteConfig;
+  readonly caldav?: CalDavServerConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
 }
@@ -58,6 +81,7 @@ export interface ResolvedReserbaseServerConfig<
   readonly auth?: AuthProtocolRouteConfig;
   readonly credentialExchange?: CredentialExchangeRouteConfig;
   readonly authInteractions?: AuthInteractionRouteConfig;
+  readonly caldav?: CalDavServerConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
 }
@@ -72,6 +96,21 @@ function hasCompleteOperations(
   return isObject(value)
     && Object.keys(value).length === CORE_OPERATION_IDS.length
     && CORE_OPERATION_IDS.every((operationId) => (
+      typeof value[operationId] === "function"
+    ));
+}
+
+function hasCalDavBookingOperations(
+  value: unknown,
+): value is CalDavBookingOperations {
+  if (!isObject(value)) return false;
+  const operationIds = [
+    "booking.create",
+    "booking.reschedule",
+    "booking.cancel",
+  ] as const;
+  return Object.keys(value).length === operationIds.length
+    && operationIds.every((operationId) => (
       typeof value[operationId] === "function"
     ));
 }
@@ -118,6 +157,31 @@ export function resolveReserbaseServerConfig<
       )
     )
     || (
+      config.caldav !== undefined
+      && (
+        !isObject(config.caldav)
+        || typeof config.caldav.authenticate !== "function"
+        || typeof config.caldav.requestContext !== "function"
+        || !isObject(config.caldav.store)
+        || typeof config.caldav.store.get !== "function"
+        || typeof config.caldav.store.list !== "function"
+        || typeof config.caldav.store.put !== "function"
+        || typeof config.caldav.store.delete !== "function"
+        || typeof config.caldav.store.changes !== "function"
+        || typeof config.caldav.store.withObjectLock !== "function"
+        || (
+          config.caldav.bookingOperations !== undefined
+          && !hasCalDavBookingOperations(
+            config.caldav.bookingOperations,
+          )
+        )
+        || (
+          config.operations === undefined
+          && config.caldav.bookingOperations === undefined
+        )
+      )
+    )
+    || (
       config.operations !== undefined
       && !hasCompleteOperations(config.operations)
     )
@@ -156,6 +220,7 @@ export function resolveReserbaseServerConfig<
     ...(config.authInteractions === undefined
       ? {}
       : { authInteractions: config.authInteractions }),
+    ...(config.caldav === undefined ? {} : { caldav: config.caldav }),
     ...(config.decorateResponse === undefined
       ? {}
       : { decorateResponse: config.decorateResponse }),

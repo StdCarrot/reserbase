@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@reserbase/auth": "workspace:*",
+    "@reserbase/caldav": "workspace:*",
     "@reserbase/core": "workspace:*",
     "@reserbase/typeorm": "workspace:*"
   },
