@@ -18,6 +18,8 @@
     "test:integration": "pnpm exec vitest run --project integration --passWithNoTests",
     "test:browser": "pnpm --filter @reserbase/example-salon test:browser && pnpm --filter @reserbase/example-museum test:browser && pnpm --filter @reserbase/example-academy test:browser",
     "test:stage-3:reference": "pnpm --filter @reserbase/reference-next build && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/stage-3-production.test.ts",
+    "test:stage-4:browser": "pnpm --filter @reserbase/testing build && node --experimental-strip-types tests/stage-4-browser.browser.ts",
+    "test:stage-4:reference": "pnpm --filter @reserbase/reference-next build && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/production-server.test.ts test/oauth-endpoints.test.ts test/auth-browser.test.ts test/shared-auth-persistence.test.ts --no-file-parallelism",
     "typecheck": "pnpm --recursive --if-present run typecheck",
     "typecheck:verification": "pnpm --recursive --workspace-concurrency=1 --if-present run typecheck",
     "check:boundaries": "node scripts/check-package-boundaries.mjs",
@@ -28,7 +30,10 @@
     "verify:stage-3": "node scripts/verify-stage-3.mjs",
     "verify:stage-3:examples": "pnpm --filter \"@reserbase/example-*\" --workspace-concurrency=1 --if-present run test && pnpm --filter @reserbase/example-auto-service test:extension",
     "verify:stage-3:minimum": "node scripts/verify-stage-3.mjs --minimum",
-    "verify:stage-3:source": "pnpm verify && pnpm verify:stage-3:examples && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/public-api.test.ts test/administration.test.ts"
+    "verify:stage-3:source": "pnpm verify && pnpm verify:stage-3:examples && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/public-api.test.ts test/administration.test.ts",
+    "verify:stage-4": "node scripts/verify-stage-4.mjs",
+    "verify:stage-4:minimum": "node scripts/verify-stage-4.mjs --minimum",
+    "verify:stage-4:source": "pnpm verify && pnpm test:stage-4:reference"
   },
   "devDependencies": {
     "typescript": "catalog:",

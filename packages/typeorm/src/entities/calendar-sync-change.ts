@@ -7,9 +7,11 @@ import {
 import { organizationEntityName } from "./organization.js";
 import { principalEntityName } from "./principal.js";
 import {
+  maximumSafeIntegerSql,
   safeIntegerDecimalPrecision,
   safeIntegerDecimalScale,
   nonnegativeSafeIntegerDecimalTransformer,
+  quotedColumn,
   tenancySchemaObjectName,
   timestampColumnOptions,
 } from "./tenancy-schema.js";
@@ -28,6 +30,8 @@ export const calendarSyncChangeEntityName = "ReserbaseCalendarSyncChange";
 export const calendarSyncChangeBaseTableName = "calendar_sync_change";
 
 export function createCalendarSyncChangeEntity(namespace: DatabaseNamespace) {
+  const deletedFalse = namespace.dialect === "postgres" ? "false" : "0";
+  const deletedTrue = namespace.dialect === "postgres" ? "true" : "1";
   return new EntitySchema<CalendarSyncChangeRecord>({
     name: calendarSyncChangeEntityName,
     tableName: namespaceTableName(
@@ -92,6 +96,25 @@ export function createCalendarSyncChangeEntity(namespace: DatabaseNamespace) {
         columnNames: ["principalId"],
         referencedColumnNames: ["principalId"],
         onDelete: "CASCADE",
+      },
+    ],
+    checks: [
+      {
+        name: tenancySchemaObjectName(
+          namespace,
+          "ck_calendar_change_sequence",
+        ),
+        expression: `${quotedColumn(namespace, "sequence")} BETWEEN 1 AND `
+          + maximumSafeIntegerSql,
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "ck_calendar_change_state"),
+        expression: `((${quotedColumn(namespace, "deleted")} = ${
+          deletedFalse
+        } AND `
+          + `${quotedColumn(namespace, "etag")} IS NOT NULL) OR (`
+          + `${quotedColumn(namespace, "deleted")} = ${deletedTrue} AND `
+          + `${quotedColumn(namespace, "etag")} IS NULL))`,
       },
     ],
     indices: [{

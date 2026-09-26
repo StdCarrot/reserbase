@@ -46,7 +46,6 @@ export function createExternalIdentityTransactionEntity(
         name: "state_key",
         type: String,
         length: 64,
-        unique: true,
       },
       nonceKey: {
         name: "nonce_key",
@@ -77,9 +76,15 @@ export function createExternalIdentityTransactionEntity(
         nullable: true,
       },
     },
-    indices: [{
-      name: tenancySchemaObjectName(namespace, "ix_external_tx_expiry"),
-      columns: ["expiresAt", "stateKey"],
+    uniques: [{
+      name: tenancySchemaObjectName(namespace, "ux_external_tx_state"),
+      columns: ["stateKey"],
     }],
+    indices: [
+      {
+        name: tenancySchemaObjectName(namespace, "ix_external_tx_expiry"),
+        columns: ["expiresAt", "stateKey"],
+      },
+    ],
   });
 }

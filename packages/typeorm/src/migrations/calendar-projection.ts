@@ -51,7 +51,7 @@ function booleanType(namespace: DatabaseNamespace) {
     ? "boolean"
     : namespace.dialect === "mysql"
       ? "tinyint(1)"
-      : "integer";
+      : "boolean";
 }
 
 function booleanLiteral(namespace: DatabaseNamespace, value: boolean) {

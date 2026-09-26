@@ -50,7 +50,6 @@ export function createAuthSessionEntity(namespace: DatabaseNamespace) {
         name: "session_key",
         type: String,
         length: 64,
-        unique: true,
       },
       principalId: {
         name: "principal_id",
@@ -119,6 +118,10 @@ export function createAuthSessionEntity(namespace: DatabaseNamespace) {
         onDelete: "CASCADE",
       },
     ],
+    uniques: [{
+      name: tenancySchemaObjectName(namespace, "ux_session_key"),
+      columns: ["sessionKey"],
+    }],
     indices: [
       {
         name: tenancySchemaObjectName(namespace, "ix_session_principal"),

@@ -59,12 +59,12 @@ export function createPrincipalCredentialEntity(
       },
       secretHash: {
         name: "secret_hash",
-        type: "text",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
         nullable: true,
       },
       protectedSecret: {
         name: "protected_secret",
-        type: "text",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
         nullable: true,
       },
       protectionKeyId: {
@@ -122,10 +122,9 @@ export function createPrincipalCredentialEntity(
       referencedColumnNames: ["principalId"],
       onDelete: "CASCADE",
     }],
-    indices: [{
+    uniques: [{
       name: tenancySchemaObjectName(namespace, "ux_credential_kind"),
       columns: ["principalId", "kind"],
-      unique: true,
     }],
   });
 }

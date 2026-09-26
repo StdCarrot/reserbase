@@ -37,11 +37,11 @@ export function createOAuthSigningKeyEntity(namespace: DatabaseNamespace) {
       },
       publicJwk: {
         name: "public_jwk",
-        type: "text",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
       },
       protectedPrivateJwk: {
         name: "protected_private_jwk",
-        type: "text",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
       },
       protectionKeyId: {
         name: "protection_key_id",

@@ -61,5 +61,20 @@ export {
   type Stage3PublicSurfaceId,
   type Stage3PublicSurfaceRow,
 } from "./stage-3/public-surface-matrix.js";
+export {
+  STAGE_4_CALENDAR_PROTOCOL_IDS,
+  STAGE_4_CLIENT_PROFILE_IDS,
+  STAGE_4_CREDENTIAL_AND_GRANT_IDS,
+  STAGE_4_DATABASE_TARGETS,
+  STAGE_4_IDENTITY_CALENDAR_ROWS,
+  STAGE_4_IDENTITY_CALENDAR_SURFACE_IDS,
+  assertStage4IdentityCalendarMatrix,
+  type Stage4CalendarProtocolId,
+  type Stage4ClientProfileId,
+  type Stage4CredentialAndGrantId,
+  type Stage4DatabaseTarget,
+  type Stage4IdentityCalendarRow,
+  type Stage4IdentityCalendarSurfaceId,
+} from "./stage-4/identity-calendar-matrix.js";
 
 export const packageName = "@reserbase/testing" as const;

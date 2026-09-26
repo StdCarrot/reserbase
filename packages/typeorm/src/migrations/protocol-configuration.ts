@@ -157,13 +157,15 @@ export async function upProtocolConfiguration(
   await queryRunner.query(
     `CREATE TABLE ${externalTransaction} (`
       + `${q("transaction_id")} varchar(64) NOT NULL PRIMARY KEY, `
-      + `${q("state_key")} varchar(64) NOT NULL UNIQUE, `
+      + `${q("state_key")} varchar(64) NOT NULL, `
       + `${q("nonce_key")} varchar(64) NOT NULL, `
       + `${q("provider_id")} varchar(64) NOT NULL, `
       + `${q("redirect_uri")} varchar(2048) NOT NULL, `
       + `${q("created_at")} ${timestamp} NOT NULL, `
       + `${q("expires_at")} ${timestamp} NOT NULL, `
-      + `${q("consumed_at")} ${timestamp} NULL)${engine(namespace)}`,
+      + `${q("consumed_at")} ${timestamp} NULL, `
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ux_external_tx_state"))} `
+      + `UNIQUE (${q("state_key")}))${engine(namespace)}`,
   );
   await queryRunner.query(
     `CREATE INDEX ${q(tenancySchemaObjectName(namespace, "ix_external_tx_expiry"))} `

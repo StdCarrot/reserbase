@@ -43,7 +43,6 @@ export function createRecoveryCodeEntity(namespace: DatabaseNamespace) {
         name: "code_hash",
         type: String,
         length: 64,
-        unique: true,
       },
       createdAt: {
         name: "created_at",
@@ -66,6 +65,10 @@ export function createRecoveryCodeEntity(namespace: DatabaseNamespace) {
       columnNames: ["principalId"],
       referencedColumnNames: ["principalId"],
       onDelete: "CASCADE",
+    }],
+    uniques: [{
+      name: tenancySchemaObjectName(namespace, "ux_recovery_code_hash"),
+      columns: ["codeHash"],
     }],
     indices: [{
       name: tenancySchemaObjectName(namespace, "ix_recovery_principal"),

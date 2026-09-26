@@ -7,7 +7,9 @@ import {
 import { organizationEntityName } from "./organization.js";
 import { principalEntityName } from "./principal.js";
 import {
+  maximumSafeIntegerSql,
   nonnegativeSafeIntegerDecimalTransformer,
+  quotedColumn,
   safeIntegerDecimalPrecision,
   safeIntegerDecimalScale,
   tenancySchemaObjectName,
@@ -75,7 +77,7 @@ export function createCalendarObjectEntity(namespace: DatabaseNamespace) {
         length: 64,
       },
       content: {
-        type: "text",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
       },
       updatedAt: {
         name: "updated_at",
@@ -101,6 +103,11 @@ export function createCalendarObjectEntity(namespace: DatabaseNamespace) {
         onDelete: "CASCADE",
       },
     ],
+    checks: [{
+      name: tenancySchemaObjectName(namespace, "ck_calendar_object_sequence"),
+      expression: `${quotedColumn(namespace, "sequence")} >= 0 AND `
+        + `${quotedColumn(namespace, "sequence")} <= ${maximumSafeIntegerSql}`,
+    }],
     uniques: [
       {
         name: tenancySchemaObjectName(namespace, "uq_calendar_object_uid"),

@@ -48,23 +48,23 @@ export function createOAuthClientEntity(namespace: DatabaseNamespace) {
       },
       redirectUris: {
         name: "redirect_uris",
-        type: "text",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
       },
       grantTypes: {
         name: "grant_types",
-        type: "text",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
       },
       scopes: {
-        type: "text",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
       },
       clientSecretHash: {
         name: "client_secret_hash",
-        type: "text",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
         nullable: true,
       },
       protectedClientSecret: {
         name: "protected_client_secret",
-        type: "text",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
         nullable: true,
       },
       protectionKeyId: {

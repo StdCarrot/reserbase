@@ -65,10 +65,9 @@ export function createExternalIdentityEntity(namespace: DatabaseNamespace) {
       referencedColumnNames: ["principalId"],
       onDelete: "CASCADE",
     }],
-    indices: [{
+    uniques: [{
       name: tenancySchemaObjectName(namespace, "ux_external_subject"),
       columns: ["issuer", "subjectKey"],
-      unique: true,
     }],
   });
 }

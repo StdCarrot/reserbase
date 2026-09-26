@@ -68,7 +68,7 @@ export function createApiCredentialEntity(namespace: DatabaseNamespace) {
         length: 64,
       },
       scopes: {
-        type: "text",
+        type: namespace.dialect === "mysql" ? "longtext" : "text",
       },
       createdAt: {
         name: "created_at",

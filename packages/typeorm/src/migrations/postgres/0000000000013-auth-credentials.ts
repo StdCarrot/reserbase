@@ -69,7 +69,7 @@ export function createPostgresAuthCredentialsMigration(
       await queryRunner.query(
         `CREATE TABLE ${session} (`
           + `"session_id" varchar(64) NOT NULL PRIMARY KEY, `
-          + `"session_key" varchar(64) NOT NULL UNIQUE, `
+          + `"session_key" varchar(64) NOT NULL, `
           + `"principal_id" varchar(64) NOT NULL, `
           + `"organization_id" varchar(64) NULL, `
           + `"source" varchar(16) NOT NULL, `
@@ -81,6 +81,8 @@ export function createPostgresAuthCredentialsMigration(
           + `CHECK ("source" IN ('PASSWORD', 'EXTERNAL', 'RECOVERY', 'SERVICE')), `
           + `CONSTRAINT "${tenancySchemaObjectName(namespace, "ck_session_permission")}" `
           + `CHECK ("permission_version" >= 0), `
+          + `CONSTRAINT "${tenancySchemaObjectName(namespace, "ux_session_key")}" `
+          + `UNIQUE ("session_key"), `
           + `CONSTRAINT "${tenancySchemaObjectName(namespace, "fk_session_principal")}" `
           + `FOREIGN KEY ("principal_id") REFERENCES ${principal} ("principal_id") ON DELETE CASCADE, `
           + `CONSTRAINT "${tenancySchemaObjectName(namespace, "fk_session_org")}" `
@@ -98,10 +100,12 @@ export function createPostgresAuthCredentialsMigration(
         `CREATE TABLE ${recovery} (`
           + `"recovery_code_id" varchar(64) NOT NULL PRIMARY KEY, `
           + `"principal_id" varchar(64) NOT NULL, `
-          + `"code_hash" varchar(64) NOT NULL UNIQUE, `
+          + `"code_hash" varchar(64) NOT NULL, `
           + `"created_at" timestamptz NOT NULL, `
           + `"used_at" timestamptz NULL, `
           + `"revoked_at" timestamptz NULL, `
+          + `CONSTRAINT "${tenancySchemaObjectName(namespace, "ux_recovery_code_hash")}" `
+          + `UNIQUE ("code_hash"), `
           + `CONSTRAINT "${tenancySchemaObjectName(namespace, "fk_recovery_principal")}" `
           + `FOREIGN KEY ("principal_id") REFERENCES ${principal} ("principal_id") ON DELETE CASCADE)`,
       );

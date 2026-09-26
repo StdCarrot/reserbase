@@ -86,9 +86,7 @@ function createCatalogAuthorizationConfiguration(
   return {
     ...configuration,
     migrations: configuration.migrations.filter(({ name }) => (
-      !name.endsWith("0000000000011")
-      && !name.endsWith("0000000000012")
-      && !name.endsWith("0000000000013")
+      (/([0-9]{13})$/u.exec(name)?.[1] ?? name) <= "0000000000010"
     )),
   };
 }

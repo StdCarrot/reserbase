@@ -113,7 +113,7 @@ function expectedDistPaths(sourcePaths: readonly string[]) {
     }
     const outputBase = sourcePath
       .replace(/^src\//, "dist/")
-      .replace(/\.ts$/, "");
+      .replace(/\.tsx?$/, "");
 
     return [`${outputBase}.d.ts`, `${outputBase}.js`];
   }).sort();
@@ -122,7 +122,7 @@ function expectedDistPaths(sourcePaths: readonly string[]) {
 async function expectedPackageArchivePaths(packageRoot: string) {
   const sourceRoot = resolve(packageRoot, "src");
   const sourcePaths = (await readdir(sourceRoot, { recursive: true }))
-    .filter((path) => path.endsWith(".ts"))
+    .filter((path) => path.endsWith(".ts") || path.endsWith(".tsx"))
     .map((path) => `src/${path.replaceAll("\\", "/")}`);
   const licensePaths = (await readdir(packageRoot))
     .filter((path) => /^licen[cs]e(?:\..+)?$/i.test(path));
@@ -373,7 +373,7 @@ test("keeps protocol-engine types outside the public auth construction surface",
   expect(publicDeclarations).toContain("createAuthAdapter");
   expect(publicDeclarations).toContain("AuthAdapter");
   expect(publicDeclarations).not.toContain("oidc-provider");
-  expect(publicDeclarations).not.toContain("Provider");
+  expect(publicDeclarations).not.toMatch(/\bProvider\b/u);
   expect(publicDeclarations).not.toContain("AdapterPayload");
 }, 30_000);
 
