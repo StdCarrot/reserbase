@@ -1,12 +1,16 @@
 import {
   createOrganizationOperationScope,
+  createPublicCursorQuery,
   requireOrganizationContext,
   type IdempotencyStoreClaimInput,
 } from "@reserbase/core";
 import type { DataSource, EntityManager } from "typeorm";
 import { describe, expect, test, vi } from "vitest";
 import { readDatabaseTime } from "../src/repositories/database-time.js";
+import { createTypeOrmTenancyRepositories } from "../src/repositories/create-tenancy-repositories.js";
 import { createTypeOrmIdempotencyRepository } from "../src/repositories/idempotency-repository.js";
+import { createTypeOrmPublicCatalogRepository } from "../src/repositories/public-catalog-repository.js";
+import { createTypeOrmPublicTenancyRepositories } from "../src/repositories/public-tenancy-repository.js";
 
 type ClaimTestDialect = "postgres" | "mysql" | "better-sqlite3";
 
@@ -131,6 +135,56 @@ function createClaimReadFixture(
 }
 
 describe("repository persistence foundations", () => {
+  test("constructs only selected tenancy and public-tenancy repositories once", () => {
+    const getRepository = vi.fn((_target: unknown) => Object.freeze({}));
+    const dataSource = {
+      getRepository,
+      isInitialized: true,
+      options: { type: "better-sqlite3" },
+    } as unknown as DataSource;
+
+    const tenancy = createTypeOrmTenancyRepositories(dataSource);
+    const publicTenancy = createTypeOrmPublicTenancyRepositories(dataSource);
+
+    expect(getRepository).not.toHaveBeenCalled();
+    expect(tenancy.services).toBe(tenancy.services);
+    expect(publicTenancy.scopes).toBe(publicTenancy.scopes);
+    expect(getRepository.mock.calls.map(([target]) => target)).toEqual([
+      "ReserbaseService",
+      "ReserbaseScopeNode",
+    ]);
+  });
+
+  test("opens only the selected public catalog repository", async () => {
+    const queryBuilder = {
+      getMany: vi.fn(async () => []),
+      orderBy: vi.fn(),
+      take: vi.fn(),
+      where: vi.fn(),
+    };
+    queryBuilder.where.mockReturnValue(queryBuilder);
+    queryBuilder.orderBy.mockReturnValue(queryBuilder);
+    queryBuilder.take.mockReturnValue(queryBuilder);
+    const getRepository = vi.fn((_target: unknown) => ({
+      createQueryBuilder: vi.fn(() => queryBuilder),
+    }));
+    const dataSource = {
+      getRepository,
+      isInitialized: true,
+      options: { type: "better-sqlite3" },
+    } as unknown as DataSource;
+    const catalog = createTypeOrmPublicCatalogRepository(dataSource);
+
+    expect(getRepository).not.toHaveBeenCalled();
+    await expect(catalog.listResources(
+      claimContext(),
+      createPublicCursorQuery({}),
+    )).resolves.toMatchObject({ items: [] });
+    expect(getRepository.mock.calls.map(([target]) => target)).toEqual([
+      "ReserbaseResource",
+    ]);
+  });
+
   test("reads MySQL database time as epoch milliseconds", async () => {
     const query = vi.fn().mockResolvedValue([{
       current_time: "2026-07-15 18:00:00.123",

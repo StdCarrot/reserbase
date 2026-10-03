@@ -1,9 +1,12 @@
 import { describe, expect, expectTypeOf, test } from "vitest";
 
 import {
+  StableError,
   createApplicationResult,
   createIdempotencyClaimInput,
+  createStoredIdempotencyFailure,
   createStoredIdempotencyOutcome,
+  restoreStoredIdempotencyFailure,
   type ApplicationResult,
   type ApplicationResultCategory,
   type IdempotencyClaimInput,
@@ -12,6 +15,7 @@ import {
   type IdempotencyStoreClaimInput,
   type OperationScope,
   type StoredIdempotencyOutcome,
+  type StoredIdempotencyRecordOutcome,
 } from "../src/index.js";
 
 function compileTimeStoreContract(
@@ -25,6 +29,13 @@ function compileTimeStoreContract(
     outcome: createApplicationResult({
       category: "CREATED",
       payload: { bookingId: "booking-one" },
+    }),
+  });
+  void store.fail(scope, {
+    claimId: "claim-one",
+    failure: createStoredIdempotencyFailure({
+      code: "RECORD_NOT_FOUND",
+      message: "The record was not found.",
     }),
   });
 }
@@ -82,6 +93,42 @@ describe("operation idempotency contracts", () => {
       requestValue: {},
       route: "/bookings",
     } as never)).toThrow("Idempotency claim input has invalid fields.");
+  });
+
+  test("creates and restores bounded stable failure outcomes", () => {
+    const failure = createStoredIdempotencyFailure({
+      code: "SYSTEM_RECORD_NOT_FOUND",
+      message: "The system record was not found.",
+      details: { recordKind: "oauth-client" },
+    });
+    const restored = restoreStoredIdempotencyFailure(failure);
+
+    expectTypeOf<StoredIdempotencyRecordOutcome>().toEqualTypeOf<
+      StoredIdempotencyOutcome | typeof failure
+    >();
+    expect(failure).toEqual({
+      category: "STABLE_ERROR",
+      code: "SYSTEM_RECORD_NOT_FOUND",
+      message: "The system record was not found.",
+      details: { recordKind: "oauth-client" },
+    });
+    expect(Object.isFrozen(failure)).toBe(true);
+    expect(Object.isFrozen(failure.details)).toBe(true);
+    expect(restored).toBeInstanceOf(StableError);
+    expect(restored).toMatchObject({
+      code: failure.code,
+      message: failure.message,
+      details: failure.details,
+    });
+    expect(() => createStoredIdempotencyFailure({
+      code: "SYSTEM_RECORD_NOT_FOUND",
+      message: "x".repeat(4_097),
+    })).toThrow(/4096/);
+    expect(() => createStoredIdempotencyFailure({
+      code: "SYSTEM_RECORD_NOT_FOUND",
+      message: "The system record was not found.",
+      details: { accessToken: "unsafe" },
+    })).toThrow(/unsafe key/i);
   });
 
   test.each(["VALUE", "CREATED", "ACCEPTED"] as const)(

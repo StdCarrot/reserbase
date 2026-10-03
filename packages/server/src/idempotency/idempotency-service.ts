@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   StableError,
   createIdempotencyClaimInput,
+  createStoredIdempotencyFailure,
   createStoredIdempotencyOutcome,
   requireCreatedOperationScope,
   type ApplicationResultInput,
@@ -12,6 +13,7 @@ import {
   type JsonCompatibleValue,
   type OperationScope,
   type StoredIdempotencyOutcome,
+  type StoredIdempotencyFailure,
 } from "@reserbase/core";
 
 const DEFAULT_RETENTION_SECONDS = 86_400;
@@ -26,6 +28,11 @@ export interface IdempotencyService {
     claimId: string,
     outcome: ApplicationResultInput,
   ): Promise<StoredIdempotencyOutcome>;
+  fail(
+    scope: OperationScope,
+    claimId: string,
+    error: StableError,
+  ): Promise<StoredIdempotencyFailure>;
 }
 
 function requireAuthenticated(scope: OperationScope): OperationScope {
@@ -69,6 +76,7 @@ export function createIdempotencyService(
     || config.store === null
     || typeof config.store.claim !== "function"
     || typeof config.store.complete !== "function"
+    || typeof config.store.fail !== "function"
   ) {
     throw new TypeError("Idempotency service configuration is invalid.");
   }
@@ -102,6 +110,19 @@ export function createIdempotencyService(
       const operationScope = requireAuthenticated(scope);
       const outcome = createStoredIdempotencyOutcome(suppliedOutcome);
       return store.complete(operationScope, Object.freeze({ claimId, outcome }));
+    },
+
+    async fail(scope, claimId, error) {
+      const operationScope = requireAuthenticated(scope);
+      if (!(error instanceof StableError)) {
+        throw new TypeError("Idempotency failure must be a stable error.");
+      }
+      const failure = createStoredIdempotencyFailure({
+        code: error.code,
+        message: error.message,
+        ...(error.details === undefined ? {} : { details: error.details }),
+      });
+      return store.fail(operationScope, Object.freeze({ claimId, failure }));
     },
   });
 }

@@ -1,17 +1,23 @@
+import { randomUUID } from "node:crypto";
+
 import {
   StableError,
+  createAuditAppendInput,
   requireIdentifier,
   type ApplicationResult,
+  type AuditStore,
+  type JsonCompatibleValue,
   type TrustedOrganizationContext,
 } from "@reserbase/core";
 
+import { createOneTimeSecretIssuance } from "./one-time-secret-result.js";
 import {
   operationResult,
   organizationScope,
   type OrganizationMutationSupport,
 } from "./operation-service-support.js";
 
-type CredentialService = Readonly<{
+export type CredentialManagementService = Readonly<{
   createApiCredential(input: Readonly<{
     expiresAt?: Date;
     label: string;
@@ -103,7 +109,7 @@ function notFound(): never {
   );
 }
 
-function safeCreatedMetadata(value: unknown) {
+function issuance(value: unknown) {
   if (
     typeof value !== "object"
     || value === null
@@ -112,6 +118,13 @@ function safeCreatedMetadata(value: unknown) {
     throw new TypeError("Credential creation result is invalid.");
   }
   const result = value as Readonly<Record<string, unknown>>;
+  if (
+    Object.keys(result).length !== 2
+    || !Object.hasOwn(result, "credential")
+    || !Object.hasOwn(result, "secret")
+  ) {
+    throw new TypeError("Credential creation result is invalid.");
+  }
   const metadata = result.credential;
   if (
     typeof metadata !== "object"
@@ -120,16 +133,50 @@ function safeCreatedMetadata(value: unknown) {
   ) {
     throw new TypeError("Credential creation result is invalid.");
   }
-  return metadata;
+  return createOneTimeSecretIssuance({
+    resource: metadata as Readonly<Record<string, JsonCompatibleValue>>,
+    secret: result.secret as string | null,
+  });
+}
+
+function rejectIssuanceIdempotencyKey(
+  value: Readonly<Record<string, unknown>>,
+) {
+  if (value.idempotencyKey !== undefined) {
+    throw new StableError(
+      "IDEMPOTENCY_NOT_SUPPORTED",
+      "One-time secret issuance does not support an idempotency key.",
+    );
+  }
+}
+
+async function appendIssuanceAudit(
+  audit: AuditStore,
+  context: TrustedOrganizationContext,
+  input: Readonly<{
+    action: string;
+    operationId: "apiCredential.create" | "applicationPassword.create";
+    targetId: string;
+    targetType: "API_CREDENTIAL" | "APPLICATION_PASSWORD";
+  }>,
+) {
+  await audit.append(context, createAuditAppendInput({
+    auditEntryId: randomUUID(),
+    action: input.action,
+    target: { type: input.targetType, id: input.targetId },
+    changeSummary: { operationId: input.operationId },
+  }));
 }
 
 export function createCredentialOperationServices(config: Readonly<{
-  credentials: CredentialService;
+  audit: AuditStore;
+  credentials: CredentialManagementService;
   mutations: OrganizationMutationSupport;
 }>) {
   if (
     typeof config !== "object"
     || config === null
+    || typeof config.audit?.append !== "function"
     || typeof config.credentials?.createApiCredential !== "function"
     || typeof config.credentials?.listApiCredentials !== "function"
     || typeof config.credentials?.revokeApiCredential !== "function"
@@ -156,30 +203,31 @@ export function createCredentialOperationServices(config: Readonly<{
       async create(
         context: TrustedOrganizationContext,
         suppliedInput: unknown,
-      ): Promise<ApplicationResult> {
+      ) {
         const owner = actor(context);
         const input = body(suppliedInput);
-        return config.mutations.execute(context, {
-          operationId: "apiCredential.create",
-          idempotencyKey: idempotencyKey(input),
-          requestValue: input,
+        rejectIssuanceIdempotencyKey(input);
+        const result = issuance(await config.credentials.createApiCredential({
+          ...owner,
+          label: input.label as string,
+          scopes: input.scopes as readonly string[],
+          subjectKind: input.subjectKind as
+            | "USER"
+            | "SERVICE_PRINCIPAL",
+          ...(expiry(input.expiresAt) === undefined
+            ? {}
+            : { expiresAt: expiry(input.expiresAt) }),
+        }));
+        const credentialId = requireIdentifier(
+          result.resource.credentialId,
+        );
+        await appendIssuanceAudit(config.audit, context, {
           action: "auth.api-credential.created",
-          target: { type: "PRINCIPAL", id: owner.principalId },
-          category: "CREATED",
-          run: async () => safeCreatedMetadata(
-            await config.credentials.createApiCredential({
-              ...owner,
-              label: input.label as string,
-              scopes: input.scopes as readonly string[],
-              subjectKind: input.subjectKind as
-                | "USER"
-                | "SERVICE_PRINCIPAL",
-              ...(expiry(input.expiresAt) === undefined
-                ? {}
-                : { expiresAt: expiry(input.expiresAt) }),
-            }),
-          ),
+          operationId: "apiCredential.create",
+          targetId: credentialId,
+          targetType: "API_CREDENTIAL",
         });
+        return result;
       },
 
       async revoke(
@@ -222,26 +270,29 @@ export function createCredentialOperationServices(config: Readonly<{
       async create(
         context: TrustedOrganizationContext,
         suppliedInput: unknown,
-      ): Promise<ApplicationResult> {
+      ) {
         const owner = actor(context);
         const input = body(suppliedInput);
-        return config.mutations.execute(context, {
-          operationId: "applicationPassword.create",
-          idempotencyKey: idempotencyKey(input),
-          requestValue: input,
+        rejectIssuanceIdempotencyKey(input);
+        const result = issuance(
+          await config.credentials.createApplicationPassword({
+            ...owner,
+            label: input.label as string,
+            ...(expiry(input.expiresAt) === undefined
+              ? {}
+              : { expiresAt: expiry(input.expiresAt) }),
+          }),
+        );
+        const applicationPasswordId = requireIdentifier(
+          result.resource.applicationPasswordId,
+        );
+        await appendIssuanceAudit(config.audit, context, {
           action: "auth.application-password.created",
-          target: { type: "PRINCIPAL", id: owner.principalId },
-          category: "CREATED",
-          run: async () => safeCreatedMetadata(
-            await config.credentials.createApplicationPassword({
-              ...owner,
-              label: input.label as string,
-              ...(expiry(input.expiresAt) === undefined
-                ? {}
-                : { expiresAt: expiry(input.expiresAt) }),
-            }),
-          ),
+          operationId: "applicationPassword.create",
+          targetId: applicationPasswordId,
+          targetType: "APPLICATION_PASSWORD",
         });
+        return result;
       },
 
       async revoke(

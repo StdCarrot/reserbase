@@ -5,12 +5,17 @@ import {
 
 import type { JWK, JWKS } from "oidc-provider";
 import { IsNull, type DataSource, type EntityManager } from "typeorm";
+import type { PublicCursorQuery } from "@reserbase/core";
 
 import {
   createCredentialProtectionContext,
   protectCredential,
   unprotectCredential,
 } from "../credentials/credential-protection.js";
+import {
+  boundedManagementQuery,
+  managementPage,
+} from "./management-page.js";
 
 const oauthSigningKeyEntityName = "ReserbaseOAuthSigningKey";
 
@@ -97,11 +102,20 @@ export function createOAuthSigningKeyService(options: Readonly<{
   }
 
   return Object.freeze({
-    async list() {
-      const rows = await options.dataSource.getRepository<OAuthSigningKeyRow>(
+    async list(query: PublicCursorQuery) {
+      const bounded = boundedManagementQuery(query);
+      const builder = options.dataSource.getRepository<OAuthSigningKeyRow>(
         oauthSigningKeyEntityName,
-      ).find({ order: { activatedAt: "DESC", keyId: "ASC" } });
-      return Object.freeze(rows.map((row) => Object.freeze({
+      ).createQueryBuilder("signingKey")
+        .orderBy("signingKey.keyId", "ASC")
+        .take(bounded.limit + 1);
+      if (bounded.cursorIdentifier !== null) {
+        builder.andWhere("signingKey.keyId > :cursorIdentifier", {
+          cursorIdentifier: bounded.cursorIdentifier,
+        });
+      }
+      const rows = await builder.getMany();
+      return managementPage(rows.map((row) => Object.freeze({
         keyId: row.keyId,
         publicJwk: publicJwk(parseJwk(row.publicJwk)),
         createdAt: new Date(row.createdAt).toISOString(),
@@ -112,7 +126,7 @@ export function createOAuthSigningKeyService(options: Readonly<{
         revokedAt: row.revokedAt === null
           ? null
           : new Date(row.revokedAt).toISOString(),
-      })));
+      })), bounded.limit, (row) => row.keyId);
     },
 
     async rotate(input: Readonly<{ overlapSeconds: number }>) {
@@ -191,14 +205,15 @@ export function createOAuthSigningKeyService(options: Readonly<{
     },
 
     async revoke(keyId: string) {
-      await options.dataSource.transaction(async (manager) => {
+      return options.dataSource.transaction(async (manager) => {
         const now = await databaseTime(manager);
-        await manager.getRepository<OAuthSigningKeyRow>(
+        const result = await manager.getRepository<OAuthSigningKeyRow>(
           oauthSigningKeyEntityName,
         ).update(
           { keyId, revokedAt: IsNull() },
           { revokedAt: now, retireAfter: now },
         );
+        return result.affected === 1;
       });
     },
   });

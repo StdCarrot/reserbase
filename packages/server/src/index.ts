@@ -29,6 +29,8 @@ export * from "./operations/current-organization-service.js";
 export * from "./operations/credential-service.js";
 export * from "./operations/identity-service.js";
 export * from "./operations/membership-service.js";
+export * from "./operations/oauth-management-service.js";
+export * from "./operations/one-time-secret-result.js";
 export * from "./operations/occurrence-service.js";
 export * from "./operations/operation-service-support.js";
 export * from "./operations/policy-service.js";

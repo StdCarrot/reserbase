@@ -124,19 +124,6 @@ const REQUIRED_IDEMPOTENCY_IDS = new Set<string>([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
-  "user.create",
-  "authSession.revoke",
-  "multiFactor.reset",
-  "oauthClient.create",
-  "oauthClient.revoke",
-  "signingKey.rotate",
-  "signingKey.revoke",
-  "externalIdentity.link",
-  "externalIdentity.revoke",
-  "apiCredential.create",
-  "apiCredential.revoke",
-  "applicationPassword.create",
-  "applicationPassword.revoke",
 ]);
 
 const EXPECTED_IDEMPOTENCY_MAP = Object.freeze(Object.fromEntries(
@@ -145,6 +132,12 @@ const EXPECTED_IDEMPOTENCY_MAP = Object.freeze(Object.fromEntries(
     REQUIRED_IDEMPOTENCY_IDS.has(operationId),
   ]),
 ));
+
+const ONE_TIME_SECRET_OPERATION_IDS = new Set<string>([
+  "oauthClient.create",
+  "apiCredential.create",
+  "applicationPassword.create",
+]);
 
 const FAMILY_SCENARIOS = {
   systemOrganization: ["CX-01"],
@@ -221,6 +214,20 @@ const TENANT_TARGET_MUTATION_ERRORS = [
 const SYSTEM_MUTATION_ERRORS = [
   ...AUTH_ERRORS,
   ...MUTATION_ERRORS,
+] as const;
+const SYSTEM_RECORD_MUTATION_ERRORS = [
+  ...SYSTEM_MUTATION_ERRORS,
+  "SYSTEM_RECORD_NOT_FOUND",
+] as const;
+const SYSTEM_ISSUANCE_ERRORS = [
+  ...AUTH_ERRORS,
+  "VALIDATION_FAILED",
+  "IDEMPOTENCY_NOT_SUPPORTED",
+] as const;
+const ORGANIZATION_ISSUANCE_ERRORS = [
+  ...ORGANIZATION_ERRORS,
+  "VALIDATION_FAILED",
+  "IDEMPOTENCY_NOT_SUPPORTED",
 ] as const;
 const SYSTEM_TARGET_ERRORS = [
   ...AUTH_ERRORS,
@@ -419,19 +426,19 @@ const EXPECTED_ERROR_CODE_MAP = {
   "multiFactor.read": AUTH_ERRORS,
   "multiFactor.reset": SYSTEM_MUTATION_ERRORS,
   "oauthClient.list": AUTH_ERRORS,
-  "oauthClient.create": SYSTEM_MUTATION_ERRORS,
-  "oauthClient.revoke": SYSTEM_MUTATION_ERRORS,
+  "oauthClient.create": SYSTEM_ISSUANCE_ERRORS,
+  "oauthClient.revoke": SYSTEM_RECORD_MUTATION_ERRORS,
   "signingKey.list": AUTH_ERRORS,
   "signingKey.rotate": SYSTEM_MUTATION_ERRORS,
-  "signingKey.revoke": SYSTEM_MUTATION_ERRORS,
+  "signingKey.revoke": SYSTEM_RECORD_MUTATION_ERRORS,
   "externalIdentity.list": AUTH_ERRORS,
   "externalIdentity.link": SYSTEM_MUTATION_ERRORS,
-  "externalIdentity.revoke": SYSTEM_MUTATION_ERRORS,
+  "externalIdentity.revoke": SYSTEM_RECORD_MUTATION_ERRORS,
   "apiCredential.list": ORGANIZATION_ERRORS,
-  "apiCredential.create": ORGANIZATION_MUTATION_ERRORS,
+  "apiCredential.create": ORGANIZATION_ISSUANCE_ERRORS,
   "apiCredential.revoke": TENANT_TARGET_MUTATION_ERRORS,
   "applicationPassword.list": ORGANIZATION_ERRORS,
-  "applicationPassword.create": ORGANIZATION_MUTATION_ERRORS,
+  "applicationPassword.create": ORGANIZATION_ISSUANCE_ERRORS,
   "applicationPassword.revoke": TENANT_TARGET_MUTATION_ERRORS,
 } as const satisfies Record<
   (typeof EXPECTED_OPERATION_IDS)[number],
@@ -459,6 +466,7 @@ function validDefinitionInput() {
     mutation: false,
     idempotencyRequired: false,
     idempotencyScope: "NONE" as const,
+    resultPolicy: "APPLICATION" as const,
     success: "VALUE" as const,
     errorCodes: ["AUTHORIZATION_DENIED", "TENANT_RECORD_NOT_FOUND"],
     scenarioIds: ["CX-01"],
@@ -483,7 +491,7 @@ describe("core public operation catalog", () => {
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
       .toHaveLength(93);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS)
-      .filter(Boolean)).toHaveLength(31);
+      .filter(Boolean)).toHaveLength(18);
 
     for (const operation of CORE_OPERATION_CATALOG) {
       expect(operation.idempotencyRequired)
@@ -491,6 +499,42 @@ describe("core public operation catalog", () => {
       if (operation.idempotencyRequired) {
         expect(operation.mutation).toBe(true);
       }
+      expect(operation.idempotencyScope).toBe(
+        ONE_TIME_SECRET_OPERATION_IDS.has(operation.operationId)
+          ? "NONE"
+          : operation.mutation
+            ? "PRINCIPAL_OR_SERVICE_PRINCIPAL"
+            : "NONE",
+      );
+    }
+  });
+
+  test("classifies exactly three one-time secret issuance operations", () => {
+    const actual = Object.fromEntries(CORE_OPERATION_CATALOG.map((operation) => [
+      operation.operationId,
+      (operation as typeof operation & { resultPolicy?: string }).resultPolicy,
+    ]));
+
+    expect(actual).toEqual(Object.fromEntries(EXPECTED_OPERATION_IDS.map(
+      (operationId) => [
+        operationId,
+        ONE_TIME_SECRET_OPERATION_IDS.has(operationId)
+          ? "ONE_TIME_SECRET"
+          : "APPLICATION",
+      ],
+    )));
+    for (const operationId of ONE_TIME_SECRET_OPERATION_IDS) {
+      const operation = CORE_OPERATION_CATALOG.find((candidate) => (
+        candidate.operationId === operationId
+      ));
+      expect(operation).toMatchObject({
+        idempotencyRequired: false,
+        idempotencyScope: "NONE",
+        mutation: true,
+      });
+      expect(operation?.errorCodes).toContain("IDEMPOTENCY_NOT_SUPPORTED");
+      expect(operation?.errorCodes).not.toContain("IDEMPOTENCY_CONFLICT");
+      expect(operation?.errorCodes).not.toContain("IDEMPOTENCY_IN_PROGRESS");
     }
   });
 
@@ -530,7 +574,11 @@ describe("core public operation catalog", () => {
         .toBe(true);
       expect(operation.scenarioIds).toEqual(FAMILY_SCENARIOS[familyOf(operation.operationId)]);
       expect(operation.idempotencyScope).toBe(
-        operation.mutation ? "PRINCIPAL_OR_SERVICE_PRINCIPAL" : "NONE",
+        ONE_TIME_SECRET_OPERATION_IDS.has(operation.operationId)
+          ? "NONE"
+          : operation.mutation
+            ? "PRINCIPAL_OR_SERVICE_PRINCIPAL"
+            : "NONE",
       );
       expect(Object.isFrozen(operation)).toBe(true);
       expect(Object.isFrozen(operation.authorization)).toBe(true);

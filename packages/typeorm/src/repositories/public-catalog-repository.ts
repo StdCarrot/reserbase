@@ -182,17 +182,29 @@ export function createTypeOrmPublicCatalogRepository(
   dataSource: DataSource,
 ): PublicCatalogRepository {
   requireInitialized(dataSource);
-  const resources = dataSource.getRepository(resourceEntityName);
-  const resourcePools = dataSource.getRepository(resourcePoolEntityName);
-  const services = dataSource.getRepository(serviceEntityName);
-  const offerings = dataSource.getRepository(serviceOfferingEntityName);
+  let resources: ReturnType<typeof dataSource.getRepository> | undefined;
+  let resourcePools: ReturnType<typeof dataSource.getRepository> | undefined;
+  let services: ReturnType<typeof dataSource.getRepository> | undefined;
+  let offerings: ReturnType<typeof dataSource.getRepository> | undefined;
+  const resourceRepository = () => (
+    resources ??= dataSource.getRepository(resourceEntityName)
+  );
+  const resourcePoolRepository = () => (
+    resourcePools ??= dataSource.getRepository(resourcePoolEntityName)
+  );
+  const serviceRepository = () => (
+    services ??= dataSource.getRepository(serviceEntityName)
+  );
+  const offeringRepository = () => (
+    offerings ??= dataSource.getRepository(serviceOfferingEntityName)
+  );
 
   return Object.freeze({
     async listResources(scope, query) {
       const organizationId = organizationIdFromScope(scope);
       const bounded = boundedQuery(query);
       return runDatabaseOperation(dataSource, async () => {
-        const queryBuilder = resources.createQueryBuilder("resource")
+        const queryBuilder = resourceRepository().createQueryBuilder("resource")
           .where("resource.organizationId = :organizationId", { organizationId });
         applyCursor(
           queryBuilder,
@@ -238,7 +250,7 @@ export function createTypeOrmPublicCatalogRepository(
       const organizationId = organizationIdFromScope(scope);
       const bounded = boundedQuery(query);
       return runDatabaseOperation(dataSource, async () => {
-        const queryBuilder = resourcePools.createQueryBuilder("pool")
+        const queryBuilder = resourcePoolRepository().createQueryBuilder("pool")
           .where("pool.organizationId = :organizationId", { organizationId });
         applyCursor(
           queryBuilder,
@@ -261,7 +273,7 @@ export function createTypeOrmPublicCatalogRepository(
       const organizationId = organizationIdFromScope(scope);
       const normalizedResourcePoolId = requireIdentifier(resourcePoolId);
       return runDatabaseOperation(dataSource, async () => {
-        const row = await resourcePools.findOneBy({
+        const row = await resourcePoolRepository().findOneBy({
           organizationId,
           resourcePoolId: normalizedResourcePoolId,
         });
@@ -272,7 +284,7 @@ export function createTypeOrmPublicCatalogRepository(
       const organizationId = organizationIdFromScope(scope);
       const bounded = boundedQuery(query);
       return runDatabaseOperation(dataSource, async () => {
-        const queryBuilder = services.createQueryBuilder("service")
+        const queryBuilder = serviceRepository().createQueryBuilder("service")
           .where("service.organizationId = :organizationId", { organizationId });
         applyCursor(
           queryBuilder,
@@ -295,7 +307,7 @@ export function createTypeOrmPublicCatalogRepository(
       const organizationId = organizationIdFromScope(scope);
       const normalizedServiceId = requireIdentifier(serviceId);
       return runDatabaseOperation(dataSource, async () => {
-        const row = await services.findOneBy({
+        const row = await serviceRepository().findOneBy({
           organizationId,
           serviceId: normalizedServiceId,
         });
@@ -306,7 +318,7 @@ export function createTypeOrmPublicCatalogRepository(
       const organizationId = organizationIdFromScope(scope);
       const bounded = boundedQuery(query);
       return runDatabaseOperation(dataSource, async () => {
-        const queryBuilder = offerings.createQueryBuilder("offering")
+        const queryBuilder = offeringRepository().createQueryBuilder("offering")
           .where("offering.organizationId = :organizationId", { organizationId });
         applyCursor(
           queryBuilder,
@@ -329,7 +341,7 @@ export function createTypeOrmPublicCatalogRepository(
       const organizationId = organizationIdFromScope(scope);
       const normalizedOfferingId = requireIdentifier(serviceOfferingId);
       return runDatabaseOperation(dataSource, async () => {
-        const row = await offerings.findOneBy({
+        const row = await offeringRepository().findOneBy({
           organizationId,
           serviceOfferingId: normalizedOfferingId,
         });

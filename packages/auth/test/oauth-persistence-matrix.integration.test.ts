@@ -7,8 +7,10 @@ import {
 } from "@reserbase/typeorm";
 import type { DataSource } from "typeorm";
 import { describe, expect, test } from "vitest";
+import { createPublicCursorQuery } from "@reserbase/core";
 
 import {
+  createExternalIdentityService,
   createOAuthClientRegistry,
   createOAuthSigningKeyService,
 } from "../src/index.js";
@@ -69,15 +71,151 @@ describe("OAuth persistence matrix", () => {
         "oauth-matrix-client",
         registration.clientSecret!,
       )).resolves.toBe(true);
+      for (const clientId of [
+        "oauth-matrix-alpha",
+        "oauth-matrix-zulu",
+      ]) {
+        await clients.register({
+          clientId,
+          clientType: "PUBLIC",
+          redirectUris: [`https://client.example.test/${clientId}`],
+          grantTypes: ["authorization_code"],
+          scopes: ["openid"],
+        });
+      }
+      const clientPageOne = await clients.list(createPublicCursorQuery({
+        limit: 2,
+      }));
+      const clientPageTwo = await clients.list(createPublicCursorQuery({
+        cursor: clientPageOne.nextCursor,
+        limit: 2,
+      }));
+      expect([
+        ...clientPageOne.items,
+        ...clientPageTwo.items,
+      ].map(({ clientId }) => clientId)).toEqual([
+        "oauth-matrix-alpha",
+        "oauth-matrix-client",
+        "oauth-matrix-zulu",
+      ]);
+      expect(clientPageOne.nextCursor).toEqual(expect.any(String));
+      expect(clientPageTwo.nextCursor).toBeNull();
+      await expect(clients.revoke("missing-oauth-client")).resolves.toBe(false);
+      await expect(clients.revoke("oauth-matrix-zulu")).resolves.toBe(true);
+      await expect(clients.revoke("oauth-matrix-zulu")).resolves.toBe(false);
 
       const signingKeys = createOAuthSigningKeyService({
         credentialProtectionKey: protectionKey,
         dataSource: first,
       });
       await signingKeys.rotate({ overlapSeconds: 900 });
+      await signingKeys.rotate({ overlapSeconds: 900 });
+      await signingKeys.rotate({ overlapSeconds: 900 });
+      const signingPageOne = await signingKeys.list(createPublicCursorQuery({
+        limit: 2,
+      }));
+      const signingPageTwo = await signingKeys.list(createPublicCursorQuery({
+        cursor: signingPageOne.nextCursor,
+        limit: 2,
+      }));
+      const listedKeyIds = [
+        ...signingPageOne.items,
+        ...signingPageTwo.items,
+      ].map(({ keyId }) => keyId);
+      expect(listedKeyIds).toEqual([...listedKeyIds].sort());
+      expect(signingPageOne.nextCursor).toEqual(expect.any(String));
+      expect(signingPageTwo.nextCursor).toBeNull();
+      await expect(signingKeys.revoke("missing-signing-key")).resolves.toBe(false);
+      await expect(signingKeys.revoke(listedKeyIds[0]!)).resolves.toBe(true);
+      await expect(signingKeys.revoke(listedKeyIds[0]!)).resolves.toBe(false);
       await expect(signingKeys.loadPublicJwks()).resolves.toMatchObject({
-        keys: [expect.objectContaining({ alg: "ES256", kty: "EC" })],
+        keys: expect.arrayContaining([
+          expect.objectContaining({ alg: "ES256", kty: "EC" }),
+        ]),
       });
+
+      const externalIdentities = createExternalIdentityService({
+        credentialProtectionKey: protectionKey,
+        dataSource: first,
+      });
+      const issuer = "https://issuer.example.test/exact";
+      const exactLink = await externalIdentities.link({
+        issuer,
+        subject: "external-subject-one",
+        principalId: "oauth-matrix-principal",
+      });
+      const secondLink = await externalIdentities.link({
+        issuer,
+        subject: "external-subject-two",
+        principalId: "oauth-matrix-principal",
+      });
+      expect(exactLink).toEqual({
+        externalIdentityId: expect.any(String),
+        issuer,
+        principalId: "oauth-matrix-principal",
+        createdAt: expect.any(String),
+        revokedAt: null,
+      });
+      expect(secondLink.externalIdentityId).not.toBe(
+        exactLink.externalIdentityId,
+      );
+      await expect(externalIdentities.link({
+        issuer,
+        subject: "external-subject-one",
+        principalId: "oauth-matrix-principal",
+      })).rejects.toThrow();
+      await expect(externalIdentities.link({
+        issuer: "https://different-issuer.example.test/exact",
+        subject: "external-subject-one",
+        principalId: "oauth-matrix-principal",
+      })).resolves.toMatchObject({
+        issuer: "https://different-issuer.example.test/exact",
+      });
+
+      const issuerPrefix = "https://issuer.example.test/";
+      const maximumIssuer = issuerPrefix
+        + "i".repeat(2_048 - issuerPrefix.length);
+      await expect(externalIdentities.link({
+        issuer: maximumIssuer,
+        subject: "s".repeat(255),
+        principalId: "oauth-matrix-principal",
+      })).resolves.toMatchObject({
+        issuer: maximumIssuer,
+        principalId: "oauth-matrix-principal",
+      });
+      await expect(externalIdentities.link({
+        issuer: `${maximumIssuer}i`,
+        subject: "bounded-issuer-subject",
+        principalId: "oauth-matrix-principal",
+      })).rejects.toThrow("External identity issuer is invalid");
+      await expect(externalIdentities.link({
+        issuer: "https://issuer.example.test/subject-boundary",
+        subject: "s".repeat(256),
+        principalId: "oauth-matrix-principal",
+      })).rejects.toThrow("External identity subject is invalid");
+
+      const externalPageOne = await externalIdentities.list(
+        createPublicCursorQuery({ limit: 2 }),
+      );
+      const externalPageTwo = await externalIdentities.list(
+        createPublicCursorQuery({
+          cursor: externalPageOne.nextCursor,
+          limit: 2,
+        }),
+      );
+      const listedExternalIds = [
+        ...externalPageOne.items,
+        ...externalPageTwo.items,
+      ].map(({ externalIdentityId }) => externalIdentityId);
+      expect(listedExternalIds).toEqual([...listedExternalIds].sort());
+      expect(externalPageOne.nextCursor).toEqual(expect.any(String));
+      expect(externalPageTwo.nextCursor).toBeNull();
+      await expect(externalIdentities.revoke("missing-external"))
+        .resolves.toBe(false);
+      await expect(externalIdentities.revoke(exactLink.externalIdentityId))
+        .resolves.toBe(true);
+      await expect(externalIdentities.revoke(exactLink.externalIdentityId))
+        .resolves.toBe(false);
 
       if (dialect === "sqlite") {
         second = first;

@@ -12,6 +12,7 @@ import {
 
 import type Provider from "oidc-provider";
 import { DataSource } from "typeorm";
+import { createPublicCursorQuery } from "@reserbase/core";
 import {
   afterEach,
   beforeEach,
@@ -194,8 +195,8 @@ describe("OAuth and OpenID Connect conformance", () => {
       "service-client",
       confidential.clientSecret!,
     )).resolves.toBe(true);
-    const clientList = await clients.list();
-    expect(clientList).toEqual(expect.arrayContaining([
+    const clientList = await clients.list(createPublicCursorQuery({}));
+    expect(clientList.items).toEqual(expect.arrayContaining([
       expect.objectContaining({ clientId: "service-client" }),
     ]));
     expect(JSON.stringify(clientList)).not.toContain(confidential.clientSecret);
@@ -214,10 +215,11 @@ describe("OAuth and OpenID Connect conformance", () => {
       ],
     });
     const publicJwks = await signingKeys.loadPublicJwks();
-    const signingKeyList = await signingKeys.list();
+    const signingKeyList = await signingKeys.list(createPublicCursorQuery({}));
     expect(publicJwks.keys).toHaveLength(2);
     expect(publicJwks.keys.every((key) => !("d" in key))).toBe(true);
-    expect(signingKeyList.every((key) => !("d" in key.publicJwk))).toBe(true);
+    expect(signingKeyList.items.every((key) => !("d" in key.publicJwk)))
+      .toBe(true);
 
     const databaseRows = await dataSource.query(
       'SELECT * FROM "oauth_oauth_client"',
@@ -301,8 +303,8 @@ describe("OAuth and OpenID Connect conformance", () => {
         subject: "external-subject-1",
       }),
     })).resolves.toEqual({ principalId: "principal-1" });
-    const linkedIdentities = await external.list();
-    expect(linkedIdentities).toEqual([
+    const linkedIdentities = await external.list(createPublicCursorQuery({}));
+    expect(linkedIdentities.items).toEqual([
       expect.objectContaining({
         issuer: "https://issuer.example.test",
         principalId: "principal-1",
@@ -314,10 +316,11 @@ describe("OAuth and OpenID Connect conformance", () => {
       'SELECT * FROM "oauth_external_identity"',
     ) as unknown[];
     expect(JSON.stringify(stored)).not.toContain("external-subject-1");
-    await external.revoke(linkedIdentities[0]!.externalIdentityId);
-    await expect(external.list()).resolves.toEqual([
-      expect.objectContaining({ revokedAt: expect.any(String) }),
-    ]);
+    await external.revoke(linkedIdentities.items[0]!.externalIdentityId);
+    await expect(external.list(createPublicCursorQuery({}))).resolves
+      .toMatchObject({
+        items: [expect.objectContaining({ revokedAt: expect.any(String) })],
+      });
   });
 
   test("serves code with PKCE, client credentials, JWTs, discovery, UserInfo, rotation, and reuse revocation", async () => {

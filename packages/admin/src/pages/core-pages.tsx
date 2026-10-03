@@ -254,6 +254,11 @@ export type AdminPageState =
       requestId: string;
       retryable: boolean;
     }>
+  | Readonly<{
+      status: "one-time-secret";
+      resource: JsonValue;
+      secret: string | null;
+    }>
   | Readonly<{ status: "ready"; data?: JsonValue }>;
 
 export function CoreAdminPage(props: Readonly<{
@@ -290,6 +295,19 @@ export function CoreAdminPage(props: Readonly<{
           page: props.page.label,
         })}>
           {JSON.stringify(props.state.data, null, 2)}
+        </pre>
+      )}
+      {props.state.status === "one-time-secret" && (
+        <pre
+          data-reserbase-one-time-secret="true"
+          aria-label={translator.translate("admin.publicApiResult", {
+            page: props.page.label,
+          })}
+        >
+          {JSON.stringify({
+            resource: props.state.resource,
+            secret: props.state.secret,
+          }, null, 2)}
         </pre>
       )}
       {canManage && props.page.form !== undefined && (

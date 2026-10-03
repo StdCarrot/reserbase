@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import {
   createOrganizationOperationScope,
+  createStoredIdempotencyFailure,
   createSystemOperationScope,
   requireOrganizationContext,
 } from "@reserbase/core";
@@ -93,6 +94,36 @@ describe("operation-scoped idempotency persistence", () => {
       });
       expect(await dataSource.getRepository("ReserbaseIdempotencyRecord").count())
         .toBe(1);
+
+      const failure = createStoredIdempotencyFailure({
+        code: "TENANT_RECORD_NOT_FOUND",
+        message: "The tenant record was not found.",
+        details: { recordKind: "booking" },
+      });
+      const failureInput = {
+        claimId: "organization-failure",
+        operationId: "booking.cancel",
+        keyDigest: digest("organization-failure-key"),
+        requestFingerprint,
+        retentionSeconds: 86_400,
+      } as const;
+      await expect(organization.claim(organizationScope, failureInput))
+        .resolves.toEqual({
+          state: "STARTED",
+          claimId: "organization-failure",
+        });
+      await expect(organization.fail(organizationScope, {
+        claimId: "organization-failure",
+        failure,
+      })).resolves.toEqual(failure);
+      await expect(organization.claim(organizationScope, {
+        ...failureInput,
+        claimId: "organization-failure-replay",
+      })).rejects.toMatchObject({
+        code: "TENANT_RECORD_NOT_FOUND",
+        message: "The tenant record was not found.",
+        details: { recordKind: "booking" },
+      });
 
       const system = createTypeOrmSystemIdempotencyRepository(dataSource);
       for (const [claimId, operationId] of [

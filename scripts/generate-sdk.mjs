@@ -23,12 +23,72 @@ function operations(document) {
         operationId: operation.operationId,
         method: method.toUpperCase(),
         path,
+        resultPolicy: operation["x-reserbase-result-policy"],
+        successResponse: operation.responses?.["201"],
       });
     }
   }
   return result.sort((left, right) => (
     left.operationId.localeCompare(right.operationId)
   ));
+}
+
+const issuanceTypes = new Map([
+  ["apiCredential.create", {
+    resourceName: "ApiCredentialResource",
+    secretType: "string",
+  }],
+  ["applicationPassword.create", {
+    resourceName: "ApplicationPasswordResource",
+    secretType: "string",
+  }],
+  ["oauthClient.create", {
+    resourceName: "OAuthClientResource",
+    secretType: "string | null",
+  }],
+]);
+
+function schemaType(schema) {
+  if (Array.isArray(schema?.type)) {
+    return schema.type.map((type) => schemaType({ ...schema, type })).join(" | ");
+  }
+  if (Array.isArray(schema?.enum)) {
+    return schema.enum.map((value) => JSON.stringify(value)).join(" | ");
+  }
+  if (schema?.type === "array") {
+    return `readonly ${schemaType(schema.items)}[]`;
+  }
+  if (schema?.type === "string") return "string";
+  if (schema?.type === "number" || schema?.type === "integer") return "number";
+  if (schema?.type === "boolean") return "boolean";
+  if (schema?.type === "null") return "null";
+  return "JsonValue";
+}
+
+function resourceInterfaces(entries) {
+  return entries.flatMap((entry) => {
+    const issuance = issuanceTypes.get(entry.operationId);
+    if (issuance === undefined) return [];
+    const properties = entry.successResponse?.content?.["application/json"]
+      ?.schema?.properties;
+    const resource = properties?.resource;
+    const actualSecretType = schemaType(properties?.secret);
+    if (
+      resource?.type !== "object"
+      || typeof resource.properties !== "object"
+      || resource.properties === null
+      || actualSecretType !== issuance.secretType
+    ) {
+      throw new TypeError(
+        `One-time issuance schema is invalid: ${entry.operationId}`,
+      );
+    }
+    const required = new Set(resource.required ?? []);
+    const fields = Object.entries(resource.properties).map(([field, schema]) => (
+      `  readonly ${field}${required.has(field) ? "" : "?"}: ${schemaType(schema)};`
+    )).join("\n");
+    return [`export interface ${issuance.resourceName} {\n${fields}\n}`];
+  }).join("\n\n");
 }
 
 function methodName(operationId) {
@@ -40,20 +100,51 @@ function methodName(operationId) {
 
 function sdkSource(document) {
   const entries = operations(document);
-  const literal = JSON.stringify(entries, null, 2)
+  const publicEntries = entries.map(({
+    operationId,
+    method,
+    path,
+    resultPolicy,
+  }) => ({ operationId, method, path, resultPolicy }));
+  const literal = JSON.stringify(publicEntries, null, 2)
     .replaceAll('"operationId":', "operationId:")
     .replaceAll('"method":', "method:")
-    .replaceAll('"path":', "path:");
-  const methods = entries.map(({ operationId }) => {
+    .replaceAll('"path":', "path:")
+    .replaceAll('"resultPolicy":', "resultPolicy:");
+  const methods = entries.map(({ operationId, resultPolicy }) => {
     const name = methodName(operationId);
-    return `  ${name}(input: OperationInput = {}) {\n`
-      + `    return this.invoke(${JSON.stringify(operationId)}, input);\n`
+    const issuance = issuanceTypes.get(operationId);
+    const oneTime = resultPolicy === "ONE_TIME_SECRET";
+    if (oneTime && issuance === undefined) {
+      throw new TypeError(`One-time SDK result is not typed: ${operationId}`);
+    }
+    return `  ${name}(input: ${oneTime ? "OneTimeSecretOperationInput" : "OperationInput"} = {}) {\n`
+      + `    return this.invoke(${JSON.stringify(operationId)}, input)`
+      + (oneTime
+        ? ` as unknown as Promise<OneTimeSecretIssuance<${issuance.resourceName}, ${issuance.secretType}>>;\n`
+        : ";\n")
       + "  }";
   }).join("\n\n");
+  const interfaces = resourceInterfaces(entries);
 
   return `export type JsonPrimitive = null | boolean | number | string;
 export type JsonValue = JsonPrimitive | JsonObject | readonly JsonValue[];
 export interface JsonObject { readonly [key: string]: JsonValue | undefined }
+
+export type ResultPolicy = "APPLICATION" | "ONE_TIME_SECRET";
+
+export interface OneTimeSecretIssuance<
+  TResource,
+  TSecret extends string | null = TResource extends
+    ApiCredentialResource | ApplicationPasswordResource
+    ? string
+    : string | null,
+> {
+  readonly resource: TResource;
+  readonly secret: TSecret;
+}
+
+${interfaces}
 
 export interface ApiErrorBody {
   readonly code: string;
@@ -68,6 +159,7 @@ export const CORE_OPERATIONS = Object.freeze(${literal}.map((operation) => (
   operationId: string;
   method: string;
   path: string;
+  resultPolicy: ResultPolicy;
 }>[];
 
 export type CoreOperationId = ${entries.map(({ operationId }) => (
@@ -83,6 +175,10 @@ export interface OperationInput {
   readonly headers?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
 }
+
+export type OneTimeSecretOperationInput =
+  Omit<OperationInput, "idempotencyKey">
+  & { readonly idempotencyKey?: never };
 
 export interface ReserbaseClientConfig {
   readonly baseUrl: string;

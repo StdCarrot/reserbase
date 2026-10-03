@@ -15,6 +15,7 @@ import {
   type IdempotencyStoreClaimInput,
   type OperationScope,
   type StoredIdempotencyOutcome,
+  type StoredIdempotencyRecordOutcome,
   type TrustedOrganizationContext,
 } from "../src/index.js";
 
@@ -167,7 +168,7 @@ describe("idempotency foundation contracts", () => {
       readonly status: "PENDING" | "COMPLETED";
       readonly createdAt: string;
       readonly expiresAt: string;
-      readonly outcome: StoredIdempotencyOutcome | null;
+      readonly outcome: StoredIdempotencyRecordOutcome | null;
     }>();
     expectTypeOf<IdempotencyClaim>().toEqualTypeOf<
       | Readonly<{ state: "STARTED"; claimId: string }>

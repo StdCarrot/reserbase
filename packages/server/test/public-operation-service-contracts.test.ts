@@ -14,8 +14,12 @@ import {
   CORE_OPERATION_IDS,
   createBookingQueryService,
   createCatalogService,
+  createCredentialOperationServices,
   createCoreOperationServices,
+  createIdentityOperationServices,
   createMembershipService,
+  createOneTimeSecretIssuance,
+  createOAuthManagementOperationServices,
   createOccurrenceService,
   createPolicyService,
   createScheduleAvailabilityService,
@@ -24,7 +28,9 @@ import {
   type CoreOperationId,
   type OrganizationMutationInput,
   type OrganizationMutationSupport,
+  type OneTimeSecretIssuance,
   type PublicOperationHandler,
+  type PublicOperationResult,
 } from "../src/index.js";
 
 const principalId = "principal-contract";
@@ -192,6 +198,18 @@ function provenElsewhere(): PublicOperationHandler {
   });
 }
 
+function issuanceProvenElsewhere(): PublicOperationHandler<
+  OneTimeSecretIssuance
+> {
+  return async () => createOneTimeSecretIssuance({
+    resource: Object.freeze({
+      clientId: "fixture-client",
+      clientType: "CONFIDENTIAL",
+    }),
+    secret: "fixture-client-secret",
+  });
+}
+
 function mutationHarness() {
   const inputs: OrganizationMutationInput[] = [];
   const support: OrganizationMutationSupport = Object.freeze({
@@ -220,6 +238,212 @@ function mutableRepository(label: string) {
 }
 
 describe("public operation service contracts", () => {
+  test("binds every identity and credential operation to its concrete factory", () => {
+    const systemMutationExecutor = {
+      execute: vi.fn(async (_scope, execution) => (
+        createApplicationResult(await execution.run())
+      )),
+    };
+    const systemAudit = {
+      append: vi.fn(async () => ({ auditEntryId: "system-audit" })),
+    };
+    const identity = createIdentityOperationServices({
+      audit: systemAudit as never,
+      identity: {
+        async listUsers() {
+          return [];
+        },
+        async createUser({ principalId }) {
+          return { principalId };
+        },
+        async listSessions() {
+          return [];
+        },
+        async revokeSession() {},
+        async readMultiFactor({ principalId }) {
+          return { principalId, totpEnabled: false };
+        },
+        async resetMultiFactor() {},
+      },
+      mutationExecutor: systemMutationExecutor,
+    });
+    const oauth = createOAuthManagementOperationServices({
+      audit: systemAudit as never,
+      mutationExecutor: systemMutationExecutor,
+      oauthClients: {
+        async list() {
+          return { items: [], nextCursor: null };
+        },
+        async register({ clientId }) {
+          return { clientId };
+        },
+        async revoke() { return true; },
+      },
+      signingKeys: {
+        async list() {
+          return { items: [], nextCursor: null };
+        },
+        async rotate() {
+          return { keyId: "key-created" };
+        },
+        async revoke() { return true; },
+      },
+      externalIdentities: {
+        async list() {
+          return { items: [], nextCursor: null };
+        },
+        async link(input) {
+          return {
+            externalIdentityId: "external-identity-created",
+            issuer: input.issuer,
+            principalId: input.principalId,
+            createdAt: "2026-08-01T00:00:00.000Z",
+            revokedAt: null,
+          };
+        },
+        async revoke() { return true; },
+      },
+    });
+    const organizationMutation = mutationHarness();
+    const credential = createCredentialOperationServices({
+      audit: {
+        async append(suppliedContext, input) {
+          return {
+            ...input,
+            organizationId: suppliedContext.organizationId,
+            actorPrincipalId: principalId,
+            requestId: suppliedContext.requestId,
+            timestamp: "2026-08-01T00:00:00.000Z",
+          };
+        },
+        async list() { return []; },
+      },
+      credentials: {
+        async listApiCredentials() {
+          return [];
+        },
+        async createApiCredential() {
+          return {
+            credential: { credentialId: "api-credential-created" },
+            secret: "api-secret",
+          };
+        },
+        async revokeApiCredential() {
+          return true;
+        },
+        async listApplicationPasswords() {
+          return [];
+        },
+        async createApplicationPassword() {
+          return {
+            credential: {
+              applicationPasswordId: "application-password-created",
+            },
+            secret: "application-password-secret",
+          };
+        },
+        async revokeApplicationPassword() {
+          return true;
+        },
+      },
+      mutations: organizationMutation.support,
+    });
+    const other = () => provenElsewhere();
+    const operations = createCoreOperationServices({
+      systemOrganization: {
+        list: other(), read: other(), create: other(), update: other(),
+        deactivate: other(),
+      },
+      organization: { read: other(), update: other() },
+      scope: {
+        list: other(), read: other(), create: other(), update: other(),
+        move: other(), deactivate: other(),
+      },
+      membership: {
+        list: other(), read: other(), create: other(), update: other(),
+        deactivate: other(),
+      },
+      resource: {
+        list: other(), read: other(), create: other(), update: other(),
+        deactivate: other(),
+      },
+      resourcePool: {
+        list: other(), read: other(), create: other(), update: other(),
+        deactivate: other(),
+      },
+      service: {
+        list: other(), read: other(), create: other(), update: other(),
+        deactivate: other(),
+      },
+      serviceOffering: {
+        list: other(), read: other(), create: other(), update: other(),
+        deactivate: other(),
+      },
+      policy: {
+        readResolved: other(), putOverride: other(), removeOverride: other(),
+      },
+      schedule: { read: other(), replace: other() },
+      availability: { read: other() },
+      occurrence: {
+        list: other(), read: other(), create: other(), update: other(),
+        deactivate: other(),
+      },
+      booking: {
+        list: other(), read: other(), create: other(), approve: other(),
+        reject: other(), assign: other(), reassign: other(),
+        reschedule: other(), changePartySize: other(), cancel: other(),
+        complete: other(), markNoShow: other(),
+      },
+      bookingSeries: {
+        read: other(), create: other(), editOccurrence: other(),
+        splitForward: other(), editWhole: other(),
+      },
+      waitlist: {
+        join: other(), readOwn: other(), leave: other(), listManaged: other(),
+      },
+      audit: { list: other(), read: other() },
+      user: identity.user,
+      authSession: identity.authSession,
+      multiFactor: identity.multiFactor,
+      oauthClient: oauth.oauthClient,
+      signingKey: oauth.signingKey,
+      externalIdentity: oauth.externalIdentity,
+      apiCredential: credential.apiCredential,
+      applicationPassword: credential.applicationPassword,
+    });
+
+    const expected = {
+      "user.list": identity.user.list,
+      "user.create": identity.user.create,
+      "authSession.list": identity.authSession.list,
+      "authSession.revoke": identity.authSession.revoke,
+      "multiFactor.read": identity.multiFactor.read,
+      "multiFactor.reset": identity.multiFactor.reset,
+      "oauthClient.list": oauth.oauthClient.list,
+      "oauthClient.create": oauth.oauthClient.create,
+      "oauthClient.revoke": oauth.oauthClient.revoke,
+      "signingKey.list": oauth.signingKey.list,
+      "signingKey.rotate": oauth.signingKey.rotate,
+      "signingKey.revoke": oauth.signingKey.revoke,
+      "externalIdentity.list": oauth.externalIdentity.list,
+      "externalIdentity.link": oauth.externalIdentity.link,
+      "externalIdentity.revoke": oauth.externalIdentity.revoke,
+      "apiCredential.list": credential.apiCredential.list,
+      "apiCredential.create": credential.apiCredential.create,
+      "apiCredential.revoke": credential.apiCredential.revoke,
+      "applicationPassword.list": credential.applicationPassword.list,
+      "applicationPassword.create": credential.applicationPassword.create,
+      "applicationPassword.revoke": credential.applicationPassword.revoke,
+    } as const satisfies Partial<Record<
+      CoreOperationId,
+      PublicOperationHandler<PublicOperationResult>
+    >>;
+    for (const [operationId, handler] of Object.entries(expected)) {
+      expect(operations[operationId as CoreOperationId]).toBe(handler);
+    }
+    expect(Object.keys(operations)).toEqual(CORE_OPERATION_IDS);
+  });
+
   test("executes the 49 previously unproven entries through concrete factories", async () => {
     const mutation = mutationHarness();
     const scopeQueries = {
@@ -503,7 +727,7 @@ describe("public operation service contracts", () => {
       },
       oauthClient: {
         list: provenElsewhere(),
-        create: provenElsewhere(),
+        create: issuanceProvenElsewhere(),
         revoke: provenElsewhere(),
       },
       signingKey: {
@@ -518,12 +742,12 @@ describe("public operation service contracts", () => {
       },
       apiCredential: {
         list: provenElsewhere(),
-        create: provenElsewhere(),
+        create: issuanceProvenElsewhere(),
         revoke: provenElsewhere(),
       },
       applicationPassword: {
         list: provenElsewhere(),
-        create: provenElsewhere(),
+        create: issuanceProvenElsewhere(),
         revoke: provenElsewhere(),
       },
     });

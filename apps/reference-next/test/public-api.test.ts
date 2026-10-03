@@ -41,4 +41,22 @@ describe("reference public API route", () => {
       components: [{ name: "reference-database", status: "available" }],
     });
   });
+
+  test("routes ordinary management requests through authorization", async () => {
+    const response = await GET(new Request(
+      "https://example.test/api/reserbase/v1/system/users",
+      {
+        headers: {
+          accept: "application/json",
+          "x-request-id": "reference-public-management",
+        },
+      },
+    ));
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toMatchObject({
+      code: "AUTHENTICATED_PRINCIPAL_REQUIRED",
+      requestId: "reference-public-management",
+    });
+  });
 });

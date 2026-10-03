@@ -39,6 +39,14 @@ export interface TypeOrmTenancyRepositories {
   readonly policyAssignments: PolicyAssignmentRepository;
 }
 
+function lazyRepository<T>(initialize: () => T): () => T {
+  let repository: T | undefined;
+  return () => {
+    repository ??= initialize();
+    return repository;
+  };
+}
+
 export function createTypeOrmTenancyRepositories(
   dataSource: DataSource,
 ): TypeOrmTenancyRepositories {
@@ -46,17 +54,42 @@ export function createTypeOrmTenancyRepositories(
     throw new TypeError("The supplied DataSource must be initialized.");
   }
 
-  return Object.freeze({
+  const systemOrganizations = lazyRepository(() => (
+    createSystemOrganizationRepository(dataSource)
+  ));
+  const currentOrganization = lazyRepository(() => (
+    createCurrentOrganizationRepository(dataSource)
+  ));
+  const scopes = lazyRepository(() => createScopeRepository(dataSource));
+  const scopeHierarchy = lazyRepository(() => (
+    createScopeHierarchyRepository(dataSource)
+  ));
+  const memberships = lazyRepository(() => (
+    createMembershipRepository(dataSource)
+  ));
+  const resources = lazyRepository(() => createResourceRepository(dataSource));
+  const resourcePools = lazyRepository(() => (
+    createResourcePoolRepository(dataSource)
+  ));
+  const services = lazyRepository(() => createServiceRepository(dataSource));
+  const serviceOfferings = lazyRepository(() => (
+    createServiceOfferingRepository(dataSource)
+  ));
+  const policyAssignments = lazyRepository(() => (
+    createPolicyAssignmentRepository(dataSource)
+  ));
+
+  return Object.freeze<TypeOrmTenancyRepositories>({
     dataSource,
-    systemOrganizations: createSystemOrganizationRepository(dataSource),
-    currentOrganization: createCurrentOrganizationRepository(dataSource),
-    scopes: createScopeRepository(dataSource),
-    scopeHierarchy: createScopeHierarchyRepository(dataSource),
-    memberships: createMembershipRepository(dataSource),
-    resources: createResourceRepository(dataSource),
-    resourcePools: createResourcePoolRepository(dataSource),
-    services: createServiceRepository(dataSource),
-    serviceOfferings: createServiceOfferingRepository(dataSource),
-    policyAssignments: createPolicyAssignmentRepository(dataSource),
+    get systemOrganizations() { return systemOrganizations(); },
+    get currentOrganization() { return currentOrganization(); },
+    get scopes() { return scopes(); },
+    get scopeHierarchy() { return scopeHierarchy(); },
+    get memberships() { return memberships(); },
+    get resources() { return resources(); },
+    get resourcePools() { return resourcePools(); },
+    get services() { return services(); },
+    get serviceOfferings() { return serviceOfferings(); },
+    get policyAssignments() { return policyAssignments(); },
   });
 }

@@ -4,6 +4,7 @@ import {
 
 import type { ClientMetadata } from "oidc-provider";
 import { IsNull, type DataSource, type EntityManager } from "typeorm";
+import type { PublicCursorQuery } from "@reserbase/core";
 
 import {
   createCredentialProtectionContext,
@@ -14,6 +15,10 @@ import {
   hashPassword,
   verifyPassword,
 } from "../credentials/password.js";
+import {
+  boundedManagementQuery,
+  managementPage,
+} from "./management-page.js";
 
 const oauthClientEntityName = "ReserbaseOAuthClient";
 const clientIdPattern = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,63}$/u;
@@ -142,11 +147,20 @@ export function createOAuthClientRegistry(options: Readonly<{
   }
 
   return Object.freeze({
-    async list() {
-      const rows = await options.dataSource.getRepository<OAuthClientRow>(
+    async list(query: PublicCursorQuery) {
+      const bounded = boundedManagementQuery(query);
+      const builder = options.dataSource.getRepository<OAuthClientRow>(
         oauthClientEntityName,
-      ).find({ order: { clientId: "ASC" } });
-      return Object.freeze(rows.map((row) => Object.freeze({
+      ).createQueryBuilder("client")
+        .orderBy("client.clientId", "ASC")
+        .take(bounded.limit + 1);
+      if (bounded.cursorIdentifier !== null) {
+        builder.andWhere("client.clientId > :cursorIdentifier", {
+          cursorIdentifier: bounded.cursorIdentifier,
+        });
+      }
+      const rows = await builder.getMany();
+      return managementPage(rows.map((row) => Object.freeze({
         clientId: row.clientId,
         clientType: row.clientType,
         redirectUris: parseArray(row.redirectUris, "redirect URIs"),
@@ -157,7 +171,7 @@ export function createOAuthClientRegistry(options: Readonly<{
         revokedAt: row.revokedAt === null
           ? null
           : new Date(row.revokedAt).toISOString(),
-      })));
+      })), bounded.limit, (row) => row.clientId);
     },
 
     async register(input: OAuthClientRegistration) {
@@ -260,15 +274,18 @@ export function createOAuthClientRegistry(options: Readonly<{
     },
 
     async revoke(clientId: string) {
-      await options.dataSource.transaction(async (manager) => {
+      return options.dataSource.transaction(async (manager) => {
         const now = await databaseTime(manager);
-        await manager.getRepository<OAuthClientRow>(oauthClientEntityName)
+        const result = await manager.getRepository<OAuthClientRow>(
+          oauthClientEntityName,
+        )
           .update({ clientId, revokedAt: IsNull() }, {
             protectedClientSecret: null,
             protectionKeyId: null,
             revokedAt: now,
             updatedAt: now,
           });
+        return result.affected === 1;
       });
     },
 

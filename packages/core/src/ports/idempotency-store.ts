@@ -1,6 +1,7 @@
 import { snapshotPlainRecord } from "../internal/plain-data.js";
 import { cloneApplicationResultData } from "../internal/application-result-data.js";
 import { rejectSensitiveJsonKeys } from "../internal/sensitive-json.js";
+import { StableError, type StableErrorDetails } from "../errors.js";
 import {
   createInheritedValue,
   type JsonCompatibleValue,
@@ -39,6 +40,17 @@ export interface IdempotencyClaimInput {
 
 export type StoredIdempotencyOutcome = ApplicationResult;
 
+export interface StoredIdempotencyFailure {
+  readonly category: "STABLE_ERROR";
+  readonly code: string;
+  readonly message: string;
+  readonly details?: StableErrorDetails;
+}
+
+export type StoredIdempotencyRecordOutcome =
+  | StoredIdempotencyOutcome
+  | StoredIdempotencyFailure;
+
 interface IdempotencyRecordBase {
   readonly claimId: string;
   readonly principalId: string;
@@ -48,7 +60,7 @@ interface IdempotencyRecordBase {
   readonly status: "PENDING" | "COMPLETED";
   readonly createdAt: string;
   readonly expiresAt: string;
-  readonly outcome: StoredIdempotencyOutcome | null;
+  readonly outcome: StoredIdempotencyRecordOutcome | null;
 }
 
 export type IdempotencyRecord =
@@ -74,6 +86,11 @@ export interface IdempotencyCompletionInput {
   readonly outcome: StoredIdempotencyOutcome;
 }
 
+export interface IdempotencyFailureCompletionInput {
+  readonly claimId: string;
+  readonly failure: StoredIdempotencyFailure;
+}
+
 export type IdempotencyClaim =
   | Readonly<{ state: "STARTED"; claimId: string }>
   | Readonly<{ state: "REPLAY"; outcome: StoredIdempotencyOutcome }>;
@@ -87,6 +104,10 @@ export interface IdempotencyStore {
     scope: OperationScope,
     input: IdempotencyCompletionInput,
   ): Promise<StoredIdempotencyOutcome>;
+  fail(
+    scope: OperationScope,
+    input: IdempotencyFailureCompletionInput,
+  ): Promise<StoredIdempotencyFailure>;
 }
 
 function requireExactKeys(
@@ -184,4 +205,64 @@ export function createStoredIdempotencyOutcome(
   input: ApplicationResultInput,
 ): StoredIdempotencyOutcome {
   return createApplicationResult(input);
+}
+
+export function createStoredIdempotencyFailure(
+  input: Readonly<{
+    category?: "STABLE_ERROR";
+    code: string;
+    message: string;
+    details?: StableErrorDetails;
+  }>,
+): StoredIdempotencyFailure {
+  const snapshot = snapshotPlainRecord(input, "Idempotency failure");
+  requireExactKeys(
+    snapshot,
+    [
+      ...(snapshot.category === undefined ? [] : ["category"]),
+      "code",
+      ...(snapshot.details === undefined ? [] : ["details"]),
+      "message",
+    ],
+    "Idempotency failure",
+  );
+  if (
+    snapshot.category !== undefined
+    && snapshot.category !== "STABLE_ERROR"
+  ) {
+    throw new TypeError("Idempotency failure category is invalid.");
+  }
+  if (
+    typeof snapshot.message !== "string"
+    || snapshot.message.trim().length === 0
+    || Array.from(snapshot.message).length > 4_096
+  ) {
+    throw new TypeError(
+      "Idempotency failure message must contain 1 through 4096 characters.",
+    );
+  }
+  const stable = new StableError(
+    snapshot.code as string,
+    snapshot.message,
+    snapshot.details === undefined
+      ? {}
+      : { details: snapshot.details as StableErrorDetails },
+  );
+  return Object.freeze({
+    category: "STABLE_ERROR",
+    code: stable.code,
+    message: stable.message,
+    ...(stable.details === undefined ? {} : { details: stable.details }),
+  });
+}
+
+export function restoreStoredIdempotencyFailure(
+  input: StoredIdempotencyFailure,
+): StableError {
+  const failure = createStoredIdempotencyFailure(input);
+  return new StableError(
+    failure.code,
+    failure.message,
+    failure.details === undefined ? {} : { details: failure.details },
+  );
 }

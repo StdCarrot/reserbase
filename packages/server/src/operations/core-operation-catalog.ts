@@ -10,6 +10,7 @@ import {
 } from "@reserbase/core";
 
 export type PublicOperationSuccess = "VALUE" | "CREATED" | "ACCEPTED" | "EMPTY";
+export type PublicOperationResultPolicy = "APPLICATION" | "ONE_TIME_SECRET";
 export type PublicOperationIdempotencyScope =
   | "NONE"
   | "PRINCIPAL_OR_SERVICE_PRINCIPAL";
@@ -28,6 +29,7 @@ export interface PublicOperationDefinition {
   readonly mutation: boolean;
   readonly idempotencyRequired: boolean;
   readonly idempotencyScope: PublicOperationIdempotencyScope;
+  readonly resultPolicy: PublicOperationResultPolicy;
   readonly success: PublicOperationSuccess;
   readonly errorCodes: readonly string[];
   readonly scenarioIds: readonly string[];
@@ -41,6 +43,7 @@ export interface PublicOperationDefinitionInput {
   readonly mutation: boolean;
   readonly idempotencyRequired: boolean;
   readonly idempotencyScope: PublicOperationIdempotencyScope;
+  readonly resultPolicy: PublicOperationResultPolicy;
   readonly success: PublicOperationSuccess;
   readonly errorCodes: readonly string[];
   readonly scenarioIds: readonly string[];
@@ -70,6 +73,10 @@ const SUCCESS_CATEGORIES = new Set<unknown>([
 const IDEMPOTENCY_SCOPES = new Set<unknown>([
   "NONE",
   "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+]);
+const RESULT_POLICIES = new Set<unknown>([
+  "APPLICATION",
+  "ONE_TIME_SECRET",
 ]);
 
 function invalidOperation(reason: string): never {
@@ -227,6 +234,7 @@ export function createPublicOperationDefinition(
     "mutation",
     "idempotencyRequired",
     "idempotencyScope",
+    "resultPolicy",
     "success",
     "errorCodes",
     "scenarioIds",
@@ -250,6 +258,9 @@ export function createPublicOperationDefinition(
   }
   if (!IDEMPOTENCY_SCOPES.has(definition.idempotencyScope)) {
     invalidOperation("idempotency scope is invalid");
+  }
+  if (!RESULT_POLICIES.has(definition.resultPolicy)) {
+    invalidOperation("result policy is invalid");
   }
 
   const authorization = createPublicAuthorizationRequirement(
@@ -284,9 +295,21 @@ export function createPublicOperationDefinition(
   ) {
     invalidOperation("required idempotency needs a scoped mutation");
   }
+  const oneTimeSecret = definition.resultPolicy === "ONE_TIME_SECRET";
   if (
-    definition.mutation
-    !== (definition.idempotencyScope === "PRINCIPAL_OR_SERVICE_PRINCIPAL")
+    oneTimeSecret
+    && (
+      !definition.mutation
+      || definition.idempotencyRequired
+      || definition.idempotencyScope !== "NONE"
+    )
+  ) {
+    invalidOperation("one-time secret result policy is invalid");
+  }
+  if (
+    !oneTimeSecret
+    && definition.mutation
+      !== (definition.idempotencyScope === "PRINCIPAL_OR_SERVICE_PRINCIPAL")
   ) {
     invalidOperation("idempotency scope must classify mutation execution");
   }
@@ -299,6 +322,7 @@ export function createPublicOperationDefinition(
     mutation: definition.mutation,
     idempotencyRequired: definition.idempotencyRequired,
     idempotencyScope: definition.idempotencyScope as PublicOperationIdempotencyScope,
+    resultPolicy: definition.resultPolicy as PublicOperationResultPolicy,
     success: definition.success as PublicOperationSuccess,
     errorCodes: snapshotUniqueStrings(
       definition.errorCodes,
@@ -510,19 +534,6 @@ const REQUIRED_IDEMPOTENCY_OPERATION_IDS = Object.freeze([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
-  "user.create",
-  "authSession.revoke",
-  "multiFactor.reset",
-  "oauthClient.create",
-  "oauthClient.revoke",
-  "signingKey.rotate",
-  "signingKey.revoke",
-  "externalIdentity.link",
-  "externalIdentity.revoke",
-  "apiCredential.create",
-  "apiCredential.revoke",
-  "applicationPassword.create",
-  "applicationPassword.revoke",
 ] as const satisfies readonly CoreOperationId[]);
 const REQUIRED_IDEMPOTENCY_OPERATION_ID_SET = new Set<string>(
   REQUIRED_IDEMPOTENCY_OPERATION_IDS,
@@ -941,6 +952,20 @@ const SYSTEM_MUTATION_ERRORS = [
   ...AUTH_ERRORS,
   ...MUTATION_ERRORS,
 ] as const;
+const SYSTEM_RECORD_MUTATION_ERRORS = [
+  ...SYSTEM_MUTATION_ERRORS,
+  "SYSTEM_RECORD_NOT_FOUND",
+] as const;
+const SYSTEM_ISSUANCE_ERRORS = [
+  ...AUTH_ERRORS,
+  "VALIDATION_FAILED",
+  "IDEMPOTENCY_NOT_SUPPORTED",
+] as const;
+const ORGANIZATION_ISSUANCE_ERRORS = [
+  ...ORGANIZATION_ERRORS,
+  "VALIDATION_FAILED",
+  "IDEMPOTENCY_NOT_SUPPORTED",
+] as const;
 const SYSTEM_TARGET_ERRORS = [
   ...AUTH_ERRORS,
   "ORGANIZATION_NOT_FOUND",
@@ -1138,19 +1163,19 @@ const CORE_OPERATION_ERROR_CODES = {
   "multiFactor.read": AUTH_ERRORS,
   "multiFactor.reset": SYSTEM_MUTATION_ERRORS,
   "oauthClient.list": AUTH_ERRORS,
-  "oauthClient.create": SYSTEM_MUTATION_ERRORS,
-  "oauthClient.revoke": SYSTEM_MUTATION_ERRORS,
+  "oauthClient.create": SYSTEM_ISSUANCE_ERRORS,
+  "oauthClient.revoke": SYSTEM_RECORD_MUTATION_ERRORS,
   "signingKey.list": AUTH_ERRORS,
   "signingKey.rotate": SYSTEM_MUTATION_ERRORS,
-  "signingKey.revoke": SYSTEM_MUTATION_ERRORS,
+  "signingKey.revoke": SYSTEM_RECORD_MUTATION_ERRORS,
   "externalIdentity.list": AUTH_ERRORS,
   "externalIdentity.link": SYSTEM_MUTATION_ERRORS,
-  "externalIdentity.revoke": SYSTEM_MUTATION_ERRORS,
+  "externalIdentity.revoke": SYSTEM_RECORD_MUTATION_ERRORS,
   "apiCredential.list": ORGANIZATION_ERRORS,
-  "apiCredential.create": ORGANIZATION_MUTATION_ERRORS,
+  "apiCredential.create": ORGANIZATION_ISSUANCE_ERRORS,
   "apiCredential.revoke": TENANT_TARGET_MUTATION_ERRORS,
   "applicationPassword.list": ORGANIZATION_ERRORS,
-  "applicationPassword.create": ORGANIZATION_MUTATION_ERRORS,
+  "applicationPassword.create": ORGANIZATION_ISSUANCE_ERRORS,
   "applicationPassword.revoke": TENANT_TARGET_MUTATION_ERRORS,
 } as const satisfies Record<CoreOperationId, readonly string[]>;
 
@@ -1158,14 +1183,25 @@ interface DefineCoreOperationOptions {
   readonly authorization: PublicAuthorizationRequirementInput;
   readonly mutation?: boolean;
   readonly anonymous?: boolean;
+  readonly resultPolicy?: PublicOperationResultPolicy;
   readonly success?: PublicOperationSuccess;
 }
+
+const ONE_TIME_SECRET_OPERATION_IDS = new Set<CoreOperationId>([
+  "oauthClient.create",
+  "apiCredential.create",
+  "applicationPassword.create",
+]);
 
 function defineCoreOperation(
   operationId: CoreOperationId,
   options: DefineCoreOperationOptions,
 ): PublicOperationDefinition {
   const mutation = options.mutation ?? false;
+  const resultPolicy = options.resultPolicy
+    ?? (ONE_TIME_SECRET_OPERATION_IDS.has(operationId)
+      ? "ONE_TIME_SECRET"
+      : "APPLICATION");
   const family = operationId.slice(0, operationId.indexOf(".")) as CoreOperationFamily;
   return createPublicOperationDefinition({
     operationId,
@@ -1184,7 +1220,10 @@ function defineCoreOperation(
       && !operationId.startsWith("externalIdentity."),
     mutation,
     idempotencyRequired: REQUIRED_IDEMPOTENCY_OPERATION_ID_SET.has(operationId),
-    idempotencyScope: mutation ? "PRINCIPAL_OR_SERVICE_PRINCIPAL" : "NONE",
+    idempotencyScope: mutation && resultPolicy === "APPLICATION"
+      ? "PRINCIPAL_OR_SERVICE_PRINCIPAL"
+      : "NONE",
+    resultPolicy,
     success: options.success ?? "VALUE",
     errorCodes: CORE_OPERATION_ERROR_CODES[operationId],
     scenarioIds: FAMILY_SCENARIOS[family],

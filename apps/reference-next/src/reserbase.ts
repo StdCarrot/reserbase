@@ -19,9 +19,6 @@ import {
   createNextReserbase,
 } from "@reserbase/next";
 import {
-  createAuthorizedCalDavBookingOperations,
-  createBookingService,
-  createPublicAuthorizationService,
   createPublicMountPaths,
   createReserbaseServer,
 } from "@reserbase/server";
@@ -34,9 +31,11 @@ import {
   resolveReferenceCredentialProtectionKey,
 } from "./credential-protection-key.js";
 import {
+  createReferenceOperationServices,
+} from "./reserbase-operations.js";
+import {
   createTypeOrmCalendarRepository,
   createTypeOrmExchangeCredentialRepository,
-  createTypeOrmPublicAuthorizationStateRepository,
 } from "@reserbase/typeorm";
 
 function available(componentName: string): ProbeResult {
@@ -45,6 +44,19 @@ function available(componentName: string): ProbeResult {
       Object.freeze({ name: componentName, status: "available" as const }),
     ]),
   });
+}
+
+function retryableSingleFlight<T>(initialize: () => Promise<T>) {
+  let current: Promise<T> | undefined;
+  return () => {
+    if (current !== undefined) return current;
+    const pending = Promise.resolve().then(initialize);
+    current = pending;
+    void pending.catch(() => {
+      if (current === pending) current = undefined;
+    });
+    return pending;
+  };
 }
 
 function createReferenceReserbase() {
@@ -57,8 +69,9 @@ function createReferenceReserbase() {
   const authInteractionBasePath = `${
     authIssuerUrl.pathname.replace(/\/$/u, "")
   }/interactions`;
-  const authAdapter = createAuthAdapter({
-    credentialProtectionKey: getCredentialProtectionKey(),
+  const credentialProtectionKey = getCredentialProtectionKey();
+  const createdAuthAdapter = createAuthAdapter({
+    credentialProtectionKey,
     dataSource,
     issuer: authIssuer,
     publicClients: [{
@@ -67,35 +80,43 @@ function createReferenceReserbase() {
     }],
     resourceScopes: ["api:read", "api:write", "calendar:read", "calendar:write"],
   });
-  let exchangeCredentials: ReturnType<
-    typeof createExchangeCredentialService
-  > | undefined;
-  let signingKeys: ReturnType<typeof createOAuthSigningKeyService> | undefined;
-  const resolveSigningKeys = async () => {
+  const authAdapter = Object.freeze({
+    ...createdAuthAdapter,
+    async resolve(request: Request) {
+      await initializeReferenceDataSource();
+      return createdAuthAdapter.resolve(request);
+    },
+  }) satisfies typeof createdAuthAdapter;
+  const resolveSigningKeys = retryableSingleFlight(async () => {
     await initializeReferenceDataSource();
-    if (signingKeys !== undefined) return signingKeys;
-    signingKeys = createOAuthSigningKeyService({
-      credentialProtectionKey: getCredentialProtectionKey(),
+    const signingKeys = createOAuthSigningKeyService({
+      credentialProtectionKey,
       dataSource,
     });
     if ((await signingKeys.loadProviderJwks()).keys.length === 0) {
       await signingKeys.rotate({ overlapSeconds: 15 * 60 });
     }
     return signingKeys;
-  };
-  const resolveExchangeCredentials = async () => {
+  });
+  const resolveExchangeCredentials = retryableSingleFlight(async () => {
     await initializeReferenceDataSource();
-    if (exchangeCredentials !== undefined) return exchangeCredentials;
-    exchangeCredentials = createExchangeCredentialService({
+    return createExchangeCredentialService({
       audience: new URL("/api/reserbase/v1", authIssuer).href,
-      credentialProtectionKey: getCredentialProtectionKey(),
+      credentialProtectionKey,
       issuer: authIssuer,
       permissionVersion: async () => 0,
       repository: createTypeOrmExchangeCredentialRepository(dataSource),
       signingKeys: await resolveSigningKeys(),
     });
-    return exchangeCredentials;
-  };
+  });
+  const operations = createReferenceOperationServices({
+    credentialProtectionKey,
+    dataSource,
+    identity: authAdapter.identity,
+    initializeDataSource: initializeReferenceDataSource,
+    resolveExchangeCredentials,
+    resolveSigningKeys,
+  });
   const coreConfig = Object.freeze({
     authAdapter,
     requestEnvironment: {
@@ -187,48 +208,10 @@ function createReferenceReserbase() {
       }
     },
   });
-  let bookingService: ReturnType<typeof createBookingService> | undefined;
-  const resolveBookingService = async () => {
-    await initializeReferenceDataSource();
-    return bookingService ??= createBookingService({ dataSource });
-  };
-  let authorization: ReturnType<
-    typeof createPublicAuthorizationService
-  > | undefined;
-  const resolveAuthorization = async () => {
-    await initializeReferenceDataSource();
-    return authorization ??= createPublicAuthorizationService({
-      state: createTypeOrmPublicAuthorizationStateRepository(dataSource),
-    });
-  };
-  const caldavBookingOperations = createAuthorizedCalDavBookingOperations({
-    authorization: {
-      async authorize(context, definition, target) {
-        return (await resolveAuthorization()).authorize(
-          context,
-          definition,
-          target,
-        );
-      },
-    },
-    services: {
-      async create(context, command) {
-        return (await resolveBookingService()).createPublic(context, command);
-      },
-      async reschedule(context, command) {
-        return (await resolveBookingService()).reschedulePublic(
-          context,
-          command,
-        );
-      },
-      async cancel(context, command) {
-        return (await resolveBookingService()).cancelPublic(context, command);
-      },
-    },
-  });
   const server = createReserbaseServer({
     core,
     dataSource,
+    operations,
     auth: {
       issuerPath: new URL(authIssuer).pathname.replace(/\/$/u, ""),
       handle: authAdapter.oauth.handle,
@@ -249,7 +232,6 @@ function createReferenceReserbase() {
     },
     caldav: {
       authenticate: caldavAuthenticate,
-      bookingOperations: caldavBookingOperations,
       async requestContext(auth, request) {
         await initializeReferenceDataSource();
         const membership = await dataSource
@@ -301,6 +283,7 @@ function createReferenceReserbase() {
     core,
     coreConfig,
     dataSource,
+    operations,
     publicMountPaths,
     server,
     next,

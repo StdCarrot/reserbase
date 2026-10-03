@@ -12,7 +12,7 @@ import {
 } from "./operation-service-support.js";
 import type { PublicMutationExecutor } from "./public-mutation-executor.js";
 
-type IdentityManagement = Readonly<{
+export type IdentityManagement = Readonly<{
   listUsers(): Promise<unknown>;
   createUser(input: Readonly<{ principalId: string }>): Promise<unknown>;
   listSessions(): Promise<unknown>;

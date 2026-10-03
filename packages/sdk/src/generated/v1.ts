@@ -2,6 +2,52 @@ export type JsonPrimitive = null | boolean | number | string;
 export type JsonValue = JsonPrimitive | JsonObject | readonly JsonValue[];
 export interface JsonObject { readonly [key: string]: JsonValue | undefined }
 
+export type ResultPolicy = "APPLICATION" | "ONE_TIME_SECRET";
+
+export interface OneTimeSecretIssuance<
+  TResource,
+  TSecret extends string | null = TResource extends
+    ApiCredentialResource | ApplicationPasswordResource
+    ? string
+    : string | null,
+> {
+  readonly resource: TResource;
+  readonly secret: TSecret;
+}
+
+export interface ApiCredentialResource {
+  readonly credentialId: string;
+  readonly organizationId: string;
+  readonly principalId: string;
+  readonly subjectKind: "USER" | "SERVICE_PRINCIPAL";
+  readonly label: string;
+  readonly scopes: readonly string[];
+  readonly createdAt: string;
+  readonly expiresAt: string | null;
+  readonly lastUsedAt: string | null;
+  readonly revokedAt: string | null;
+}
+
+export interface ApplicationPasswordResource {
+  readonly applicationPasswordId: string;
+  readonly organizationId: string;
+  readonly principalId: string;
+  readonly label: string;
+  readonly scopes: readonly string[];
+  readonly createdAt: string;
+  readonly expiresAt: string | null;
+  readonly lastUsedAt: string | null;
+  readonly revokedAt: string | null;
+}
+
+export interface OAuthClientResource {
+  readonly clientId: string;
+  readonly clientType: "PUBLIC" | "CONFIDENTIAL";
+  readonly redirectUris: readonly string[];
+  readonly grantTypes: readonly string[];
+  readonly scopes: readonly string[];
+}
+
 export interface ApiErrorBody {
   readonly code: string;
   readonly message: string;
@@ -13,467 +59,560 @@ export const CORE_OPERATIONS = Object.freeze([
   {
     operationId: "apiCredential.create",
     method: "POST",
-    path: "/credentials/api"
+    path: "/credentials/api",
+    resultPolicy: "ONE_TIME_SECRET"
   },
   {
     operationId: "apiCredential.list",
     method: "GET",
-    path: "/credentials/api"
+    path: "/credentials/api",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "apiCredential.revoke",
     method: "DELETE",
-    path: "/credentials/api/{credentialId}"
+    path: "/credentials/api/{credentialId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "applicationPassword.create",
     method: "POST",
-    path: "/credentials/caldav"
+    path: "/credentials/caldav",
+    resultPolicy: "ONE_TIME_SECRET"
   },
   {
     operationId: "applicationPassword.list",
     method: "GET",
-    path: "/credentials/caldav"
+    path: "/credentials/caldav",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "applicationPassword.revoke",
     method: "DELETE",
-    path: "/credentials/caldav/{applicationPasswordId}"
+    path: "/credentials/caldav/{applicationPasswordId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "audit.list",
     method: "GET",
-    path: "/audit"
+    path: "/audit",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "audit.read",
     method: "GET",
-    path: "/audit/{auditEntryId}"
+    path: "/audit/{auditEntryId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "authSession.list",
     method: "GET",
-    path: "/system/auth-sessions"
+    path: "/system/auth-sessions",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "authSession.revoke",
     method: "DELETE",
-    path: "/system/auth-sessions/{sessionId}"
+    path: "/system/auth-sessions/{sessionId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "availability.read",
     method: "GET",
-    path: "/availability"
+    path: "/availability",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.approve",
     method: "POST",
-    path: "/bookings/{bookingId}/approve"
+    path: "/bookings/{bookingId}/approve",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.assign",
     method: "POST",
-    path: "/bookings/{bookingId}/assign"
+    path: "/bookings/{bookingId}/assign",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.cancel",
     method: "POST",
-    path: "/bookings/{bookingId}/cancel"
+    path: "/bookings/{bookingId}/cancel",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.changePartySize",
     method: "POST",
-    path: "/bookings/{bookingId}/party-size"
+    path: "/bookings/{bookingId}/party-size",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.complete",
     method: "POST",
-    path: "/bookings/{bookingId}/complete"
+    path: "/bookings/{bookingId}/complete",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.create",
     method: "POST",
-    path: "/bookings"
+    path: "/bookings",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.list",
     method: "GET",
-    path: "/bookings"
+    path: "/bookings",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.markNoShow",
     method: "POST",
-    path: "/bookings/{bookingId}/no-show"
+    path: "/bookings/{bookingId}/no-show",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.read",
     method: "GET",
-    path: "/bookings/{bookingId}"
+    path: "/bookings/{bookingId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.reassign",
     method: "POST",
-    path: "/bookings/{bookingId}/reassign"
+    path: "/bookings/{bookingId}/reassign",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.reject",
     method: "POST",
-    path: "/bookings/{bookingId}/reject"
+    path: "/bookings/{bookingId}/reject",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "booking.reschedule",
     method: "POST",
-    path: "/bookings/{bookingId}/reschedule"
+    path: "/bookings/{bookingId}/reschedule",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "bookingSeries.create",
     method: "POST",
-    path: "/booking-series"
+    path: "/booking-series",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "bookingSeries.editOccurrence",
     method: "POST",
-    path: "/booking-series/{bookingSeriesId}/occurrence"
+    path: "/booking-series/{bookingSeriesId}/occurrence",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "bookingSeries.editWhole",
     method: "POST",
-    path: "/booking-series/{bookingSeriesId}/whole"
+    path: "/booking-series/{bookingSeriesId}/whole",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "bookingSeries.read",
     method: "GET",
-    path: "/booking-series/{bookingSeriesId}"
+    path: "/booking-series/{bookingSeriesId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "bookingSeries.splitForward",
     method: "POST",
-    path: "/booking-series/{bookingSeriesId}/split-forward"
+    path: "/booking-series/{bookingSeriesId}/split-forward",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "externalIdentity.link",
     method: "POST",
-    path: "/system/external-identities"
+    path: "/system/external-identities",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "externalIdentity.list",
     method: "GET",
-    path: "/system/external-identities"
+    path: "/system/external-identities",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "externalIdentity.revoke",
     method: "DELETE",
-    path: "/system/external-identities/{externalIdentityId}"
+    path: "/system/external-identities/{externalIdentityId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "membership.create",
     method: "POST",
-    path: "/memberships"
+    path: "/memberships",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "membership.deactivate",
     method: "DELETE",
-    path: "/memberships/{membershipId}"
+    path: "/memberships/{membershipId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "membership.list",
     method: "GET",
-    path: "/memberships"
+    path: "/memberships",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "membership.read",
     method: "GET",
-    path: "/memberships/{membershipId}"
+    path: "/memberships/{membershipId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "membership.update",
     method: "PATCH",
-    path: "/memberships/{membershipId}"
+    path: "/memberships/{membershipId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "multiFactor.read",
     method: "GET",
-    path: "/system/users/{principalId}/multi-factor"
+    path: "/system/users/{principalId}/multi-factor",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "multiFactor.reset",
     method: "DELETE",
-    path: "/system/users/{principalId}/multi-factor"
+    path: "/system/users/{principalId}/multi-factor",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "oauthClient.create",
     method: "POST",
-    path: "/system/oauth-clients"
+    path: "/system/oauth-clients",
+    resultPolicy: "ONE_TIME_SECRET"
   },
   {
     operationId: "oauthClient.list",
     method: "GET",
-    path: "/system/oauth-clients"
+    path: "/system/oauth-clients",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "oauthClient.revoke",
     method: "DELETE",
-    path: "/system/oauth-clients/{clientId}"
+    path: "/system/oauth-clients/{clientId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "occurrence.create",
     method: "POST",
-    path: "/occurrences"
+    path: "/occurrences",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "occurrence.deactivate",
     method: "DELETE",
-    path: "/occurrences/{occurrenceId}"
+    path: "/occurrences/{occurrenceId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "occurrence.list",
     method: "GET",
-    path: "/occurrences"
+    path: "/occurrences",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "occurrence.read",
     method: "GET",
-    path: "/occurrences/{occurrenceId}"
+    path: "/occurrences/{occurrenceId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "occurrence.update",
     method: "PATCH",
-    path: "/occurrences/{occurrenceId}"
+    path: "/occurrences/{occurrenceId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "organization.read",
     method: "GET",
-    path: "/organization"
+    path: "/organization",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "organization.update",
     method: "PATCH",
-    path: "/organization"
+    path: "/organization",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "policy.putOverride",
     method: "PUT",
-    path: "/policies/override"
+    path: "/policies/override",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "policy.readResolved",
     method: "GET",
-    path: "/policies/resolved"
+    path: "/policies/resolved",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "policy.removeOverride",
     method: "POST",
-    path: "/policies/override/remove"
+    path: "/policies/override/remove",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "resource.create",
     method: "POST",
-    path: "/resources"
+    path: "/resources",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "resource.deactivate",
     method: "DELETE",
-    path: "/resources/{resourceId}"
+    path: "/resources/{resourceId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "resource.list",
     method: "GET",
-    path: "/resources"
+    path: "/resources",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "resource.read",
     method: "GET",
-    path: "/resources/{resourceId}"
+    path: "/resources/{resourceId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "resource.update",
     method: "PATCH",
-    path: "/resources/{resourceId}"
+    path: "/resources/{resourceId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "resourcePool.create",
     method: "POST",
-    path: "/resource-pools"
+    path: "/resource-pools",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "resourcePool.deactivate",
     method: "DELETE",
-    path: "/resource-pools/{resourcePoolId}"
+    path: "/resource-pools/{resourcePoolId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "resourcePool.list",
     method: "GET",
-    path: "/resource-pools"
+    path: "/resource-pools",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "resourcePool.read",
     method: "GET",
-    path: "/resource-pools/{resourcePoolId}"
+    path: "/resource-pools/{resourcePoolId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "resourcePool.update",
     method: "PATCH",
-    path: "/resource-pools/{resourcePoolId}"
+    path: "/resource-pools/{resourcePoolId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "schedule.read",
     method: "GET",
-    path: "/schedules/{ownerKind}/{ownerId}"
+    path: "/schedules/{ownerKind}/{ownerId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "schedule.replace",
     method: "PUT",
-    path: "/schedules/{ownerKind}/{ownerId}"
+    path: "/schedules/{ownerKind}/{ownerId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "scope.create",
     method: "POST",
-    path: "/scopes"
+    path: "/scopes",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "scope.deactivate",
     method: "DELETE",
-    path: "/scopes/{scopeNodeId}"
+    path: "/scopes/{scopeNodeId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "scope.list",
     method: "GET",
-    path: "/scopes"
+    path: "/scopes",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "scope.move",
     method: "POST",
-    path: "/scopes/{scopeNodeId}/move"
+    path: "/scopes/{scopeNodeId}/move",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "scope.read",
     method: "GET",
-    path: "/scopes/{scopeNodeId}"
+    path: "/scopes/{scopeNodeId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "scope.update",
     method: "PATCH",
-    path: "/scopes/{scopeNodeId}"
+    path: "/scopes/{scopeNodeId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "service.create",
     method: "POST",
-    path: "/services"
+    path: "/services",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "service.deactivate",
     method: "DELETE",
-    path: "/services/{serviceId}"
+    path: "/services/{serviceId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "service.list",
     method: "GET",
-    path: "/services"
+    path: "/services",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "service.read",
     method: "GET",
-    path: "/services/{serviceId}"
+    path: "/services/{serviceId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "service.update",
     method: "PATCH",
-    path: "/services/{serviceId}"
+    path: "/services/{serviceId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "serviceOffering.create",
     method: "POST",
-    path: "/service-offerings"
+    path: "/service-offerings",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "serviceOffering.deactivate",
     method: "DELETE",
-    path: "/service-offerings/{serviceOfferingId}"
+    path: "/service-offerings/{serviceOfferingId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "serviceOffering.list",
     method: "GET",
-    path: "/service-offerings"
+    path: "/service-offerings",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "serviceOffering.read",
     method: "GET",
-    path: "/service-offerings/{serviceOfferingId}"
+    path: "/service-offerings/{serviceOfferingId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "serviceOffering.update",
     method: "PATCH",
-    path: "/service-offerings/{serviceOfferingId}"
+    path: "/service-offerings/{serviceOfferingId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "signingKey.list",
     method: "GET",
-    path: "/system/signing-keys"
+    path: "/system/signing-keys",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "signingKey.revoke",
     method: "DELETE",
-    path: "/system/signing-keys/{keyId}"
+    path: "/system/signing-keys/{keyId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "signingKey.rotate",
     method: "POST",
-    path: "/system/signing-keys/rotate"
+    path: "/system/signing-keys/rotate",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "systemOrganization.create",
     method: "POST",
-    path: "/system/organizations"
+    path: "/system/organizations",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "systemOrganization.deactivate",
     method: "DELETE",
-    path: "/system/organizations/{organizationId}"
+    path: "/system/organizations/{organizationId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "systemOrganization.list",
     method: "GET",
-    path: "/system/organizations"
+    path: "/system/organizations",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "systemOrganization.read",
     method: "GET",
-    path: "/system/organizations/{organizationId}"
+    path: "/system/organizations/{organizationId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "systemOrganization.update",
     method: "PATCH",
-    path: "/system/organizations/{organizationId}"
+    path: "/system/organizations/{organizationId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "user.create",
     method: "POST",
-    path: "/system/users"
+    path: "/system/users",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "user.list",
     method: "GET",
-    path: "/system/users"
+    path: "/system/users",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "waitlist.join",
     method: "POST",
-    path: "/waitlist"
+    path: "/waitlist",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "waitlist.leave",
     method: "DELETE",
-    path: "/waitlist/{waitlistEntryId}"
+    path: "/waitlist/{waitlistEntryId}",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "waitlist.listManaged",
     method: "GET",
-    path: "/waitlist/managed"
+    path: "/waitlist/managed",
+    resultPolicy: "APPLICATION"
   },
   {
     operationId: "waitlist.readOwn",
     method: "GET",
-    path: "/waitlist/{waitlistEntryId}"
+    path: "/waitlist/{waitlistEntryId}",
+    resultPolicy: "APPLICATION"
   }
 ].map((operation) => (
   Object.freeze(operation)
@@ -481,6 +620,7 @@ export const CORE_OPERATIONS = Object.freeze([
   operationId: string;
   method: string;
   path: string;
+  resultPolicy: ResultPolicy;
 }>[];
 
 export type CoreOperationId = "apiCredential.create"
@@ -586,6 +726,10 @@ export interface OperationInput {
   readonly headers?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
 }
+
+export type OneTimeSecretOperationInput =
+  Omit<OperationInput, "idempotencyKey">
+  & { readonly idempotencyKey?: never };
 
 export interface ReserbaseClientConfig {
   readonly baseUrl: string;
@@ -712,8 +856,8 @@ export class ReserbaseClient {
     return decoded as JsonValue | undefined;
   }
 
-  apiCredentialCreate(input: OperationInput = {}) {
-    return this.invoke("apiCredential.create", input);
+  apiCredentialCreate(input: OneTimeSecretOperationInput = {}) {
+    return this.invoke("apiCredential.create", input) as unknown as Promise<OneTimeSecretIssuance<ApiCredentialResource, string>>;
   }
 
   apiCredentialList(input: OperationInput = {}) {
@@ -724,8 +868,8 @@ export class ReserbaseClient {
     return this.invoke("apiCredential.revoke", input);
   }
 
-  applicationPasswordCreate(input: OperationInput = {}) {
-    return this.invoke("applicationPassword.create", input);
+  applicationPasswordCreate(input: OneTimeSecretOperationInput = {}) {
+    return this.invoke("applicationPassword.create", input) as unknown as Promise<OneTimeSecretIssuance<ApplicationPasswordResource, string>>;
   }
 
   applicationPasswordList(input: OperationInput = {}) {
@@ -864,8 +1008,8 @@ export class ReserbaseClient {
     return this.invoke("multiFactor.reset", input);
   }
 
-  oauthClientCreate(input: OperationInput = {}) {
-    return this.invoke("oauthClient.create", input);
+  oauthClientCreate(input: OneTimeSecretOperationInput = {}) {
+    return this.invoke("oauthClient.create", input) as unknown as Promise<OneTimeSecretIssuance<OAuthClientResource, string | null>>;
   }
 
   oauthClientList(input: OperationInput = {}) {

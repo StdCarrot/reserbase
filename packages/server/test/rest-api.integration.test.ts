@@ -19,10 +19,12 @@ import {
   CORE_OPERATION_IDS,
   CORE_ROUTES,
   createMemoryRateLimitStore,
+  createOneTimeSecretIssuance,
   createPublicMountPaths,
   createReserbaseServer,
   type AuthorizedCoreOperationServices,
   type AuthorizedPublicOperationInvocation,
+  type PublicOperationResult,
 } from "../src/index.js";
 
 function core() {
@@ -65,7 +67,7 @@ function operationRegistry(
   implementation: (
     operationId: string,
     invocation: AuthorizedPublicOperationInvocation,
-  ) => Promise<ApplicationResult> = async (operationId) => (
+  ) => Promise<PublicOperationResult> = async (operationId) => (
     createApplicationResult({ category: "VALUE", payload: { operationId } })
   ),
 ) {
@@ -211,6 +213,76 @@ describe("versioned REST API", () => {
         serviceOfferingId: "offering-one",
       })],
     });
+  });
+
+  test("returns one-time issuance without caching or idempotency dispatch", async () => {
+    const issuance = createOneTimeSecretIssuance({
+      resource: Object.freeze({
+        credentialId: "credential-one",
+        label: "Automation",
+      }),
+      secret: "raw-api-secret-marker",
+    });
+    const operations = operationRegistry(async (operationId) => (
+      operationId === "apiCredential.create"
+        ? issuance
+        : createApplicationResult({
+            category: "VALUE",
+            payload: { operationId },
+          })
+    ));
+    const instance = server({ operations });
+
+    const response = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/credentials/api",
+      {
+        label: "Automation",
+        scopes: ["booking:read"],
+        subjectKind: "USER",
+        expiresAt: "2027-08-01T00:00:00.000Z",
+      },
+      { "x-request-id": "request-credential-issuance" },
+    ));
+
+    expect(response.status).toBe(201);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("idempotency-key")).toBeNull();
+    await expect(response.json()).resolves.toEqual({
+      resource: {
+        credentialId: "credential-one",
+        label: "Automation",
+      },
+      secret: "raw-api-secret-marker",
+    });
+    expect(operations["apiCredential.create"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({
+        organizationId: "organization-one",
+        requestId: "request-credential-issuance",
+      }),
+      target: {},
+      arguments: [{
+        label: "Automation",
+        scopes: ["booking:read"],
+        subjectKind: "USER",
+        expiresAt: "2027-08-01T00:00:00.000Z",
+      }],
+    });
+
+    const rejected = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/credentials/api",
+      {
+        label: "Blocked",
+        scopes: ["booking:read"],
+        subjectKind: "USER",
+        expiresAt: "2027-08-01T00:00:00.000Z",
+      },
+      { "idempotency-key": "unsupported-key" },
+    ));
+    expect(rejected.status).toBe(400);
+    await expect(rejected.json()).resolves.toMatchObject({
+      code: "IDEMPOTENCY_NOT_SUPPORTED",
+    });
+    expect(operations["apiCredential.create"]).toHaveBeenCalledTimes(1);
   });
 
   test("derives catalog scope and principal ownership targets from wrapped commands", async () => {

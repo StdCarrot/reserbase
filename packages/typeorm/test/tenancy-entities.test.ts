@@ -15,6 +15,7 @@ import {
   type DatabaseNamespaceConfig,
 } from "../src/index.js";
 import { tenancySchemaObjectName } from "../src/entities/tenancy-schema.js";
+import { databaseNamespaceFingerprint } from "../src/namespace-fingerprint.js";
 import {
   createMysqlAuditIdempotencyMigration,
 } from "../src/migrations/mysql/0000000000004-audit-idempotency.js";
@@ -539,6 +540,7 @@ describe("tenancy entity schemas", () => {
       "0000000000014",
       "0000000000015",
       "0000000000016",
+      "0000000000017",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -556,6 +558,7 @@ describe("tenancy entity schemas", () => {
       "0000000000014",
       "0000000000015",
       "0000000000016",
+      "0000000000017",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -574,12 +577,24 @@ describe("tenancy entity schemas", () => {
       "0000000000014",
       "0000000000015",
       "0000000000016",
+      "0000000000017",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
-    const names = createReserbaseMigrations(createDatabaseNamespace(config))
-      .map(migrationVersion);
+    const namespace = createDatabaseNamespace(config);
+    const migrations = createReserbaseMigrations(namespace);
+    const names = migrations.map(migrationVersion);
 
     expect(names).toEqual(expectedOrder);
+    const ExternalIdentityIssuerMigration = migrations.at(-1)!;
+    const migration = new ExternalIdentityIssuerMigration();
+    expect(ExternalIdentityIssuerMigration.name).toBe(
+      "ExternalIdentityIssuer0000000000017",
+    );
+    expect(migration.name).toBe(
+      `ReserbaseExternalIdentityIssuer_${
+        databaseNamespaceFingerprint(namespace)
+      }_0000000000017`,
+    );
   });
 
   test("names the PostgreSQL idempotency status check deterministically", async () => {
@@ -731,6 +746,7 @@ describe("tenancy entity schemas", () => {
         "0000000000014",
         "0000000000015",
         "0000000000016",
+        "0000000000017",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -984,7 +1000,7 @@ describe("tenancy entity schemas", () => {
           "retire_after",
           "activated_at",
         ]]],
-        ["external_identity", [["issuer", "subject_key"]]],
+        ["external_identity", [["subject_key"]]],
         ["external_identity_transaction", [[
           "expires_at",
           "state_key",
@@ -1181,6 +1197,20 @@ describe("tenancy entity schemas", () => {
         dataSource,
         "tenant_external_identity",
       )).toEqual([["principal_id"]]);
+
+      await dataSource.undoLastMigration();
+
+      const externalIdentityIndicesAfterIssuerDown =
+        await sqliteIndexColumns(
+          dataSource,
+          "tenant_external_identity",
+        );
+      expect(externalIdentityIndicesAfterIssuerDown).toContainEqual([
+        "issuer",
+        "subject_key",
+      ]);
+      expect(externalIdentityIndicesAfterIssuerDown)
+        .not.toContainEqual(["subject_key"]);
 
       await dataSource.undoLastMigration();
 

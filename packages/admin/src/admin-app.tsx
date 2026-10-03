@@ -205,13 +205,16 @@ function browserApiBaseUrl(value: string) {
   return new URL(value, origin).href;
 }
 
-function failure(error: unknown): AdminPageState {
+function failure(
+  error: unknown,
+  allowRetry = true,
+): AdminPageState {
   if (error instanceof AdminPublicClientError) {
     return Object.freeze({
       status: "error",
       code: error.code,
       requestId: error.requestId,
-      retryable: error.retryable,
+      retryable: allowRetry && error.retryable,
     });
   }
   return Object.freeze({
@@ -219,6 +222,33 @@ function failure(error: unknown): AdminPageState {
     code: "ADMIN_CLIENT_FAILURE",
     requestId: "unknown",
     retryable: false,
+  });
+}
+
+function oneTimeSecretState(data: unknown): AdminPageState {
+  if (
+    typeof data !== "object"
+    || data === null
+    || Array.isArray(data)
+    || Object.keys(data).sort().join(",") !== "resource,secret"
+    || !("resource" in data)
+    || !("secret" in data)
+    || (
+      typeof data.secret !== "string"
+      && data.secret !== null
+    )
+  ) {
+    return Object.freeze({
+      status: "error",
+      code: "INVALID_ONE_TIME_SECRET_RESULT",
+      requestId: "unknown",
+      retryable: false,
+    });
+  }
+  return Object.freeze({
+    status: "one-time-secret",
+    resource: data.resource as import("@reserbase/sdk").JsonValue,
+    secret: data.secret,
   });
 }
 
@@ -266,6 +296,7 @@ export function AdminApp(props: Readonly<{
   const page = corePages.find(({ id }) => id === currentItem?.id);
   const extensionPage = extensionPages.find(({ id }) => id === currentItem?.id);
   const ExtensionPage = extensionPage?.render;
+  const routeKey = currentItem?.id ?? props.currentPath;
   const client = useMemo(() => createAdminPublicClient({
     apiBaseUrl: browserApiBaseUrl(props.apiBaseUrl),
     ...(props.session.organizationId === undefined
@@ -281,54 +312,131 @@ export function AdminApp(props: Readonly<{
     mutation: AdminMutation;
   }>>());
   const retry = useRef<() => Promise<void>>(async () => {});
+  const contextGeneration = useRef(0);
+  const operationGeneration = useRef(0);
+  const stateContextGeneration = useRef(0);
+  const effectContextGeneration = useRef(0);
+  const activeContext = useRef({
+    routeKey,
+    client,
+    authenticated: props.session.authenticated,
+    principalId: props.session.principalId,
+    organizationId: props.session.organizationId,
+  });
+  if (
+    activeContext.current.routeKey !== routeKey
+    || activeContext.current.client !== client
+    || activeContext.current.authenticated !== props.session.authenticated
+    || activeContext.current.principalId !== props.session.principalId
+    || activeContext.current.organizationId !== props.session.organizationId
+  ) {
+    activeContext.current = {
+      routeKey,
+      client,
+      authenticated: props.session.authenticated,
+      principalId: props.session.principalId,
+      organizationId: props.session.organizationId,
+    };
+    contextGeneration.current += 1;
+    operationGeneration.current += 1;
+    mutations.current.clear();
+    retry.current = async () => {};
+  }
+  const currentContextGeneration = contextGeneration.current;
+  const setCurrentState = useCallback((next: AdminPageState) => {
+    if (contextGeneration.current !== currentContextGeneration) return;
+    stateContextGeneration.current = currentContextGeneration;
+    setState(next);
+  }, [currentContextGeneration]);
 
   const load = useCallback(async () => {
+    if (contextGeneration.current !== currentContextGeneration) return;
     if (page === undefined) return;
+    const generation = operationGeneration.current + 1;
+    operationGeneration.current = generation;
     if (page.queryOperation === undefined) {
-      setState(Object.freeze({ status: "ready" }));
+      setCurrentState(Object.freeze({ status: "ready" }));
       return;
     }
-    setState(Object.freeze({ status: "loading" }));
+    setCurrentState(Object.freeze({ status: "loading" }));
     try {
       const data = await client.query(page.queryOperation);
-      setState(Object.freeze({
+      if (
+        contextGeneration.current !== currentContextGeneration
+        || operationGeneration.current !== generation
+      ) return;
+      setCurrentState(Object.freeze({
         status: "ready",
         ...(data === undefined ? {} : { data }),
       }));
     } catch (error) {
-      setState(failure(error));
+      if (
+        contextGeneration.current !== currentContextGeneration
+        || operationGeneration.current !== generation
+      ) return;
+      setCurrentState(failure(error));
     }
-  }, [client, page]);
+  }, [client, currentContextGeneration, page, setCurrentState]);
 
   const submit = useCallback(async (
     operationId: CoreOperationId,
     input: OperationInput,
   ) => {
+    if (contextGeneration.current !== currentContextGeneration) return;
+    const generation = operationGeneration.current + 1;
+    operationGeneration.current = generation;
     const fingerprint = JSON.stringify(input);
     const existing = mutations.current.get(operationId);
     const mutation = existing?.fingerprint === fingerprint
       ? existing.mutation
       : client.createMutation(operationId);
-    mutations.current.set(operationId, Object.freeze({ fingerprint, mutation }));
-    retry.current = () => submit(operationId, input);
-    setState(Object.freeze({ status: "loading" }));
-    try {
-      const data = await mutation.submit(input);
+    const retryable = mutation.resultPolicy === "APPLICATION";
+    if (retryable) {
+      mutations.current.set(
+        operationId,
+        Object.freeze({ fingerprint, mutation }),
+      );
+      retry.current = () => submit(operationId, input);
+    } else {
       mutations.current.delete(operationId);
       retry.current = load;
-      setState(Object.freeze({
-        status: "ready",
-        ...(data === undefined ? {} : { data }),
-      }));
-    } catch (error) {
-      setState(failure(error));
     }
-  }, [client, load]);
+    setCurrentState(Object.freeze({ status: "loading" }));
+    try {
+      const data = await mutation.submit(input);
+      if (
+        contextGeneration.current !== currentContextGeneration
+        || operationGeneration.current !== generation
+      ) return;
+      mutations.current.delete(operationId);
+      retry.current = load;
+      setCurrentState(mutation.resultPolicy === "ONE_TIME_SECRET"
+        ? oneTimeSecretState(data)
+        : Object.freeze({
+            status: "ready",
+            ...(data === undefined ? {} : { data }),
+          }));
+    } catch (error) {
+      if (
+        contextGeneration.current !== currentContextGeneration
+        || operationGeneration.current !== generation
+      ) return;
+      if (!retryable) retry.current = load;
+      setCurrentState(failure(error, retryable));
+    }
+  }, [client, currentContextGeneration, load, setCurrentState]);
 
   useEffect(() => {
+    const contextChanged = effectContextGeneration.current
+      !== currentContextGeneration;
+    effectContextGeneration.current = currentContextGeneration;
     retry.current = load;
-    if (props.initialState === undefined) void load();
-  }, [load, props.initialState]);
+    if (contextChanged || props.initialState === undefined) void load();
+  }, [currentContextGeneration, load, props.initialState]);
+
+  const visibleState = stateContextGeneration.current === currentContextGeneration
+    ? state
+    : Object.freeze({ status: "loading" } as const);
 
   return (
     <main data-reserbase-admin="core">
@@ -363,7 +471,7 @@ export function AdminApp(props: Readonly<{
             <CoreAdminPage
               page={page}
               capabilities={capabilities}
-              state={state}
+              state={visibleState}
               onRetry={() => void retry.current()}
               onSubmit={submit}
               translator={translator}

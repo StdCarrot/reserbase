@@ -12,6 +12,9 @@ import {
   CORE_OPERATION_IDS,
   createAuthorizedCoreOperationServices,
   createCoreOperationServices,
+  createOneTimeSecretIssuance,
+  type CoreOperationServices,
+  type OneTimeSecretIssuance,
   type PublicOperationHandler,
 } from "../src/index.js";
 
@@ -19,6 +22,16 @@ function handler(): PublicOperationHandler {
   return vi.fn(async () => createApplicationResult({
     category: "VALUE",
     payload: null,
+  }));
+}
+
+function issuanceHandler(): PublicOperationHandler<OneTimeSecretIssuance> {
+  return vi.fn(async () => createOneTimeSecretIssuance({
+    resource: Object.freeze({
+      clientId: "fixture-client",
+      clientType: "CONFIDENTIAL",
+    }),
+    secret: "fixture-client-secret",
   }));
 }
 
@@ -81,7 +94,7 @@ describe("core operation services", () => {
       authSession: { list: handler(), revoke: handler() },
       multiFactor: { read: handler(), reset: handler() },
       oauthClient: {
-        list: handler(), create: handler(), revoke: handler(),
+        list: handler(), create: issuanceHandler(), revoke: handler(),
       },
       signingKey: {
         list: handler(), rotate: handler(), revoke: handler(),
@@ -90,10 +103,10 @@ describe("core operation services", () => {
         list: handler(), link: handler(), revoke: handler(),
       },
       apiCredential: {
-        list: handler(), create: handler(), revoke: handler(),
+        list: handler(), create: issuanceHandler(), revoke: handler(),
       },
       applicationPassword: {
-        list: handler(), create: handler(), revoke: handler(),
+        list: handler(), create: issuanceHandler(), revoke: handler(),
       },
     });
 
@@ -118,7 +131,7 @@ describe("core operation services", () => {
     const raw = Object.freeze(Object.fromEntries(CORE_OPERATION_IDS.map((operationId) => [
       operationId,
       operationId === "organization.read" ? organizationHandler : handler(),
-    ]))) as ReturnType<typeof createCoreOperationServices>;
+    ]))) as unknown as ReturnType<typeof createCoreOperationServices>;
     const context = Object.freeze({
       principal: Object.freeze({ kind: "principal" as const, principalId: "principal-1" }),
       organizationId: "organization-1",
@@ -160,7 +173,7 @@ describe("core operation services", () => {
     const raw = Object.freeze(Object.fromEntries(CORE_OPERATION_IDS.map((operationId) => [
       operationId,
       operationId === "systemOrganization.list" ? systemHandler : handler(),
-    ]))) as ReturnType<typeof createCoreOperationServices>;
+    ]))) as unknown as ReturnType<typeof createCoreOperationServices>;
     const context = Object.freeze({
       principal: Object.freeze({ kind: "principal" as const, principalId: "principal-1" }),
       locale: "en",
@@ -194,5 +207,74 @@ describe("core operation services", () => {
       target: {},
     })).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
     expect(systemHandler).toHaveBeenCalledOnce();
+  });
+
+  test("enforces each catalog result policy after authorization", async () => {
+    const authorization = {
+      async authorize() {
+        return createSystemOperationScope({
+          principal: { kind: "principal" as const, principalId: "principal-1" },
+          requestId: "request-1",
+        });
+      },
+    };
+    const context = Object.freeze({
+      principal: Object.freeze({
+        kind: "principal" as const,
+        principalId: "principal-1",
+      }),
+      locale: "en",
+      timeZone: "UTC",
+      permissions: Object.freeze([]),
+      requestId: "request-1",
+    });
+    const issuance = createOneTimeSecretIssuance({
+      resource: Object.freeze({
+        clientId: "service-client",
+        clientType: "CONFIDENTIAL",
+      }),
+      secret: "raw-client-secret",
+    });
+    const valid = Object.freeze(Object.fromEntries(
+      CORE_OPERATION_IDS.map((operationId) => [
+        operationId,
+        operationId === "oauthClient.create"
+          ? vi.fn(async () => issuance)
+          : handler(),
+      ]),
+    )) as unknown as CoreOperationServices;
+    const services = createAuthorizedCoreOperationServices({
+      authorization,
+      services: valid,
+    });
+
+    await expect(services["oauthClient.create"]({
+      context,
+      target: {},
+    })).resolves.toBe(issuance);
+
+    const issuanceFromApplication = Object.freeze({
+      ...valid,
+      "organization.read": vi.fn(async () => issuance),
+    }) as unknown as CoreOperationServices;
+    await expect(createAuthorizedCoreOperationServices({
+      authorization,
+      services: issuanceFromApplication,
+    })["organization.read"]({
+      context,
+      target: {},
+    })).rejects.toThrow(/APPLICATION result policy/i);
+
+    const applicationFromIssuance = Object.freeze({
+      ...valid,
+      "oauthClient.create": handler(),
+    }) as unknown as CoreOperationServices;
+    await expect(createAuthorizedCoreOperationServices({
+      authorization,
+      services: applicationFromIssuance,
+    })["oauthClient.create"]({
+      context,
+      target: {},
+    })).rejects.toThrow(/ONE_TIME_SECRET result policy/i);
   });
 });

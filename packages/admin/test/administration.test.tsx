@@ -1,3 +1,7 @@
+/** @vitest-environment happy-dom */
+
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
 
@@ -6,6 +10,7 @@ import {
   AdminApp,
   AdminPublicClientError,
   CORE_ADMIN_PAGES,
+  CoreAdminPage,
   PolicyOverrideForm,
   createAdminNavigation,
   createAdminPublicClient,
@@ -218,9 +223,289 @@ describe("administration public client", () => {
       status: 403,
     });
   });
+
+  test("does not generate, attach, or retain idempotency keys for one-time issuance", async () => {
+    const requests: Request[] = [];
+    const createIdempotencyKey = vi.fn(() => "must-not-be-created");
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      const request = input instanceof Request ? input : new Request(input);
+      requests.push(request);
+      return Response.json({
+        resource: { credentialId: `credential-${requests.length}` },
+        secret: `raw-secret-${requests.length}`,
+      }, { status: 201 });
+    });
+    const client = createAdminPublicClient({
+      apiBaseUrl: "https://example.test/api/reserbase/v1",
+      fetch,
+      createIdempotencyKey,
+    });
+
+    for (const operationId of [
+      "apiCredential.create",
+      "applicationPassword.create",
+      "oauthClient.create",
+    ] as const) {
+      const mutation = client.createMutation(operationId);
+      expect(mutation.resultPolicy).toBe("ONE_TIME_SECRET");
+      expect("idempotencyKey" in mutation).toBe(false);
+      await expect(mutation.submit({
+        body: { label: operationId },
+      })).resolves.toMatchObject({
+        secret: expect.stringMatching(/^raw-secret-/),
+      });
+    }
+
+    expect(createIdempotencyKey).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(3);
+    expect(requests.every((request) => (
+      request.headers.get("idempotency-key") === null
+    ))).toBe(true);
+  });
 });
 
 describe("administration policy and application views", () => {
+  test("clears one-time secrets across real component lifecycle transitions", async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const pending: Array<(response: Response) => void> = [];
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      const request = input instanceof Request ? input : new Request(input);
+      if (request.method === "GET") return Response.json([]);
+      return new Promise<Response>((resolve) => pending.push(resolve));
+    });
+    vi.stubGlobal("fetch", fetch);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const session = {
+      authenticated: true,
+      principalId: "principal-one",
+      organizationId: "organization-one",
+      locale: "en",
+      timeZone: "UTC",
+      requestId: "request-one",
+      capabilities: capabilities(
+        "apiCredentialRead",
+        "apiCredentialManage",
+        "oauthClientRead",
+      ),
+    } as const;
+    const renderCredentials = () => root.render(<AdminApp
+      apiBaseUrl="https://example.test/api/reserbase/v1"
+      mountPath="/operations"
+      currentPath="/operations/credentials"
+      session={session}
+      initialState={{ status: "ready", data: [] }}
+    />);
+    const submitCredential = async (label: string) => {
+      const form = container.querySelector<HTMLFormElement>(
+        'form[aria-labelledby="admin-form-apiCredential-create-title"]',
+      );
+      if (form === null) throw new TypeError("Credential form is missing.");
+      form.querySelector<HTMLInputElement>('[name="label"]')!.value = label;
+      form.querySelector<HTMLTextAreaElement>('[name="scopes"]')!.value = '["api:read"]';
+      form.querySelector<HTMLInputElement>('[name="subjectKind"]')!.value = "USER";
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", {
+          bubbles: true,
+          cancelable: true,
+        }));
+        await Promise.resolve();
+      });
+    };
+
+    try {
+      await act(async () => renderCredentials());
+      await submitCredential("First issuance");
+      await submitCredential("Second issuance");
+      expect(pending).toHaveLength(2);
+
+      await act(async () => pending[1]!(Response.json({
+        resource: { credentialId: "credential-second" },
+        secret: "raw-admin-second-marker",
+      }, { status: 201 })));
+      expect(container.textContent).toContain("raw-admin-second-marker");
+      expect(container.textContent).not.toContain("raw-admin-first-marker");
+
+      await act(async () => pending[0]!(Response.json({
+        resource: { credentialId: "credential-first" },
+        secret: "raw-admin-first-marker",
+      }, { status: 201 })));
+      expect(container.textContent).toContain("raw-admin-second-marker");
+      expect(container.textContent).not.toContain("raw-admin-first-marker");
+
+      await submitCredential("Third issuance");
+      expect(container.textContent).not.toContain("raw-admin-second-marker");
+      await act(async () => pending[2]!(Response.json({
+        resource: { credentialId: "credential-third" },
+        secret: "raw-admin-third-marker",
+      }, { status: 201 })));
+      expect(container.textContent).toContain("raw-admin-third-marker");
+
+      await submitCredential("Failed issuance");
+      expect(container.textContent).not.toContain("raw-admin-third-marker");
+      await act(async () => pending[3]!(Response.json({
+        code: "SERVICE_UNAVAILABLE",
+        message: "Temporary failure",
+        requestId: "request-failed-issuance",
+      }, { status: 503 })));
+      expect(container.textContent).not.toContain("Retry");
+      expect(container.textContent).not.toMatch(/raw-admin-(?:first|second|third)-marker/u);
+
+      await act(async () => root.render(<AdminApp
+        apiBaseUrl="https://example.test/api/reserbase/v1"
+        mountPath="/operations"
+        currentPath="/operations/oauth-clients"
+        session={session}
+      />));
+      expect(container.textContent).not.toMatch(/raw-admin-(?:first|second|third)-marker/u);
+
+      await act(async () => root.unmount());
+      const remountedRoot = createRoot(container);
+      await act(async () => remountedRoot.render(<AdminApp
+        apiBaseUrl="https://example.test/api/reserbase/v1"
+        mountPath="/operations"
+        currentPath="/operations/credentials"
+        session={session}
+        initialState={{ status: "ready", data: [] }}
+      />));
+      expect(container.textContent).not.toMatch(/raw-admin-(?:first|second|third)-marker/u);
+      await act(async () => remountedRoot.unmount());
+    } finally {
+      container.remove();
+      vi.unstubAllGlobals();
+      delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+    }
+  });
+
+  test("invalidates pending work when the client and session identity change on the same route", async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const pending: Array<Readonly<{
+      request: Request;
+      resolve: (response: Response) => void;
+    }>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const request = input instanceof Request ? input : new Request(input);
+      return new Promise<Response>((resolve) => pending.push({ request, resolve }));
+    }));
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const oldInitialState = {
+      status: "one-time-secret" as const,
+      resource: { credentialId: "credential-initial" },
+      secret: "raw-admin-initial-marker",
+    };
+    const session = (
+      principalId: string,
+      organizationId: string,
+      requestId: string,
+    ) => ({
+      authenticated: true,
+      principalId,
+      organizationId,
+      locale: "en",
+      timeZone: "UTC",
+      requestId,
+      capabilities: capabilities("apiCredentialRead", "apiCredentialManage"),
+    } as const);
+    const renderCredentials = (
+      apiBaseUrl: string,
+      csrfToken: string,
+      principalId: string,
+      organizationId: string,
+      requestId: string,
+    ) => root.render(<AdminApp
+      apiBaseUrl={apiBaseUrl}
+      mountPath="/operations"
+      currentPath="/operations/credentials"
+      csrfToken={csrfToken}
+      session={session(principalId, organizationId, requestId)}
+      initialState={oldInitialState}
+    />);
+    const submitCredential = async () => {
+      const form = container.querySelector<HTMLFormElement>(
+        'form[aria-labelledby="admin-form-apiCredential-create-title"]',
+      );
+      if (form === null) throw new TypeError("Credential form is missing.");
+      form.querySelector<HTMLInputElement>('[name="label"]')!.value = "Late issuance";
+      form.querySelector<HTMLTextAreaElement>('[name="scopes"]')!.value = '["api:read"]';
+      form.querySelector<HTMLInputElement>('[name="subjectKind"]')!.value = "USER";
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", {
+          bubbles: true,
+          cancelable: true,
+        }));
+        await Promise.resolve();
+      });
+    };
+
+    try {
+      await act(async () => renderCredentials(
+        "https://one.example/api/reserbase/v1",
+        "csrf-one",
+        "principal-one",
+        "organization-one",
+        "request-one",
+      ));
+      expect(container.textContent).toContain("raw-admin-initial-marker");
+      expect(pending).toHaveLength(0);
+
+      await act(async () => renderCredentials(
+        "https://two.example/api/reserbase/v1",
+        "csrf-two",
+        "principal-two",
+        "organization-two",
+        "request-two",
+      ));
+      expect(container.textContent).not.toContain("raw-admin-initial-marker");
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.request.method).toBe("GET");
+      expect(pending[0]!.request.url).toContain("https://two.example/");
+
+      await submitCredential();
+      expect(pending).toHaveLength(2);
+      expect(pending[1]!.request.method).toBe("POST");
+
+      await act(async () => renderCredentials(
+        "https://three.example/api/reserbase/v1",
+        "csrf-three",
+        "principal-three",
+        "organization-three",
+        "request-three",
+      ));
+      expect(pending).toHaveLength(3);
+      expect(pending[2]!.request.method).toBe("GET");
+
+      await act(async () => {
+        pending[0]!.resolve(Response.json([{
+          credentialId: "credential-late-query",
+          label: "Late query",
+        }]));
+        pending[1]!.resolve(Response.json({
+          resource: { credentialId: "credential-late-submit" },
+          secret: "raw-admin-late-submit-marker",
+        }, { status: 201 }));
+        await Promise.resolve();
+      });
+      expect(container.textContent).not.toContain("credential-late-query");
+      expect(container.textContent).not.toContain("raw-admin-late-submit-marker");
+
+      await act(async () => pending[2]!.resolve(Response.json([{
+        credentialId: "credential-current",
+        label: "Current identity",
+      }])));
+      expect(container.textContent).toContain("credential-current");
+      expect(container.textContent).not.toContain("credential-late-query");
+      expect(container.textContent).not.toContain("raw-admin-late-submit-marker");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+      delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+    }
+  });
+
   test("keeps INHERIT, VALUE, DISABLED, and UNLIMITED distinct", () => {
     expect(createPolicyOverrideValue("INHERIT", "ignored")).toEqual({
       state: "INHERIT",
@@ -296,5 +581,59 @@ describe("administration policy and application views", () => {
     expect(failed).toContain("Retry");
     expect(failed).toContain('aria-describedby="admin-operation-error"');
     expect(failed).not.toContain("organization-one</a>");
+  });
+
+  test("renders a one-time secret only in the ephemeral issuance state", () => {
+    const page = CORE_ADMIN_PAGES.find(({ id }) => id === "credentials");
+    if (page === undefined) throw new TypeError("Credentials page is missing.");
+    const issued = renderToStaticMarkup(<CoreAdminPage
+      page={page}
+      capabilities={capabilities("apiCredentialManage")}
+      state={{
+        status: "one-time-secret",
+        resource: {
+          credentialId: "credential-one",
+          label: "Automation",
+        },
+        secret: "raw-admin-secret-marker",
+      }}
+    />);
+    const loading = renderToStaticMarkup(<CoreAdminPage
+      page={page}
+      capabilities={capabilities("apiCredentialManage")}
+      state={{ status: "loading" }}
+    />);
+    const metadataOnly = renderToStaticMarkup(<CoreAdminPage
+      page={page}
+      capabilities={capabilities("apiCredentialManage")}
+      state={{
+        status: "ready",
+        data: {
+          credentialId: "credential-one",
+          label: "Automation",
+        },
+      }}
+    />);
+    const remounted = renderToStaticMarkup(<AdminApp
+      apiBaseUrl="https://example.test/api/reserbase/v1"
+      mountPath="/operations"
+      currentPath="/operations/credentials"
+      session={{
+        authenticated: true,
+        principalId: "principal-one",
+        organizationId: "organization-one",
+        locale: "en",
+        timeZone: "UTC",
+        requestId: "request-one",
+        capabilities: capabilities("apiCredentialRead"),
+      }}
+      initialState={{ status: "loading" }}
+    />);
+
+    expect(issued).toContain("raw-admin-secret-marker");
+    expect(issued).toContain("credential-one");
+    for (const cleared of [loading, metadataOnly, remounted]) {
+      expect(cleared).not.toContain("raw-admin-secret-marker");
+    }
   });
 });

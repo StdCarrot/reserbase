@@ -1,14 +1,19 @@
 import {
   StableError,
+  createStoredIdempotencyFailure,
   createStoredIdempotencyOutcome,
   requireCreatedOperationScope,
   requireIdentifier,
+  restoreStoredIdempotencyFailure,
   type IdempotencyClaim,
   type IdempotencyCompletionInput,
+  type IdempotencyFailureCompletionInput,
   type IdempotencyStore,
   type IdempotencyStoreClaimInput,
   type OperationScope,
   type StoredIdempotencyOutcome,
+  type StoredIdempotencyFailure,
+  type StoredIdempotencyRecordOutcome,
 } from "@reserbase/core";
 import type { DataSource, EntityManager } from "typeorm";
 
@@ -74,7 +79,7 @@ function validateClaimInput(
   });
 }
 
-function parseOutcome(value: string | null): StoredIdempotencyOutcome {
+function parseRecordOutcome(value: string | null): StoredIdempotencyRecordOutcome {
   if (typeof value !== "string") {
     throw new TypeError(
       "Completed system idempotency record must contain an outcome.",
@@ -89,11 +94,29 @@ function parseOutcome(value: string | null): StoredIdempotencyOutcome {
       { cause: error },
     );
   }
+  if (
+    typeof parsed === "object"
+    && parsed !== null
+    && !Array.isArray(parsed)
+    && (parsed as { category?: unknown }).category === "STABLE_ERROR"
+  ) {
+    return createStoredIdempotencyFailure(parsed as never);
+  }
   return createStoredIdempotencyOutcome(parsed as never);
 }
 
-function serializeOutcome(value: StoredIdempotencyOutcome) {
-  const outcome = createStoredIdempotencyOutcome(value);
+function replayOutcome(value: string | null): StoredIdempotencyOutcome {
+  const outcome = parseRecordOutcome(value);
+  if (outcome.category === "STABLE_ERROR") {
+    throw restoreStoredIdempotencyFailure(outcome);
+  }
+  return outcome;
+}
+
+function serializeOutcome(value: StoredIdempotencyRecordOutcome) {
+  const outcome = value.category === "STABLE_ERROR"
+    ? createStoredIdempotencyFailure(value)
+    : createStoredIdempotencyOutcome(value);
   const serialized = JSON.stringify(outcome);
   if (Array.from(serialized).length > MAX_SYSTEM_OPERATION_OUTCOME_LENGTH) {
     throw new TypeError("Stored system idempotency outcome is too large.");
@@ -177,7 +200,7 @@ function existingClaim(
   if (row.status !== "COMPLETED") {
     throw new TypeError("Stored system idempotency status is invalid.");
   }
-  return Object.freeze({ state: "REPLAY", outcome: parseOutcome(row.outcome) });
+  return Object.freeze({ state: "REPLAY", outcome: replayOutcome(row.outcome) });
 }
 
 export function createTypeOrmSystemIdempotencyRepository(
@@ -278,7 +301,8 @@ export function createTypeOrmSystemIdempotencyRepository(
     async complete(scope, suppliedInput: IdempotencyCompletionInput) {
       const actor = requireSystemActor(scope);
       const claimId = requireIdentifier(suppliedInput.claimId);
-      const { outcome, serialized } = serializeOutcome(suppliedInput.outcome);
+      const outcome = createStoredIdempotencyOutcome(suppliedInput.outcome);
+      const { serialized } = serializeOutcome(outcome);
       const operation = async (activeManager: EntityManager) => {
         const repository = activeManager.getRepository<SystemIdempotencyRecordRow>(
           systemIdempotencyRecordEntityName,
@@ -299,7 +323,7 @@ export function createTypeOrmSystemIdempotencyRepository(
           throw conflict();
         }
         if (row.status === "COMPLETED") {
-          return parseOutcome(row.outcome);
+          return replayOutcome(row.outcome);
         }
         if (row.status !== "PENDING") {
           throw new TypeError("Stored system idempotency status is invalid.");
@@ -316,6 +340,58 @@ export function createTypeOrmSystemIdempotencyRepository(
           throw conflict();
         }
         return outcome;
+      };
+      return manager === undefined
+        ? runInTransaction(dataSource, operation)
+        : operation(requireActiveTransactionManager(dataSource, manager));
+    },
+
+    async fail(scope, suppliedInput: IdempotencyFailureCompletionInput) {
+      const actor = requireSystemActor(scope);
+      const claimId = requireIdentifier(suppliedInput.claimId);
+      const failure: StoredIdempotencyFailure = createStoredIdempotencyFailure(
+        suppliedInput.failure,
+      );
+      const { serialized } = serializeOutcome(failure);
+      const operation = async (activeManager: EntityManager) => {
+        const repository = activeManager.getRepository<SystemIdempotencyRecordRow>(
+          systemIdempotencyRecordEntityName,
+        );
+        const query = repository.createQueryBuilder("record").where({
+          principalId: actor.principalId,
+          claimId,
+        });
+        if (locksRows(activeManager)) {
+          query.setLock("pessimistic_write");
+        }
+        const row = await query.getOne();
+        if (row === null) {
+          throw conflict();
+        }
+        const now = await readDatabaseTime(activeManager);
+        if (row.expiresAt.getTime() <= now.getTime()) {
+          throw conflict();
+        }
+        if (row.status === "COMPLETED") {
+          const completed = parseRecordOutcome(row.outcome);
+          if (completed.category !== "STABLE_ERROR") throw conflict();
+          return completed;
+        }
+        if (row.status !== "PENDING") {
+          throw new TypeError("Stored system idempotency status is invalid.");
+        }
+        const updated = await repository.update({
+          principalId: actor.principalId,
+          claimId,
+          status: "PENDING",
+        }, {
+          status: "COMPLETED",
+          outcome: serialized,
+        });
+        if (updated.affected !== 1) {
+          throw conflict();
+        }
+        return failure;
       };
       return manager === undefined
         ? runInTransaction(dataSource, operation)

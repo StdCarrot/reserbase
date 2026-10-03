@@ -1,4 +1,5 @@
 import {
+  createApplicationResult,
   requireOrganizationContext,
   type ApplicationResult,
   type ReserbaseRequestContext,
@@ -9,16 +10,43 @@ import {
   CORE_OPERATION_IDS,
   type CoreOperationId,
 } from "./core-operation-catalog.js";
+import {
+  isOneTimeSecretIssuance,
+  type OneTimeSecretIssuance,
+} from "./one-time-secret-result.js";
 import type {
   PublicAuthorizationService,
   PublicAuthorizationTarget,
 } from "../authorization/authorization-service.js";
 
-export type PublicOperationHandler = (
-  ...arguments_: never[]
-) => Promise<ApplicationResult>;
+export type OneTimeSecretOperationId =
+  | "oauthClient.create"
+  | "apiCredential.create"
+  | "applicationPassword.create";
 
-type Family<Method extends string> = Readonly<Record<Method, PublicOperationHandler>>;
+export type PublicOperationResult =
+  | ApplicationResult
+  | OneTimeSecretIssuance;
+
+export type PublicOperationResultFor<OperationId extends CoreOperationId> =
+  OperationId extends OneTimeSecretOperationId
+    ? OneTimeSecretIssuance
+    : ApplicationResult;
+
+export type PublicOperationHandler<
+  Result extends PublicOperationResult = ApplicationResult,
+> = (
+  ...arguments_: never[]
+) => Promise<Result>;
+
+type Family<
+  Method extends string,
+  IssuanceMethod extends Method = never,
+> = Readonly<{
+  [Key in Method]: PublicOperationHandler<
+    Key extends IssuanceMethod ? OneTimeSecretIssuance : ApplicationResult
+  >;
+}>;
 
 export interface CoreOperationServiceFamilies {
   readonly systemOrganization: Family<
@@ -71,15 +99,22 @@ export interface CoreOperationServiceFamilies {
   readonly user: Family<"list" | "create">;
   readonly authSession: Family<"list" | "revoke">;
   readonly multiFactor: Family<"read" | "reset">;
-  readonly oauthClient: Family<"list" | "create" | "revoke">;
+  readonly oauthClient: Family<"list" | "create" | "revoke", "create">;
   readonly signingKey: Family<"list" | "rotate" | "revoke">;
   readonly externalIdentity: Family<"list" | "link" | "revoke">;
-  readonly apiCredential: Family<"list" | "create" | "revoke">;
-  readonly applicationPassword: Family<"list" | "create" | "revoke">;
+  readonly apiCredential: Family<"list" | "create" | "revoke", "create">;
+  readonly applicationPassword: Family<
+    "list" | "create" | "revoke",
+    "create"
+  >;
 }
 
 export type CoreOperationServices = Readonly<
-  Record<CoreOperationId, PublicOperationHandler>
+  {
+    [OperationId in CoreOperationId]: PublicOperationHandler<
+      PublicOperationResultFor<OperationId>
+    >;
+  }
 >;
 
 export interface AuthorizedPublicOperationInvocation {
@@ -88,12 +123,18 @@ export interface AuthorizedPublicOperationInvocation {
   readonly arguments?: readonly unknown[];
 }
 
-export type AuthorizedPublicOperationHandler = (
+export type AuthorizedPublicOperationHandler<
+  Result extends PublicOperationResult = ApplicationResult,
+> = (
   invocation: AuthorizedPublicOperationInvocation,
-) => Promise<ApplicationResult>;
+) => Promise<Result>;
 
 export type AuthorizedCoreOperationServices = Readonly<
-  Record<CoreOperationId, AuthorizedPublicOperationHandler>
+  {
+    [OperationId in CoreOperationId]: AuthorizedPublicOperationHandler<
+      PublicOperationResultFor<OperationId>
+    >;
+  }
 >;
 
 const FAMILY_METHODS = Object.freeze({
@@ -258,7 +299,7 @@ export function createCoreOperationServices(
     "applicationPassword.list": f.applicationPassword.list,
     "applicationPassword.create": f.applicationPassword.create,
     "applicationPassword.revoke": f.applicationPassword.revoke,
-  } as const satisfies Record<CoreOperationId, PublicOperationHandler>;
+  } as const satisfies CoreOperationServices;
   if (Object.keys(services).length !== CORE_OPERATION_IDS.length) {
     throw new TypeError("Core operation service registry is incomplete.");
   }
@@ -294,8 +335,10 @@ export function createAuthorizedCoreOperationServices(config: Readonly<{
     const handler = config.services[operationId] as unknown as (
       context: unknown,
       ...arguments_: readonly unknown[]
-    ) => Promise<ApplicationResult>;
-    const authorized: AuthorizedPublicOperationHandler = async (invocation) => {
+    ) => Promise<PublicOperationResult>;
+    const authorized: AuthorizedPublicOperationHandler<
+      PublicOperationResult
+    > = async (invocation) => {
       if (
         typeof invocation !== "object"
         || invocation === null
@@ -315,7 +358,21 @@ export function createAuthorizedCoreOperationServices(config: Readonly<{
         ? scope
         : requireOrganizationContext(invocation.context);
       const arguments_ = Object.freeze([...(invocation.arguments ?? [])]);
-      return handler(serviceContext, ...arguments_);
+      const result = await handler(serviceContext, ...arguments_);
+      if (definition.resultPolicy === "ONE_TIME_SECRET") {
+        if (!isOneTimeSecretIssuance(result)) {
+          throw new TypeError(
+            `${operationId} must return its ONE_TIME_SECRET result policy.`,
+          );
+        }
+        return result;
+      }
+      if (isOneTimeSecretIssuance(result)) {
+        throw new TypeError(
+          `${operationId} must return its APPLICATION result policy.`,
+        );
+      }
+      return createApplicationResult(result);
     };
     return [operationId, authorized] as const;
   });

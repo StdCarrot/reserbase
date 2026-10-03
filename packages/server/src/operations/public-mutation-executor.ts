@@ -1,6 +1,8 @@
 import {
+  StableError,
   createApplicationResult,
   requireCreatedOperationScope,
+  restoreStoredIdempotencyFailure,
   type ApplicationResult,
   type ApplicationResultInput,
   type OperationScope,
@@ -18,6 +20,7 @@ export interface PublicMutationExecution {
   readonly definition?: PublicOperationDefinition;
   readonly idempotencyKey: string | undefined;
   readonly requestValue: unknown;
+  readonly terminalErrorCodes?: readonly string[];
   readonly run: () => Promise<ApplicationResultInput>;
 }
 
@@ -41,8 +44,9 @@ function requireMutation(
     definition === undefined
     || definition.operationId !== operationId
     || !definition.mutation
+    || definition.resultPolicy !== "APPLICATION"
   ) {
-    throw new TypeError(`${operationId} is not a public mutation.`);
+    throw new TypeError(`${operationId} is not an ordinary public mutation.`);
   }
   return definition;
 }
@@ -63,6 +67,27 @@ function optionalKey(
   return value;
 }
 
+function terminalErrorCodes(
+  definition: PublicOperationDefinition,
+  values: readonly string[] | undefined,
+): ReadonlySet<string> {
+  if (values === undefined) return new Set();
+  if (
+    !Array.isArray(values)
+    || values.length > 16
+    || values.some((value) => (
+      typeof value !== "string"
+      || !definition.errorCodes.includes(value)
+    ))
+    || new Set(values).size !== values.length
+  ) {
+    throw new TypeError(
+      `${definition.operationId} terminal error codes are invalid.`,
+    );
+  }
+  return new Set(values);
+}
+
 export function createPublicMutationExecutor(
   config: Readonly<{ idempotency: IdempotencyService }>,
 ): PublicMutationExecutor {
@@ -73,6 +98,7 @@ export function createPublicMutationExecutor(
     || config.idempotency === null
     || typeof config.idempotency.claim !== "function"
     || typeof config.idempotency.complete !== "function"
+    || typeof config.idempotency.fail !== "function"
   ) {
     throw new TypeError("Public mutation executor configuration is invalid.");
   }
@@ -86,6 +112,10 @@ export function createPublicMutationExecutor(
         execution.definition,
       );
       const key = optionalKey(definition, execution.idempotencyKey);
+      const terminalErrors = terminalErrorCodes(
+        definition,
+        execution.terminalErrorCodes,
+      );
       if (key === undefined) {
         return createApplicationResult(await execution.run());
       }
@@ -97,7 +127,18 @@ export function createPublicMutationExecutor(
       if (claim.state === "REPLAY") {
         return claim.outcome;
       }
-      const result = createApplicationResult(await execution.run());
+      let resultInput: ApplicationResultInput;
+      try {
+        resultInput = await execution.run();
+      } catch (error) {
+        if (
+          !(error instanceof StableError)
+          || !terminalErrors.has(error.code)
+        ) throw error;
+        const failure = await idempotency.fail(scope, claim.claimId, error);
+        throw restoreStoredIdempotencyFailure(failure);
+      }
+      const result = createApplicationResult(resultInput);
       return idempotency.complete(scope, claim.claimId, result);
     },
   });

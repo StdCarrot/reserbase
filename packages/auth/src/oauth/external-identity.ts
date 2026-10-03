@@ -4,11 +4,16 @@ import {
 } from "node:crypto";
 
 import { IsNull, type DataSource, type EntityManager } from "typeorm";
+import type { PublicCursorQuery } from "@reserbase/core";
 
 import {
   createCredentialProtectionContext,
   credentialDigest,
 } from "../credentials/credential-protection.js";
+import {
+  boundedManagementQuery,
+  managementPage,
+} from "./management-page.js";
 
 const externalIdentityEntityName = "ReserbaseExternalIdentity";
 const externalIdentityTransactionEntityName =
@@ -69,8 +74,11 @@ function requireIdentifier(value: unknown, label: string) {
   return value;
 }
 
-function requireUrl(value: unknown, label: string) {
-  if (typeof value !== "string" || value.length > 2_048) {
+function requireUrl(value: unknown, label: string, maximumLength = 2_048) {
+  if (
+    typeof value !== "string"
+    || Array.from(value).length > maximumLength
+  ) {
     throw new TypeError(`${label} is invalid.`);
   }
   try {
@@ -105,20 +113,91 @@ export function createExternalIdentityService(options: Readonly<{
     options.credentialProtectionKey,
   );
 
+  function record(row: ExternalIdentityRow) {
+    return Object.freeze({
+      externalIdentityId: row.externalIdentityId,
+      issuer: row.issuer,
+      principalId: row.principalId,
+      createdAt: new Date(row.createdAt).toISOString(),
+      revokedAt: row.revokedAt === null
+        ? null
+        : new Date(row.revokedAt).toISOString(),
+    });
+  }
+
+  function verifiedSubject(input: Readonly<{
+    issuer: unknown;
+    subject: unknown;
+  }>) {
+    const issuer = requireUrl(
+      input.issuer,
+      "External identity issuer",
+      2_048,
+    );
+    if (
+      typeof input.subject !== "string"
+      || input.subject.length === 0
+      || Array.from(input.subject).length > 255
+    ) {
+      throw new TypeError("External identity subject is invalid.");
+    }
+    return Object.freeze({
+      issuer,
+      subjectKey: credentialDigest(
+        protection,
+        `external-subject:${issuer}`,
+        input.subject,
+      ),
+    });
+  }
+
   return Object.freeze({
-    async list() {
-      const rows = await options.dataSource.getRepository<ExternalIdentityRow>(
+    async list(query: PublicCursorQuery) {
+      const bounded = boundedManagementQuery(query);
+      const builder = options.dataSource.getRepository<ExternalIdentityRow>(
         externalIdentityEntityName,
-      ).find({ order: { createdAt: "DESC", externalIdentityId: "ASC" } });
-      return Object.freeze(rows.map((row) => Object.freeze({
-        externalIdentityId: row.externalIdentityId,
-        issuer: row.issuer,
-        principalId: row.principalId,
-        createdAt: new Date(row.createdAt).toISOString(),
-        revokedAt: row.revokedAt === null
-          ? null
-          : new Date(row.revokedAt).toISOString(),
-      })));
+      ).createQueryBuilder("externalIdentity")
+        .orderBy("externalIdentity.externalIdentityId", "ASC")
+        .take(bounded.limit + 1);
+      if (bounded.cursorIdentifier !== null) {
+        builder.andWhere(
+          "externalIdentity.externalIdentityId > :cursorIdentifier",
+          { cursorIdentifier: bounded.cursorIdentifier },
+        );
+      }
+      const rows = await builder.getMany();
+      return managementPage(
+        rows.map(record),
+        bounded.limit,
+        (row) => row.externalIdentityId,
+      );
+    },
+
+    async link(input: Readonly<{
+      issuer: string;
+      subject: string;
+      principalId: string;
+    }>) {
+      const { issuer, subjectKey } = verifiedSubject(input);
+      const principalId = requireIdentifier(
+        input.principalId,
+        "Principal identifier",
+      );
+      return options.dataSource.transaction(async (manager) => {
+        const createdAt = await databaseTime(manager);
+        const row = {
+          externalIdentityId: randomUUID(),
+          issuer,
+          subjectKey,
+          principalId,
+          createdAt,
+          revokedAt: null,
+        };
+        await manager.getRepository<ExternalIdentityRow>(
+          externalIdentityEntityName,
+        ).insert(row);
+        return record(row);
+      });
     },
 
     async begin(input: Readonly<{
@@ -162,13 +241,8 @@ export function createExternalIdentityService(options: Readonly<{
         throw new TypeError("External identity transaction is invalid.");
       }
       const verified = await input.verifier();
-      const issuer = requireUrl(verified.issuer, "External identity issuer");
-      if (
-        typeof verified.subject !== "string"
-        || verified.subject.length === 0
-        || Array.from(verified.subject).length > 255
-        || typeof verified.nonce !== "string"
-      ) {
+      const { issuer, subjectKey } = verifiedSubject(verified);
+      if (typeof verified.nonce !== "string") {
         throw new TypeError("Verified external identity is invalid.");
       }
       const stateKey = credentialDigest(
@@ -180,11 +254,6 @@ export function createExternalIdentityService(options: Readonly<{
         protection,
         "external-nonce",
         verified.nonce,
-      );
-      const subjectKey = credentialDigest(
-        protection,
-        `external-subject:${issuer}`,
-        verified.subject,
       );
       return options.dataSource.transaction(async (manager) => {
         const now = await databaseTime(manager);
@@ -245,14 +314,15 @@ export function createExternalIdentityService(options: Readonly<{
         externalIdentityId,
         "External identity identifier",
       );
-      await options.dataSource.transaction(async (manager) => {
+      return options.dataSource.transaction(async (manager) => {
         const now = await databaseTime(manager);
-        await manager.getRepository<ExternalIdentityRow>(
+        const result = await manager.getRepository<ExternalIdentityRow>(
           externalIdentityEntityName,
         ).update(
           { externalIdentityId: validatedId, revokedAt: IsNull() },
           { revokedAt: now },
         );
+        return result.affected === 1;
       });
     },
   });

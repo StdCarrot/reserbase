@@ -1,17 +1,24 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
+import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  createExchangeCredentialService,
+  createDefaultIdentityService,
+  createOAuthOidcProvider,
   createOAuthSigningKeyService,
 } from "@reserbase/auth";
+import { createAdminPublicClient } from "@reserbase/admin";
 import { requireOrganizationContext } from "@reserbase/core";
+import { createReserbaseClient } from "../../../packages/sdk/src/index.js";
 import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
-  createTypeOrmExchangeCredentialRepository,
   createTypeOrmTenancyRepositories,
 } from "@reserbase/typeorm";
 import { NextRequest, type NextFetchEvent } from "next/server.js";
@@ -47,6 +54,26 @@ type ChildExit = readonly [
   code: number | null,
   signal: NodeJS.Signals | null,
 ];
+
+function requireRawSecret(value: string | null, pattern: RegExp): string {
+  if (typeof value !== "string" || !pattern.test(value)) {
+    throw new TypeError("One-time secret issuance is invalid.");
+  }
+  return value;
+}
+
+function expectNoRawSecretExposure(
+  surface: unknown,
+  rawSecrets: readonly string[],
+): void {
+  const serialized = typeof surface === "string"
+    ? surface
+    : JSON.stringify(surface) ?? "";
+  expect(
+    rawSecrets.some((secret) => serialized.includes(secret)),
+    "A serialized management surface exposed a raw one-time secret.",
+  ).toBe(false);
+}
 
 function observeChildExit(
   child: ChildProcessWithoutNullStreams,
@@ -176,6 +203,57 @@ async function startProductionServer(
   }
 }
 
+async function startOAuthIntegrationHost(
+  dataSource: DataSource,
+  credentialProtectionKey: Uint8Array,
+) {
+  let handle: (request: IncomingMessage, response: ServerResponse) => void = (
+    _request,
+    response,
+  ) => {
+    response.statusCode = 503;
+    response.end();
+  };
+  const server = createHttpServer((request, response) => {
+    Promise.resolve(handle(request, response)).catch(() => {
+      response.statusCode = 500;
+      response.end();
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const close = () => new Promise<void>((resolve, reject) => {
+    server.close((error) => error === undefined ? resolve() : reject(error));
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    await close();
+    throw new TypeError("OAuth integration host address is unavailable.");
+  }
+  const origin = `http://127.0.0.1:${address.port}`;
+  let provider: Awaited<ReturnType<typeof createOAuthOidcProvider>>;
+  try {
+    provider = await createOAuthOidcProvider({
+      accountClaims: async (principalId) => Object.freeze({ sub: principalId }),
+      credentialProtectionKey,
+      dataSource,
+      issuer: origin,
+      resourceAudience: `${origin}/api/reserbase/v1`,
+      resourceScopes: ["api:read"],
+    });
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  handle = provider.provider.callback();
+  return Object.freeze({
+    origin,
+    close,
+  });
+}
+
 function stage4DataSource(databasePath: string) {
   const configuration = createReserbaseDataSourceConfiguration(
     createDatabaseNamespace({ dialect: "sqlite" }),
@@ -199,12 +277,23 @@ async function seedStage4ProtocolDatabase(
     await dataSource.runMigrations();
     const organizationId = "organization-stage-4";
     const principalId = "calendar-user";
+    const permissionIds = Object.freeze([
+      "reserbase.api-credential.manage",
+      "reserbase.api-credential.read",
+      "reserbase.application-password.manage",
+      "reserbase.application-password.read",
+      "reserbase.audit.read",
+      "reserbase.booking.create",
+      "reserbase.oauth-client.manage",
+      "reserbase.oauth-client.read",
+      "reserbase.organization.read",
+    ]);
     const context = requireOrganizationContext(Object.freeze({
       locale: "en",
       organizationId,
-      permissions: Object.freeze([
-        Object.freeze({ permissionId: "reserbase.booking.create" }),
-      ]),
+      permissions: Object.freeze(permissionIds.map((permissionId) => (
+        Object.freeze({ permissionId })
+      ))),
       principal: Object.freeze({
         kind: "principal" as const,
         principalId,
@@ -222,6 +311,10 @@ async function seedStage4ProtocolDatabase(
       kind: "principal",
       principalId,
     });
+    await dataSource.getRepository("ReserbasePrincipalSystemRole").insert({
+      principalId,
+      role: "SYSTEM_ADMIN",
+    });
     await tenancy.scopeHierarchy.createScope(context, {
       displayName: "Calendar Location",
       kind: "LOCATION",
@@ -232,7 +325,7 @@ async function seedStage4ProtocolDatabase(
     await tenancy.memberships.insert(context, {
       assignedScopeNodeIds: [],
       membershipId: "calendar-user-membership",
-      permissionIds: ["reserbase.booking.create"],
+      permissionIds,
       principalId,
       roles: ["CUSTOMER"],
       state: "ACTIVE",
@@ -258,23 +351,21 @@ async function seedStage4ProtocolDatabase(
       dataSource,
     });
     await signingKeys.rotate({ overlapSeconds: 15 * 60 });
-    const credentials = createExchangeCredentialService({
-      audience: "http://localhost:3000/api/reserbase/v1",
+    const identity = createDefaultIdentityService({
       credentialProtectionKey,
-      issuer: "http://localhost:3000/api/reserbase/auth",
-      permissionVersion: async () => 0,
-      repository: createTypeOrmExchangeCredentialRepository(dataSource),
-      signingKeys,
+      dataSource,
     });
-    const issued = await credentials.createApplicationPassword({
-      label: "Stage 4 production protocol",
+    const session = await identity.issueSession({
+      expiresInSeconds: 300,
       organizationId,
+      permissionVersion: 0,
       principalId,
+      source: "PASSWORD",
     });
     return Object.freeze({
-      applicationPassword: issued.secret,
       organizationId,
       principalId,
+      sessionToken: session.token,
     });
   } finally {
     await dataSource.destroy();
@@ -421,6 +512,7 @@ describe("production Next.js server", () => {
         davResponse,
         healthResponse,
         exchangeResponse,
+        managementResponse,
         pageResponse,
       ] = await Promise.all([
         fetch(`${production.origin}/reserbase/dav`, {
@@ -437,6 +529,10 @@ describe("production Next.js server", () => {
             apiCredential: "raw-api-key-that-must-not-be-reflected",
             organizationId: "organization-1",
           }),
+          signal: AbortSignal.timeout(10_000),
+        }),
+        fetch(`${production.origin}/api/reserbase/v1/organization`, {
+          headers: { accept: "application/json" },
           signal: AbortSignal.timeout(10_000),
         }),
         fetch(production.origin, {
@@ -457,6 +553,10 @@ describe("production Next.js server", () => {
       expect(await exchangeResponse.text()).not.toContain(
         "raw-api-key-that-must-not-be-reflected",
       );
+      expect(managementResponse.status).toBe(400);
+      await expect(managementResponse.json()).resolves.toMatchObject({
+        code: "ORGANIZATION_CONTEXT_REQUIRED",
+      });
 
       const davComposition = davResponse.headers.get(
         "x-reserbase-reference-composition",
@@ -468,6 +568,9 @@ describe("production Next.js server", () => {
         "x-reserbase-reference-composition",
       )).toBe(davComposition);
       expect(exchangeResponse.headers.get(
+        "x-reserbase-reference-composition",
+      )).toBe(davComposition);
+      expect(managementResponse.headers.get(
         "x-reserbase-reference-composition",
       )).toBe(davComposition);
       expect(davResponse.headers.get("x-reserbase-composition")).toBeNull();
@@ -500,17 +603,194 @@ describe("production Next.js server", () => {
         databasePath,
         credentialProtectionKey,
       );
+      let issuedRawSecrets: readonly string[] = Object.freeze([]);
       const production = await startProductionServer({
         RESERBASE_CREDENTIAL_PROTECTION_KEY: Buffer.from(
           credentialProtectionKey,
         ).toString("base64url"),
         RESERBASE_DATABASE_PATH: databasePath,
       });
+      const authenticatedFetch = async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const request = new Request(input, init);
+        return fetch(new Request(request, {
+          headers: new Headers([
+            ...request.headers,
+            ["cookie", `reserbase_session=${credentials.sessionToken}`],
+          ]),
+        }));
+      };
+      const client = createAdminPublicClient({
+        apiBaseUrl: `${production.origin}/api/reserbase/v1`,
+        organizationId: credentials.organizationId,
+        fetch: authenticatedFetch,
+      });
+      await expect(client.query("organization.read")).resolves.toMatchObject({
+        organizationId: credentials.organizationId,
+        displayName: "Stage 4 Protocol Organization",
+      });
+      const sdk = createReserbaseClient({
+        baseUrl: `${production.origin}/api/reserbase/v1`,
+        fetch: authenticatedFetch,
+      });
+      const lostCredential = await sdk.apiCredentialCreate({
+        organizationId: credentials.organizationId,
+        body: {
+          label: "Possibly orphaned response",
+          scopes: ["api:read"],
+          subjectKind: "USER",
+        },
+      });
+      const lostSecretMarker = requireRawSecret(
+        lostCredential.secret,
+        /^rb_api_/u,
+      );
+      const listedAfterLostResponse = await sdk.apiCredentialList({
+        organizationId: credentials.organizationId,
+      }) as readonly Readonly<{
+        credentialId: string;
+        label: string;
+      }>[];
+      expectNoRawSecretExposure(listedAfterLostResponse, [lostSecretMarker]);
+      const orphan = listedAfterLostResponse.find(({ label }) => (
+        label === "Possibly orphaned response"
+      ));
+      expect(orphan).toBeDefined();
+      await sdk.apiCredentialRevoke({
+        organizationId: credentials.organizationId,
+        path: { credentialId: orphan!.credentialId },
+        idempotencyKey: "revoke-possibly-orphaned-credential",
+      });
+      const replacementCredential = await sdk.apiCredentialCreate({
+        organizationId: credentials.organizationId,
+        body: {
+          label: "Usable replacement",
+          scopes: ["api:read"],
+          subjectKind: "USER",
+        },
+      });
+      const replacementApiSecret = requireRawSecret(
+        replacementCredential.secret,
+        /^rb_api_/u,
+      );
+      const exchangeResponse = await fetch(
+        `${production.origin}/api/reserbase/auth/exchange`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            apiCredential: replacementApiSecret,
+            organizationId: credentials.organizationId,
+          }),
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      expect(exchangeResponse.status).toBe(200);
+      await expect(exchangeResponse.json()).resolves.toMatchObject({
+        access_token: expect.any(String),
+        token_type: "Bearer",
+      });
+      const applicationPassword = await sdk.applicationPasswordCreate({
+        organizationId: credentials.organizationId,
+        body: { label: "Stage 4 production protocol" },
+      });
+      const applicationPasswordSecret = requireRawSecret(
+        applicationPassword.secret,
+        /^rb_cal_/u,
+      );
       const authorization = `Basic ${Buffer.from(
         `${credentials.organizationId}/${credentials.principalId}:${
-          credentials.applicationPassword
+          applicationPasswordSecret
         }`,
       ).toString("base64")}`;
+      const oauthClient = await sdk.oauthClientCreate({
+        body: {
+          clientId: "stage-4-service-client",
+          clientType: "CONFIDENTIAL",
+          redirectUris: [],
+          grantTypes: ["client_credentials"],
+          scopes: ["api:read"],
+        },
+      });
+      const oauthClientSecret = requireRawSecret(
+        oauthClient.secret,
+        /^[A-Za-z0-9_-]{43}$/u,
+      );
+      issuedRawSecrets = Object.freeze([
+        lostSecretMarker,
+        replacementApiSecret,
+        applicationPasswordSecret,
+        oauthClientSecret,
+      ]);
+      const managementSurfaces = [
+        await sdk.apiCredentialList({
+          organizationId: credentials.organizationId,
+        }),
+        await sdk.applicationPasswordList({
+          organizationId: credentials.organizationId,
+        }),
+        await sdk.oauthClientList(),
+        await sdk.auditList({
+          organizationId: credentials.organizationId,
+          query: { limit: 100 },
+        }),
+      ];
+      expectNoRawSecretExposure(managementSurfaces, issuedRawSecrets);
+      const errorResponse = await authenticatedFetch(
+        `${production.origin}/api/reserbase/v1/credentials/api/missing-credential`,
+        {
+          method: "DELETE",
+          headers: {
+            "idempotency-key": "missing-credential-error-surface",
+            "x-organization-id": credentials.organizationId,
+          },
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      expect(errorResponse.status).toBe(404);
+      expectNoRawSecretExposure(
+        await errorResponse.text(),
+        issuedRawSecrets,
+      );
+      const oauthDataSource = stage4DataSource(databasePath);
+      await oauthDataSource.initialize();
+      try {
+        const oauthHost = await startOAuthIntegrationHost(
+          oauthDataSource,
+          credentialProtectionKey,
+        );
+        try {
+          const oauthTokenResponse = await fetch(
+            `${oauthHost.origin}/token`,
+            {
+              method: "POST",
+              headers: {
+                authorization: `Basic ${Buffer.from(
+                  `${oauthClient.resource.clientId}:${oauthClientSecret}`,
+                ).toString("base64")}`,
+                "content-type": "application/x-www-form-urlencoded",
+              },
+              body: new URLSearchParams({
+                grant_type: "client_credentials",
+                scope: "api:read",
+              }),
+              signal: AbortSignal.timeout(5_000),
+            },
+          );
+          const oauthTokenBody = await oauthTokenResponse.text();
+          expect(oauthTokenResponse.status, oauthTokenBody).toBe(200);
+          expect(JSON.parse(oauthTokenBody)).toMatchObject({
+            access_token: expect.any(String),
+            token_type: "Bearer",
+          });
+        } finally {
+          await oauthHost.close();
+        }
+      } finally {
+        await oauthDataSource.destroy();
+      }
       const basePath = "/reserbase/dav";
       const collectionPath = `${basePath}/calendars/${
         credentials.principalId
@@ -704,11 +984,23 @@ describe("production Next.js server", () => {
       expect(syncBody).toContain("HTTP/1.1 404 Not Found");
       } finally {
         await stopProductionServer(production.child, production.exited);
+        expectNoRawSecretExposure(production.output.value, issuedRawSecrets);
       }
 
       const inspection = stage4DataSource(databasePath);
       await inspection.initialize();
       try {
+        const storedSecuritySurfaces = await Promise.all([
+          inspection.getRepository("ReserbaseApiCredential").find(),
+          inspection.getRepository("ReserbaseApplicationPassword").find(),
+          inspection.getRepository("ReserbasePrincipalCredential").find(),
+          inspection.getRepository("ReserbaseOAuthClient").find(),
+          inspection.getRepository("ReserbaseAuditEntry").find(),
+          inspection.getRepository("ReserbaseSystemAuditEntry").find(),
+          inspection.getRepository("ReserbaseIdempotencyRecord").find(),
+          inspection.getRepository("ReserbaseSystemIdempotencyRecord").find(),
+        ]);
+        expectNoRawSecretExposure(storedSecuritySurfaces, issuedRawSecrets);
         await expect(inspection.getRepository("ReserbaseBooking").find())
           .resolves.toEqual([
             expect.objectContaining({

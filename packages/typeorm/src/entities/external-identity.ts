@@ -36,7 +36,7 @@ export function createExternalIdentityEntity(namespace: DatabaseNamespace) {
       },
       issuer: {
         type: String,
-        length: 255,
+        length: 2_048,
       },
       subjectKey: {
         name: "subject_key",
@@ -67,7 +67,7 @@ export function createExternalIdentityEntity(namespace: DatabaseNamespace) {
     }],
     uniques: [{
       name: tenancySchemaObjectName(namespace, "ux_external_subject"),
-      columns: ["issuer", "subjectKey"],
+      columns: ["subjectKey"],
     }],
   });
 }

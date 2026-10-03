@@ -72,6 +72,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
         ]
@@ -157,6 +158,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
         ]
@@ -220,6 +222,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
         ]
@@ -305,6 +308,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
         ]
@@ -365,6 +369,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
         ]
@@ -420,6 +425,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01",
           "CX-02"
@@ -507,6 +513,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01",
           "CX-02"
@@ -590,6 +597,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
           "CX-01",
@@ -701,6 +709,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
           "CX-01",
@@ -776,6 +785,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
           "CX-01",
@@ -878,6 +888,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
           "CX-01",
@@ -950,6 +961,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
           "CX-01",
@@ -1053,6 +1065,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
           "CX-01",
@@ -1137,6 +1150,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
         ]
@@ -1251,6 +1265,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
         ]
@@ -1324,6 +1339,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
         ]
@@ -1432,6 +1448,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
         ]
@@ -1502,6 +1519,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
         ]
@@ -1585,6 +1603,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -1702,6 +1721,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -1782,6 +1802,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -1898,6 +1919,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -1974,6 +1996,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -2063,6 +2086,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -2171,6 +2195,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -2251,6 +2276,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -2358,6 +2384,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -2434,6 +2461,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -2523,6 +2551,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -2625,6 +2654,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -2705,6 +2735,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -2806,6 +2837,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -2882,6 +2914,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -2971,6 +3004,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -3097,6 +3131,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -3177,6 +3212,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -3302,6 +3338,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -3378,6 +3415,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -3486,6 +3524,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-02"
         ]
@@ -3586,6 +3625,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-02"
         ]
@@ -3679,6 +3719,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-02"
         ]
@@ -3752,6 +3793,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -3857,6 +3899,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -3965,6 +4008,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
           "MR-02",
@@ -4052,6 +4096,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-01",
           "MU-02",
@@ -4170,6 +4215,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-01",
           "MU-02",
@@ -4247,6 +4293,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-01",
           "MU-02",
@@ -4369,6 +4416,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-01",
           "MU-02",
@@ -4442,6 +4490,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-01",
           "MU-02",
@@ -4527,6 +4576,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -4655,6 +4705,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -4744,6 +4795,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -4867,6 +4919,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -4985,6 +5038,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -5108,6 +5162,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -5226,6 +5281,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -5350,6 +5406,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -5476,6 +5533,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -5594,6 +5652,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -5690,6 +5749,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -5786,6 +5846,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
           "MR-03",
@@ -5875,6 +5936,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "AC-02",
           "AC-05"
@@ -6023,6 +6085,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "AC-02",
           "AC-05"
@@ -6137,6 +6200,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "AC-02",
           "AC-05"
@@ -6243,6 +6307,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "AC-02",
           "AC-05"
@@ -6356,6 +6421,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "AC-02",
           "AC-05"
@@ -6451,6 +6517,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-05",
           "AC-04"
@@ -6525,6 +6592,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-05",
           "AC-04"
@@ -6596,6 +6664,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-05",
           "AC-04"
@@ -6679,6 +6748,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-05",
           "AC-04"
@@ -6753,6 +6823,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
           "CX-01",
@@ -6819,6 +6890,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
           "CX-01",
@@ -6893,6 +6965,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -6906,7 +6979,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -6968,6 +7041,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7040,6 +7114,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7064,7 +7139,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -7101,6 +7176,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7163,6 +7239,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7185,7 +7262,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -7222,6 +7299,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7294,6 +7372,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7303,18 +7382,7 @@
         "tags": [
           "oauthClient"
         ],
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 512
-            }
-          }
-        ],
+        "parameters": [],
         "requestBody": {
           "required": true,
           "content": {
@@ -7360,10 +7428,78 @@
         },
         "responses": {
           "201": {
-            "description": "The oauthClient.create operation completed.",
+            "description": "The oauthClient.create secret was issued once.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Prevents storage of the one-time secret response.",
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "resource",
+                    "secret"
+                  ],
+                  "properties": {
+                    "resource": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "clientId",
+                        "clientType",
+                        "redirectUris",
+                        "grantTypes",
+                        "scopes"
+                      ],
+                      "properties": {
+                        "clientId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "clientType": {
+                          "type": "string",
+                          "enum": [
+                            "PUBLIC",
+                            "CONFIDENTIAL"
+                          ]
+                        },
+                        "redirectUris": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "grantTypes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "secret": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  }
+                }
               }
             }
           },
@@ -7387,11 +7523,11 @@
           "AUTHENTICATED_PRINCIPAL_REQUIRED",
           "AUTHORIZATION_DENIED",
           "VALIDATION_FAILED",
-          "IDEMPOTENCY_CONFLICT",
-          "IDEMPOTENCY_IN_PROGRESS"
+          "IDEMPOTENCY_NOT_SUPPORTED"
         ],
-        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "ONE_TIME_SECRET",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7416,7 +7552,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -7449,10 +7585,12 @@
           "AUTHORIZATION_DENIED",
           "VALIDATION_FAILED",
           "IDEMPOTENCY_CONFLICT",
-          "IDEMPOTENCY_IN_PROGRESS"
+          "IDEMPOTENCY_IN_PROGRESS",
+          "SYSTEM_RECORD_NOT_FOUND"
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7525,6 +7663,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7540,7 +7679,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -7603,6 +7742,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7627,7 +7767,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -7660,10 +7800,12 @@
           "AUTHORIZATION_DENIED",
           "VALIDATION_FAILED",
           "IDEMPOTENCY_CONFLICT",
-          "IDEMPOTENCY_IN_PROGRESS"
+          "IDEMPOTENCY_IN_PROGRESS",
+          "SYSTEM_RECORD_NOT_FOUND"
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7736,6 +7878,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7749,7 +7892,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -7821,6 +7964,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7845,7 +7989,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -7878,10 +8022,12 @@
           "AUTHORIZATION_DENIED",
           "VALIDATION_FAILED",
           "IDEMPOTENCY_CONFLICT",
-          "IDEMPOTENCY_IN_PROGRESS"
+          "IDEMPOTENCY_IN_PROGRESS",
+          "SYSTEM_RECORD_NOT_FOUND"
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": false,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7936,6 +8082,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -7953,16 +8100,6 @@
             "schema": {
               "type": "string",
               "minLength": 1
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 512
             }
           }
         ],
@@ -8004,10 +8141,105 @@
         },
         "responses": {
           "201": {
-            "description": "The apiCredential.create operation completed.",
+            "description": "The apiCredential.create secret was issued once.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Prevents storage of the one-time secret response.",
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "resource",
+                    "secret"
+                  ],
+                  "properties": {
+                    "resource": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "credentialId",
+                        "organizationId",
+                        "principalId",
+                        "subjectKind",
+                        "label",
+                        "scopes",
+                        "createdAt",
+                        "expiresAt",
+                        "lastUsedAt",
+                        "revokedAt"
+                      ],
+                      "properties": {
+                        "credentialId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "organizationId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "principalId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "subjectKind": {
+                          "type": "string",
+                          "enum": [
+                            "USER",
+                            "SERVICE_PRINCIPAL"
+                          ]
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "expiresAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "lastUsedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "revokedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "secret": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  }
+                }
               }
             }
           },
@@ -8032,11 +8264,11 @@
           "AUTHORIZATION_DENIED",
           "ORGANIZATION_CONTEXT_REQUIRED",
           "VALIDATION_FAILED",
-          "IDEMPOTENCY_CONFLICT",
-          "IDEMPOTENCY_IN_PROGRESS"
+          "IDEMPOTENCY_NOT_SUPPORTED"
         ],
-        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "ONE_TIME_SECRET",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -8070,7 +8302,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -8109,6 +8341,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -8163,6 +8396,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -8180,16 +8414,6 @@
             "schema": {
               "type": "string",
               "minLength": 1
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 512
             }
           }
         ],
@@ -8220,10 +8444,97 @@
         },
         "responses": {
           "201": {
-            "description": "The applicationPassword.create operation completed.",
+            "description": "The applicationPassword.create secret was issued once.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Prevents storage of the one-time secret response.",
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "resource",
+                    "secret"
+                  ],
+                  "properties": {
+                    "resource": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "applicationPasswordId",
+                        "organizationId",
+                        "principalId",
+                        "label",
+                        "scopes",
+                        "createdAt",
+                        "expiresAt",
+                        "lastUsedAt",
+                        "revokedAt"
+                      ],
+                      "properties": {
+                        "applicationPasswordId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "organizationId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "principalId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "label": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "expiresAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "lastUsedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "revokedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "secret": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  }
+                }
               }
             }
           },
@@ -8248,11 +8559,11 @@
           "AUTHORIZATION_DENIED",
           "ORGANIZATION_CONTEXT_REQUIRED",
           "VALIDATION_FAILED",
-          "IDEMPOTENCY_CONFLICT",
-          "IDEMPOTENCY_IN_PROGRESS"
+          "IDEMPOTENCY_NOT_SUPPORTED"
         ],
-        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "ONE_TIME_SECRET",
         "x-reserbase-scenarios": [
           "CX-09"
         ]
@@ -8286,7 +8597,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -8325,6 +8636,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
         ]

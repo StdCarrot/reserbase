@@ -3,6 +3,7 @@ import {
   createApplicationResult,
   createOrganizationOperationScope,
   createStoredIdempotencyOutcome,
+  createStoredIdempotencyFailure,
   requireOrganizationContext,
   type AuditAppendInput,
   type ReserbaseRequestContext,
@@ -130,8 +131,15 @@ function runtimeFixture(input: Readonly<{
   const complete = vi.fn(async (_scope, _claimId, outcome) => (
     createStoredIdempotencyOutcome(outcome)
   ));
+  const fail = vi.fn(async (_scope, _claimId, error: StableError) => (
+    createStoredIdempotencyFailure({
+      code: error.code,
+      message: error.message,
+      ...(error.details === undefined ? {} : { details: error.details }),
+    })
+  ));
   const mutationExecutor = createPublicMutationExecutor({
-    idempotency: { claim, complete },
+    idempotency: { claim, complete, fail },
   });
   const audit = Object.freeze({
     append: auditAppend,
@@ -408,6 +416,13 @@ describe("extension runtime registration", () => {
           async complete(_scope, _claimId, outcome) {
             return createStoredIdempotencyOutcome(outcome);
           },
+          async fail(_scope, _claimId, error) {
+            return createStoredIdempotencyFailure({
+              code: error.code,
+              message: error.message,
+              ...(error.details === undefined ? {} : { details: error.details }),
+            });
+          },
         },
       }),
       audit: { async append(context, auditInput) {
@@ -430,6 +445,13 @@ describe("extension runtime registration", () => {
           async claim() { return { state: "STARTED", claimId: "claim" }; },
           async complete(_scope, _claimId, outcome) {
             return createStoredIdempotencyOutcome(outcome);
+          },
+          async fail(_scope, _claimId, error) {
+            return createStoredIdempotencyFailure({
+              code: error.code,
+              message: error.message,
+              ...(error.details === undefined ? {} : { details: error.details }),
+            });
           },
         },
       }),

@@ -63,7 +63,7 @@ describe("SQLite protocol-record migration", () => {
           protocolRecordEntityName,
         ]);
       expect(protocolMigrations).toHaveLength(2);
-      expect(configuration.migrations).toHaveLength(16);
+      expect(configuration.migrations).toHaveLength(17);
 
       await dataSource.initialize();
       expect(await sqliteTableExists(dataSource, compatibilityTableName))

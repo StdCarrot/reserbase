@@ -5,6 +5,7 @@ import {
   type CoreOperationId,
   type JsonValue,
   type OperationInput,
+  type ResultPolicy,
 } from "@reserbase/sdk";
 
 const RETRYABLE_CODES = new Set([
@@ -36,7 +37,8 @@ export class AdminPublicClientError extends Error {
 }
 
 export interface AdminMutation {
-  readonly idempotencyKey: string;
+  readonly resultPolicy: ResultPolicy;
+  readonly idempotencyKey?: string;
   submit(input?: OperationInput): Promise<JsonValue | undefined>;
 }
 
@@ -93,6 +95,23 @@ export function createAdminPublicClient(config: Readonly<{
       if (operation === undefined || operation.method === "GET") {
         throw new TypeError("Administration mutation operation is invalid.");
       }
+      if (operation.resultPolicy === "ONE_TIME_SECRET") {
+        return Object.freeze({
+          resultPolicy: operation.resultPolicy,
+          async submit(input: OperationInput = {}) {
+            if (input.idempotencyKey !== undefined) {
+              throw new TypeError(
+                "One-time administration issuance does not support idempotency.",
+              );
+            }
+            try {
+              return await client.invoke(operationId, commonInput(input));
+            } catch (error) {
+              return normalizeError(error);
+            }
+          },
+        });
+      }
       const idempotencyKey = (
         config.createIdempotencyKey ?? (() => crypto.randomUUID())
       )();
@@ -100,6 +119,7 @@ export function createAdminPublicClient(config: Readonly<{
         throw new TypeError("Administration idempotency key is invalid.");
       }
       return Object.freeze({
+        resultPolicy: operation.resultPolicy,
         idempotencyKey,
         async submit(input: OperationInput = {}) {
           try {

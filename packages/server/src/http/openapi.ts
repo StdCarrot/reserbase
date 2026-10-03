@@ -69,7 +69,113 @@ function successStatus(definition: PublicOperationDefinition) {
   }
 }
 
+const identifierSchema = Object.freeze({ type: "string", minLength: 1 });
+const timestampSchema = Object.freeze({
+  type: ["string", "null"],
+  format: "date-time",
+});
+const stringArraySchema = Object.freeze({
+  type: "array",
+  items: { type: "string" },
+});
+
+function issuanceResourceSchema(operationId: string) {
+  if (operationId === "oauthClient.create") {
+    return {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "clientId",
+        "clientType",
+        "redirectUris",
+        "grantTypes",
+        "scopes",
+      ],
+      properties: {
+        clientId: identifierSchema,
+        clientType: { type: "string", enum: ["PUBLIC", "CONFIDENTIAL"] },
+        redirectUris: stringArraySchema,
+        grantTypes: stringArraySchema,
+        scopes: stringArraySchema,
+      },
+    };
+  }
+  const applicationPassword = operationId === "applicationPassword.create";
+  const identifier = applicationPassword
+    ? "applicationPasswordId"
+    : "credentialId";
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: [
+      identifier,
+      "organizationId",
+      "principalId",
+      ...(applicationPassword ? [] : ["subjectKind"]),
+      "label",
+      "scopes",
+      "createdAt",
+      "expiresAt",
+      "lastUsedAt",
+      "revokedAt",
+    ],
+    properties: {
+      [identifier]: identifierSchema,
+      organizationId: identifierSchema,
+      principalId: identifierSchema,
+      ...(applicationPassword
+        ? {}
+        : {
+            subjectKind: {
+              type: "string",
+              enum: ["USER", "SERVICE_PRINCIPAL"],
+            },
+          }),
+      label: { type: "string", minLength: 1 },
+      scopes: stringArraySchema,
+      createdAt: { type: "string", format: "date-time" },
+      expiresAt: timestampSchema,
+      lastUsedAt: timestampSchema,
+      revokedAt: timestampSchema,
+    },
+  };
+}
+
+function issuanceResponse(definition: PublicOperationDefinition) {
+  return {
+    description: `The ${definition.operationId} secret was issued once.`,
+    headers: {
+      "Cache-Control": {
+        description: "Prevents storage of the one-time secret response.",
+        schema: { type: "string", const: "no-store" },
+      },
+    },
+    content: {
+      "application/json": {
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          required: ["resource", "secret"],
+          properties: {
+            resource: issuanceResourceSchema(definition.operationId),
+            secret: {
+              type: definition.operationId === "oauthClient.create"
+                ? ["string", "null"]
+                : "string",
+              minLength: 1,
+              maxLength: 4_096,
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
 function successResponse(definition: PublicOperationDefinition) {
+  if (definition.resultPolicy === "ONE_TIME_SECRET") {
+    return issuanceResponse(definition);
+  }
   if (definition.success === "EMPTY") {
     return { description: "The operation completed without a response body." };
   }
@@ -108,7 +214,7 @@ function operationObject(
           { type: "string", minLength: 1 },
         )]
       : []),
-    ...(definition.mutation
+    ...(definition.mutation && definition.resultPolicy === "APPLICATION"
       ? [parameter(
           "Idempotency-Key",
           "header",
@@ -148,6 +254,7 @@ function operationObject(
     "x-reserbase-errors": [...definition.errorCodes],
     "x-reserbase-idempotency-scope": definition.idempotencyScope,
     "x-reserbase-organization-context": definition.organizationContextRequired,
+    "x-reserbase-result-policy": definition.resultPolicy,
     "x-reserbase-scenarios": [...definition.scenarioIds],
   };
 }

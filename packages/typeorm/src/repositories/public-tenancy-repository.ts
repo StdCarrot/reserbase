@@ -369,10 +369,30 @@ export function createTypeOrmPublicTenancyRepositories(
   dataSource: DataSource,
 ): TypeOrmPublicTenancyRepositories {
   requireInitialized(dataSource);
-  return Object.freeze({
-    systemOrganizations: createPublicSystemOrganizationRepository(dataSource),
-    currentOrganization: createPublicCurrentOrganizationRepository(dataSource),
-    scopes: createPublicScopeRepository(dataSource),
-    memberships: createPublicMembershipRepository(dataSource),
+  let systemOrganizations: PublicSystemOrganizationRepository | undefined;
+  let currentOrganization: PublicCurrentOrganizationRepository | undefined;
+  let scopes: PublicScopeRepository | undefined;
+  let memberships: PublicMembershipRepository | undefined;
+  return Object.freeze<TypeOrmPublicTenancyRepositories>({
+    get systemOrganizations() {
+      systemOrganizations ??= createPublicSystemOrganizationRepository(
+        dataSource,
+      );
+      return systemOrganizations;
+    },
+    get currentOrganization() {
+      currentOrganization ??= createPublicCurrentOrganizationRepository(
+        dataSource,
+      );
+      return currentOrganization;
+    },
+    get scopes() {
+      scopes ??= createPublicScopeRepository(dataSource);
+      return scopes;
+    },
+    get memberships() {
+      memberships ??= createPublicMembershipRepository(dataSource);
+      return memberships;
+    },
   });
 }

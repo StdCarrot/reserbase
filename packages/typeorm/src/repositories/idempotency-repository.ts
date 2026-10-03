@@ -1,14 +1,19 @@
 import {
   StableError,
+  createStoredIdempotencyFailure,
   createStoredIdempotencyOutcome,
   requireCreatedOperationScope,
   requireIdentifier,
+  restoreStoredIdempotencyFailure,
   type IdempotencyClaim,
   type IdempotencyCompletionInput,
+  type IdempotencyFailureCompletionInput,
   type IdempotencyStore,
   type IdempotencyStoreClaimInput,
   type OperationScope,
   type StoredIdempotencyOutcome,
+  type StoredIdempotencyFailure,
+  type StoredIdempotencyRecordOutcome,
 } from "@reserbase/core";
 import type { DataSource, EntityManager } from "typeorm";
 
@@ -82,7 +87,7 @@ function validateClaimInput(
   });
 }
 
-function parseOutcome(value: string | null): StoredIdempotencyOutcome {
+function parseRecordOutcome(value: string | null): StoredIdempotencyRecordOutcome {
   if (typeof value !== "string") {
     throw new TypeError("Completed idempotency record must contain an outcome.");
   }
@@ -99,6 +104,9 @@ function parseOutcome(value: string | null): StoredIdempotencyOutcome {
     && parsed !== null
     && Object.hasOwn(parsed, "category")
   ) {
+    if ((parsed as { category?: unknown }).category === "STABLE_ERROR") {
+      return createStoredIdempotencyFailure(parsed as never);
+    }
     return createStoredIdempotencyOutcome(parsed as never);
   }
   if (
@@ -129,6 +137,14 @@ function parseOutcome(value: string | null): StoredIdempotencyOutcome {
     });
   }
   throw new TypeError("Stored idempotency outcome shape is invalid.");
+}
+
+function replayOutcome(value: string | null): StoredIdempotencyOutcome {
+  const outcome = parseRecordOutcome(value);
+  if (outcome.category === "STABLE_ERROR") {
+    throw restoreStoredIdempotencyFailure(outcome);
+  }
+  return outcome;
 }
 
 function inProgress(): StableError {
@@ -175,7 +191,7 @@ function existingClaim(
   if (row.status !== "COMPLETED") {
     throw new TypeError("Stored idempotency status is invalid.");
   }
-  return Object.freeze({ state: "REPLAY", outcome: parseOutcome(row.outcome) });
+  return Object.freeze({ state: "REPLAY", outcome: replayOutcome(row.outcome) });
 }
 
 function scopeWhere(
@@ -362,7 +378,7 @@ export function createTypeOrmIdempotencyRepository(
           throw conflict();
         }
         if (record.status === "COMPLETED") {
-          return parseOutcome(record.outcome);
+          return replayOutcome(record.outcome);
         }
         if (record.status !== "PENDING") {
           throw new TypeError("Stored idempotency status is invalid.");
@@ -375,7 +391,50 @@ export function createTypeOrmIdempotencyRepository(
         if (stored === null || stored.status !== "COMPLETED") {
           throw conflict();
         }
-        return parseOutcome(stored.outcome as string | null);
+        return replayOutcome(stored.outcome as string | null);
+      };
+      return manager === undefined
+        ? runInTransaction(dataSource, operation)
+        : operation(requireActiveTransactionManager(dataSource, manager));
+    },
+
+    async fail(context, suppliedInput: IdempotencyFailureCompletionInput) {
+      const actor = requireActor(context);
+      const claimId = requireIdentifier(suppliedInput.claimId);
+      const failure: StoredIdempotencyFailure = createStoredIdempotencyFailure(
+        suppliedInput.failure,
+      );
+      const operation = async (activeManager: EntityManager) => {
+        const repository = activeManager.getRepository(idempotencyRecordEntityName);
+        const where = completionWhere(actor, claimId);
+        const row = await findCompletionRow(activeManager, where);
+        if (row === null) {
+          throw conflict();
+        }
+        const record = row as unknown as IdempotencyRecordRow;
+        const now = await readDatabaseTime(activeManager);
+        if (record.expiresAt.getTime() <= now.getTime()) {
+          throw conflict();
+        }
+        if (record.status === "COMPLETED") {
+          const completed = parseRecordOutcome(record.outcome);
+          if (completed.category !== "STABLE_ERROR") throw conflict();
+          return completed;
+        }
+        if (record.status !== "PENDING") {
+          throw new TypeError("Stored idempotency status is invalid.");
+        }
+        await repository.update({ ...where, status: "PENDING" }, {
+          status: "COMPLETED",
+          outcome: JSON.stringify(failure),
+        });
+        const stored = await findCompletionRow(activeManager, where);
+        if (stored === null || stored.status !== "COMPLETED") {
+          throw conflict();
+        }
+        const completed = parseRecordOutcome(stored.outcome as string | null);
+        if (completed.category !== "STABLE_ERROR") throw conflict();
+        return completed;
       };
       return manager === undefined
         ? runInTransaction(dataSource, operation)

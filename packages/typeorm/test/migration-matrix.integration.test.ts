@@ -165,6 +165,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000014",
       "0000000000015",
       "0000000000016",
+      "0000000000017",
     ]
     : [
       "0000000000001",
@@ -182,6 +183,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000014",
       "0000000000015",
       "0000000000016",
+      "0000000000017",
     ];
 }
 
@@ -889,6 +891,124 @@ describe("empty-database migration matrix", () => {
     "mysql-database",
     "mysql-prefix",
     "sqlite",
+  ])("upgrades and safely reverses %s migration 17 external identity issuers", async (
+    dialect,
+  ) => {
+    const fixture = await createDatabaseFixture(fixtureDialect(dialect));
+    const namespace = matrixNamespace(
+      dialect,
+      fixture.namespaceDatabaseName,
+      "applied",
+    );
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    const issuerPrefix = "https://issuer.example.test/";
+    const longIssuer = issuerPrefix + "i".repeat(
+      2_048 - issuerPrefix.length,
+    );
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000016",
+        ),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await seedMigrationTenState(dataSource, dialect);
+      const now = new Date("2026-07-25T12:00:00.000Z");
+      await dataSource.getRepository("ReserbaseExternalIdentity").insert({
+        externalIdentityId: "migration-17-short",
+        issuer: "https://issuer.example.test/short",
+        subjectKey: "migration-17-short-subject-key",
+        principalId: "system-records-principal",
+        createdAt: now,
+        revokedAt: null,
+      });
+      await dataSource.destroy();
+
+      dataSource = fixture.createDataSource(configuration);
+      await dataSource.initialize();
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(dataSource.getRepository("ReserbaseExternalIdentity")
+        .findOneByOrFail({
+          externalIdentityId: "migration-17-short",
+        })).resolves.toMatchObject({
+          issuer: "https://issuer.example.test/short",
+          subjectKey: "migration-17-short-subject-key",
+        });
+
+      await dataSource.getRepository("ReserbaseExternalIdentity").insert({
+        externalIdentityId: "migration-17-long",
+        issuer: longIssuer,
+        subjectKey: "migration-17-long-subject-key",
+        principalId: "system-records-principal",
+        createdAt: now,
+        revokedAt: null,
+      });
+      await expect(dataSource.getRepository("ReserbaseExternalIdentity")
+        .findOneByOrFail({
+          externalIdentityId: "migration-17-long",
+        })).resolves.toMatchObject({ issuer: longIssuer });
+      await expect(dataSource.getRepository("ReserbaseExternalIdentity").insert({
+        externalIdentityId: "migration-17-duplicate-key",
+        issuer: "https://different-issuer.example.test",
+        subjectKey: "migration-17-long-subject-key",
+        principalId: "system-records-principal",
+        createdAt: now,
+        revokedAt: null,
+      })).rejects.toThrow();
+
+      await expect(dataSource.undoLastMigration()).rejects.toThrow(
+        "Cannot reverse external-identity issuer migration while issuers exceed 255 characters.",
+      );
+      await expect(dataSource.getRepository("ReserbaseExternalIdentity")
+        .findOneByOrFail({
+          externalIdentityId: "migration-17-long",
+        })).resolves.toMatchObject({ issuer: longIssuer });
+
+      await dataSource.getRepository("ReserbaseExternalIdentity").delete({
+        externalIdentityId: "migration-17-long",
+      });
+      await expect(dataSource.undoLastMigration()).resolves.toBeUndefined();
+      await expect(dataSource.getRepository("ReserbaseExternalIdentity")
+        .findOneByOrFail({
+          externalIdentityId: "migration-17-short",
+        })).resolves.toMatchObject({
+          issuer: "https://issuer.example.test/short",
+        });
+      await expect(dataSource.getRepository("ReserbaseExternalIdentity").insert({
+        externalIdentityId: "migration-17-composite-restored",
+        issuer: "https://different-issuer.example.test",
+        subjectKey: "migration-17-short-subject-key",
+        principalId: "system-records-principal",
+        createdAt: now,
+        revokedAt: null,
+      })).resolves.toBeDefined();
+      await dataSource.getRepository("ReserbaseExternalIdentity").update(
+        { externalIdentityId: "migration-17-composite-restored" },
+        { subjectKey: "migration-17-restored-unique-key" },
+      );
+
+      await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
+      await expect(dataSource.getRepository("ReserbaseExternalIdentity")
+        .find()).resolves.toHaveLength(2);
+    } finally {
+      try {
+        if (dataSource?.isInitialized) await dataSource.destroy();
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
+  test.each<MatrixDialect>([
+    "postgres",
+    "mysql-database",
+    "mysql-prefix",
+    "sqlite",
   ])("applies and reverses %s migration 11 without changing migration 10 or host state", async (dialect) => {
     const fixture = await createDatabaseFixture(fixtureDialect(dialect));
     const namespace = matrixNamespace(
@@ -1516,7 +1636,13 @@ describe("empty-database migration matrix", () => {
       );
       await dataSource.destroy();
 
-      dataSource = fixture.createDataSource(configuration);
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000016",
+        ),
+      });
       await dataSource.initialize();
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
       for (const tableName of [

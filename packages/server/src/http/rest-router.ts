@@ -1,10 +1,10 @@
-import type {
-  ApplicationResult,
-  ReserbaseInstance,
-  ReserbaseRequestContext,
-} from "@reserbase/core";
+import type { ReserbaseInstance, ReserbaseRequestContext } from "@reserbase/core";
 
-import type { AuthorizedCoreOperationServices } from "../operations/core-operation-services.js";
+import type {
+  AuthorizedCoreOperationServices,
+  PublicOperationResult,
+} from "../operations/core-operation-services.js";
+import { isOneTimeSecretIssuance } from "../operations/one-time-secret-result.js";
 import type {
   ExtensionRegistry,
   ExtensionRouteMatch,
@@ -224,13 +224,20 @@ function errorResponse(
 }
 
 function successResponse(
-  result: ApplicationResult,
+  result: PublicOperationResult,
   request: Request,
   requestId: string,
   origin: string | undefined,
   rateLimit: RateLimitResult,
   idempotencyKey: string | undefined,
 ) {
+  if (isOneTimeSecretIssuance(result)) {
+    const headers = commonHeaders(requestId, origin, rateLimit);
+    headers.set("cache-control", "no-store");
+    return request.method === "HEAD"
+      ? new Response(null, { status: 201, headers })
+      : jsonResponse(result, 201, headers);
+  }
   const status = result.category === "VALUE"
     ? 200
     : result.category === "CREATED"
@@ -251,6 +258,16 @@ function readIdempotencyKey(
   operation: PublicOperationDefinition,
 ) {
   const supplied = request.headers.get("idempotency-key");
+  if (
+    supplied !== null
+    && operation.resultPolicy === "ONE_TIME_SECRET"
+  ) {
+    throw new HttpBoundaryError(
+      "IDEMPOTENCY_NOT_SUPPORTED",
+      "One-time secret issuance does not support an Idempotency-Key header.",
+      400,
+    );
+  }
   if (supplied === null) {
     if (operation.idempotencyRequired) {
       throw new HttpBoundaryError(
@@ -412,7 +429,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
             { headers: { "retry-after": String(seconds) } },
           );
         }
-        let result: ApplicationResult;
+        let result: PublicOperationResult;
         if (selectedExtension !== undefined) {
           result = await config.extensionRegistry!.invoke(selectedExtension, {
             context,

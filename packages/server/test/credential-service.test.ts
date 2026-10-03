@@ -19,27 +19,30 @@ const context = requireOrganizationContext({
 
 function mutationSupport(): OrganizationMutationSupport {
   return {
-    async execute(_context, input: OrganizationMutationInput) {
+    execute: vi.fn(async (_context, input: OrganizationMutationInput) => {
       return createApplicationResult({
         category: input.category,
         payload: await input.run(),
       });
-    },
+    }),
   };
 }
 
 describe("credential operation services", () => {
-  test("derives ownership from trusted context and removes one-time API secrets before public persistence", async () => {
+  test("returns an API credential secret once after metadata-only audit", async () => {
+    const audit = { append: vi.fn(async () => ({ auditEntryId: "audit-1" })) };
     const createApiCredential = vi.fn(async () => ({
-      credential: {
+      credential: Object.freeze({
         credentialId: "credential-1",
         organizationId: "organization-1",
         principalId: "principal-1",
-        scopes: ["booking:read"],
-      },
+        scopes: Object.freeze(["booking:read"]),
+      }),
       secret: "raw-api-secret-marker",
     }));
+    const mutations = mutationSupport();
     const services = createCredentialOperationServices({
+      audit: audit as never,
       credentials: {
         createApiCredential,
         async listApiCredentials() {
@@ -62,25 +65,24 @@ describe("credential operation services", () => {
           return true;
         },
       },
-      mutations: mutationSupport(),
+      mutations,
     });
 
     await expect(services.apiCredential.create(context, {
       expiresAt: "2027-07-23T00:00:00.000Z",
-      idempotencyKey: "create-api",
       label: "Automation",
       organizationId: "attacker-organization",
       principalId: "attacker-principal",
       scopes: ["booking:read"],
       subjectKind: "USER",
     })).resolves.toEqual({
-      category: "CREATED",
-      payload: {
+      resource: {
         credentialId: "credential-1",
         organizationId: "organization-1",
         principalId: "principal-1",
         scopes: ["booking:read"],
       },
+      secret: "raw-api-secret-marker",
     });
     expect(createApiCredential).toHaveBeenCalledWith({
       expiresAt: new Date("2027-07-23T00:00:00.000Z"),
@@ -90,11 +92,16 @@ describe("credential operation services", () => {
       scopes: ["booking:read"],
       subjectKind: "USER",
     });
-    expect(JSON.stringify(createApiCredential.mock.calls))
+    expect(audit.append).toHaveBeenCalledOnce();
+    expect(JSON.stringify(audit.append.mock.calls))
       .not.toContain("raw-api-secret-marker");
+    expect(
+      mutations.execute as ReturnType<typeof vi.fn>,
+    ).not.toHaveBeenCalled();
   });
 
-  test("strips application-password secrets and scopes list and revoke to the actor", async () => {
+  test("returns an application password once and scopes list and revoke to the actor", async () => {
+    const audit = { append: vi.fn(async () => ({ auditEntryId: "audit-1" })) };
     const listApplicationPasswords = vi.fn(async () => [{
       applicationPasswordId: "application-password-1",
       label: "Phone",
@@ -103,6 +110,7 @@ describe("credential operation services", () => {
     }]);
     const revokeApplicationPassword = vi.fn(async () => true);
     const services = createCredentialOperationServices({
+      audit: audit as never,
       credentials: {
         async createApiCredential() {
           throw new Error("not used");
@@ -115,10 +123,10 @@ describe("credential operation services", () => {
         },
         async createApplicationPassword() {
           return {
-            credential: {
+            credential: Object.freeze({
               applicationPasswordId: "application-password-1",
               label: "Phone",
-            },
+            }),
             secret: "raw-caldav-secret-marker",
           };
         },
@@ -129,14 +137,13 @@ describe("credential operation services", () => {
     });
 
     await expect(services.applicationPassword.create(context, {
-      idempotencyKey: "create-caldav",
       label: "Phone",
     })).resolves.toEqual({
-      category: "CREATED",
-      payload: {
+      resource: {
         applicationPasswordId: "application-password-1",
         label: "Phone",
       },
+      secret: "raw-caldav-secret-marker",
     });
     await services.applicationPassword.list(context);
     await services.applicationPassword.revoke(context, {
@@ -152,5 +159,57 @@ describe("credential operation services", () => {
       organizationId: "organization-1",
       principalId: "principal-1",
     });
+    expect(JSON.stringify(audit.append.mock.calls))
+      .not.toContain("raw-caldav-secret-marker");
+  });
+
+  test.each([
+    "apiCredential",
+    "applicationPassword",
+  ] as const)("rejects keyed %s issuance before mutation or audit", async (
+    family,
+  ) => {
+    const audit = { append: vi.fn(async () => ({ auditEntryId: "audit-1" })) };
+    const createApiCredential = vi.fn(async () => {
+      throw new Error("must not create");
+    });
+    const createApplicationPassword = vi.fn(async () => {
+      throw new Error("must not create");
+    });
+    const mutations = mutationSupport();
+    const services = createCredentialOperationServices({
+      audit: audit as never,
+      credentials: {
+        createApiCredential,
+        async listApiCredentials() { return []; },
+        async revokeApiCredential() { return true; },
+        createApplicationPassword,
+        async listApplicationPasswords() { return []; },
+        async revokeApplicationPassword() { return true; },
+      },
+      mutations,
+    });
+
+    const promise = family === "apiCredential"
+      ? services.apiCredential.create(context, {
+          idempotencyKey: "unsupported-key",
+          label: "Automation",
+          scopes: ["booking:read"],
+          subjectKind: "USER",
+        })
+      : services.applicationPassword.create(context, {
+          idempotencyKey: "unsupported-key",
+          label: "Phone",
+        });
+
+    await expect(promise).rejects.toMatchObject({
+      code: "IDEMPOTENCY_NOT_SUPPORTED",
+    });
+    expect(createApiCredential).not.toHaveBeenCalled();
+    expect(createApplicationPassword).not.toHaveBeenCalled();
+    expect(audit.append).not.toHaveBeenCalled();
+    expect(
+      mutations.execute as ReturnType<typeof vi.fn>,
+    ).not.toHaveBeenCalled();
   });
 });

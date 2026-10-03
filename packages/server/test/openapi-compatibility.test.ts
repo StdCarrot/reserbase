@@ -32,6 +32,12 @@ function operation(document: Record<string, any>, operationId: string) {
   throw new TypeError(`Missing operation ${operationId}`);
 }
 
+const ONE_TIME_SECRET_OPERATION_IDS = [
+  "oauthClient.create",
+  "apiCredential.create",
+  "applicationPassword.create",
+] as const;
+
 describe("core OpenAPI 3.1 contract", () => {
   test("derives every stable operation from the route and operation catalogs", () => {
     const document = CORE_OPENAPI_DOCUMENT as unknown as Record<string, any>;
@@ -49,7 +55,7 @@ describe("core OpenAPI 3.1 contract", () => {
       .toEqual([...CORE_PUBLIC_PERMISSION_IDS].sort());
     expect(JSON.stringify(document)).not.toContain(process.cwd());
     expect(JSON.stringify(document)).not.toMatch(
-      /(?:generatedAt|createdAt|timestamp)\s*"?:/i,
+      /(?:generatedAt|timestamp)\s*"?:/i,
     );
   });
 
@@ -74,6 +80,95 @@ describe("core OpenAPI 3.1 contract", () => {
     )).toBe(true);
     expect(operation(document, "occurrence.deactivate").responses)
       .toHaveProperty("204");
+  });
+
+  test("publishes exact typed one-time issuance response contracts", () => {
+    const document = CORE_OPENAPI_DOCUMENT as unknown as Record<string, any>;
+
+    for (const operationId of CORE_OPERATION_IDS) {
+      expect(operation(document, operationId)["x-reserbase-result-policy"])
+        .toBe(
+          ONE_TIME_SECRET_OPERATION_IDS.includes(operationId as never)
+            ? "ONE_TIME_SECRET"
+            : "APPLICATION",
+        );
+    }
+
+    for (const operationId of ONE_TIME_SECRET_OPERATION_IDS) {
+      const issuance = operation(document, operationId);
+      expect(issuance.parameters).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "Idempotency-Key" }),
+      ]));
+      expect(issuance["x-reserbase-errors"])
+        .toContain("IDEMPOTENCY_NOT_SUPPORTED");
+      const schema = issuance.responses["201"].content[
+        "application/json"
+      ].schema;
+      expect(schema).toMatchObject({
+        type: "object",
+        additionalProperties: false,
+        required: ["resource", "secret"],
+        properties: {
+          resource: {
+            type: "object",
+            additionalProperties: false,
+          },
+        },
+      });
+      expect(schema.properties.resource.required.length).toBeGreaterThan(0);
+    }
+
+    expect(operation(document, "apiCredential.create").responses[
+      "201"
+    ].content["application/json"].schema.properties).toMatchObject({
+      resource: {
+        required: [
+          "credentialId",
+          "organizationId",
+          "principalId",
+          "subjectKind",
+          "label",
+          "scopes",
+          "createdAt",
+          "expiresAt",
+          "lastUsedAt",
+          "revokedAt",
+        ],
+      },
+      secret: { type: "string", minLength: 1, maxLength: 4096 },
+    });
+    expect(operation(document, "applicationPassword.create").responses[
+      "201"
+    ].content["application/json"].schema.properties).toMatchObject({
+      resource: {
+        required: [
+          "applicationPasswordId",
+          "organizationId",
+          "principalId",
+          "label",
+          "scopes",
+          "createdAt",
+          "expiresAt",
+          "lastUsedAt",
+          "revokedAt",
+        ],
+      },
+      secret: { type: "string", minLength: 1, maxLength: 4096 },
+    });
+    expect(operation(document, "oauthClient.create").responses[
+      "201"
+    ].content["application/json"].schema.properties).toMatchObject({
+      resource: {
+        required: [
+          "clientId",
+          "clientType",
+          "redirectUris",
+          "grantTypes",
+          "scopes",
+        ],
+      },
+      secret: { type: ["string", "null"], minLength: 1, maxLength: 4096 },
+    });
   });
 
   test("matches the checked deterministic v1 snapshot", () => {

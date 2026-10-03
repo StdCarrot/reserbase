@@ -312,6 +312,7 @@ function publicDefinition(
     mutation,
     idempotencyRequired: runtime.idempotencyRequired,
     idempotencyScope: mutation ? "PRINCIPAL_OR_SERVICE_PRINCIPAL" : "NONE",
+    resultPolicy: "APPLICATION",
     success: runtime.success,
     errorCodes: runtime.errorCodes,
     scenarioIds: runtime.scenarioIds,

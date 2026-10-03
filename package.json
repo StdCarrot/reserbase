@@ -20,6 +20,7 @@
     "test:stage-3:reference": "pnpm --filter @reserbase/reference-next build && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/stage-3-production.test.ts",
     "test:stage-4:browser": "pnpm --filter @reserbase/testing build && node --experimental-strip-types tests/stage-4-browser.browser.ts",
     "test:stage-4:reference": "pnpm --filter @reserbase/reference-next build && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/production-server.test.ts test/oauth-endpoints.test.ts test/auth-browser.test.ts test/shared-auth-persistence.test.ts --no-file-parallelism",
+    "test:stage-4-1:reference": "pnpm --filter @reserbase/reference-next build && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/operation-composition.test.ts test/public-api.test.ts test/administration.test.ts test/production-server.test.ts test/oauth-endpoints.test.ts test/auth-browser.test.ts test/shared-auth-persistence.test.ts --no-file-parallelism",
     "typecheck": "pnpm --recursive --if-present run typecheck",
     "typecheck:verification": "pnpm --recursive --workspace-concurrency=1 --if-present run typecheck",
     "check:boundaries": "node scripts/check-package-boundaries.mjs",

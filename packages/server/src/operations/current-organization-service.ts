@@ -17,7 +17,7 @@ export interface CurrentOrganizationUpdateCommand extends UpdateOrganizationInpu
 }
 
 export interface CurrentOrganizationService {
-  read(context: TrustedOrganizationContext): ReturnType<typeof operationResult> | Promise<ReturnType<typeof operationResult>>;
+  read(context: TrustedOrganizationContext): Promise<ReturnType<typeof operationResult>>;
   update(
     context: TrustedOrganizationContext,
     input: CurrentOrganizationUpdateCommand,
