@@ -33,7 +33,7 @@ export type AuthInteractionViewData = Readonly<{
   recoveryCodes?: readonly string[];
 }>;
 
-const identifier = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,63}$/u;
+const identifier = /^[A-Za-z0-9_-][A-Za-z0-9._~-]{0,63}$/u;
 
 function text(value: string, label: string, maximum: number) {
   if (

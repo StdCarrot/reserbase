@@ -305,10 +305,18 @@ export function createAuthInteractionRoutes(input: Readonly<{
               headers: secureHeaders(),
             });
           }
-          const description = await input.config.oauth.describe({
-            interactionId,
-            request,
-          });
+          let description: OAuthInteractionDescription;
+          try {
+            description = await input.config.oauth.describe({
+              interactionId,
+              request,
+            });
+          } catch {
+            return new Response(null, {
+              status: 400,
+              headers: secureHeaders(),
+            });
+          }
           return render(description.kind, request, {
             interactionId: description.interactionId,
             ...("oauth" in description
@@ -467,6 +475,19 @@ export function createAuthInteractionRoutes(input: Readonly<{
           }));
         }
       } catch {
+        if (
+          kind === "OAUTH_CONSENT"
+          || (
+            kind === "SIGN_IN"
+            && interactionId !== undefined
+            && input.config.oauth !== undefined
+          )
+        ) {
+          return new Response(null, {
+            status: 400,
+            headers: secureHeaders(),
+          });
+        }
         return render(kind, request, {
           errorCode: "INTERACTION_FAILED",
           ...(interactionId === undefined ? {} : { interactionId }),

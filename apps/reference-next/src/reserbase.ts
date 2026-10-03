@@ -37,6 +37,11 @@ import {
   resolveReferenceIdentityConfiguration,
 } from "./public-origin.js";
 import {
+  resolveStage41BrowserFixture,
+  seedStage41BrowserFixture,
+  stage41BrowserRenderer,
+} from "./stage-4-1-browser-fixture.js";
+import {
   createTypeOrmCalendarRepository,
   createTypeOrmExchangeCredentialRepository,
 } from "@reserbase/typeorm";
@@ -78,6 +83,7 @@ function createReferenceReserbase() {
   const authIssuer = identityConfiguration.issuer;
   const authInteractionBasePath = identityConfiguration.interactionBasePath;
   const credentialProtectionKey = getCredentialProtectionKey();
+  const browserFixture = resolveStage41BrowserFixture();
   const createdAuthAdapter = createAuthAdapter({
     credentialProtectionKey,
     dataSource,
@@ -95,7 +101,7 @@ function createReferenceReserbase() {
     oauth: Object.freeze({
       ...createdAuthAdapter.oauth,
       async handle(request: Request) {
-        await initializeReferenceDataSource();
+        await initializeReferenceCompositionDataSource();
         return createdAuthAdapter.oauth.handle(withReferencePublicOrigin(
           request,
           identityConfiguration.publicOrigin,
@@ -103,19 +109,28 @@ function createReferenceReserbase() {
       },
     }),
     async resolve(request: Request) {
-      await initializeReferenceDataSource();
+      await initializeReferenceCompositionDataSource();
       return createdAuthAdapter.resolve(request);
     },
   }) satisfies typeof createdAuthAdapter;
+  const initializeReferenceCompositionDataSource = async () => {
+    const initialized = await initializeReferenceDataSource();
+    await seedStage41BrowserFixture({
+      dataSource: initialized,
+      fixture: browserFixture,
+      identity: authAdapter.identity,
+    });
+    return initialized;
+  };
   const resolveOAuthManagement = retryableSingleFlight(async () => {
-    await initializeReferenceDataSource();
+    await initializeReferenceCompositionDataSource();
     return createOAuthManagementStore({
       credentialProtectionKey,
       dataSource,
     });
   });
   const resolveExchangeCredentials = retryableSingleFlight(async () => {
-    await initializeReferenceDataSource();
+    await initializeReferenceCompositionDataSource();
     return createExchangeCredentialService({
       audience: identityConfiguration.resourceAudience,
       credentialProtectionKey,
@@ -129,7 +144,7 @@ function createReferenceReserbase() {
     credentialProtectionKey,
     dataSource,
     identity: authAdapter.identity,
-    initializeDataSource: initializeReferenceDataSource,
+    initializeDataSource: initializeReferenceCompositionDataSource,
     resolveExchangeCredentials,
     resolveOAuthManagement,
   });
@@ -245,13 +260,16 @@ function createReferenceReserbase() {
       basePath: authInteractionBasePath,
       oauth: authAdapter.oauth.interactions,
       publicOrigin: identityConfiguration.publicOrigin,
-      renderer: createNextAuthInteractionRenderer(),
+      renderer: stage41BrowserRenderer(
+        createNextAuthInteractionRenderer(),
+        browserFixture,
+      ),
       service: authInteractionService,
     },
     caldav: {
       authenticate: caldavAuthenticate,
       async requestContext(auth, request) {
-        await initializeReferenceDataSource();
+        await initializeReferenceCompositionDataSource();
         const membership = await dataSource
           .getRepository("ReserbaseMembership")
           .findOneBy({
@@ -290,7 +308,7 @@ function createReferenceReserbase() {
       );
       return response;
     },
-    initializeDataSource: initializeReferenceDataSource,
+    initializeDataSource: initializeReferenceCompositionDataSource,
   });
   const next = createNextReserbase({ server });
   const proxy = composeReserbaseProxy(next);

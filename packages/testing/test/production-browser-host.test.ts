@@ -43,7 +43,7 @@ function startCommand(port: number) {
         "const http=require('node:http')",
         "const port=Number(process.env.PORT)",
         "const server=http.createServer((request,response)=>{",
-        "if(request.url==='/api/reserbase/health'){response.writeHead(200,{'content-type':'application/json'});response.end(JSON.stringify({components:[{name:process.env.RESERBASE_HOST_SCENARIO+'-database',status:'available'}]}));return}",
+        "if(request.url==='/api/reserbase/health'){response.writeHead(200,{'content-type':'application/json'});response.end(JSON.stringify({components:[{name:process.env.RESERBASE_HOST_SCENARIO+'-database',status:'available'}],publicOrigin:process.env.RESERBASE_PUBLIC_ORIGIN}));return}",
         "response.writeHead(404);response.end()})",
         "server.listen(port,'127.0.0.1',()=>{console.log('start-stdout');console.error('start-stderr')})",
         "process.on('SIGTERM',()=>server.close(()=>process.exit(0)))",
@@ -82,6 +82,7 @@ describe("production host harness", () => {
         (response) => response.json(),
       )).resolves.toEqual({
         components: [{ name: "unit-host-database", status: "available" }],
+        publicOrigin: host.origin,
       });
 
       const temporaryDirectory = host.temporaryDirectory;
@@ -144,26 +145,36 @@ let input = "";
 for await (const chunk of process.stdin) input += chunk;
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_AGENT_BROWSER_LOG, JSON.stringify({ args, input }) + "\\n");
+if (args.includes("batch") && process.env.FAKE_AGENT_BROWSER_OBJECT_FAILURE_SECRET) {
+  console.log(JSON.stringify({ success: false, error: process.env.FAKE_AGENT_BROWSER_OBJECT_FAILURE_SECRET }));
+  process.exit(7);
+}
 if (args.includes("batch") && process.env.FAKE_AGENT_BROWSER_FAIL === "1") {
-  console.error("expected browser failure");
+  console.error(process.env.FAKE_AGENT_BROWSER_FAIL_SECRET ?? "expected browser failure");
   process.exit(7);
 }
 if (args.includes("batch")) {
   const commands = JSON.parse(input);
   console.log(JSON.stringify(commands.map((command) => {
     if (command[0] === "snapshot") {
-      return { success: true, data: { snapshot: "heading \\\"Expected host\\\"" } };
+      return { command, success: true, data: { snapshot: "heading \\\"Expected host\\\" " + (process.env.FAKE_AGENT_BROWSER_SNAPSHOT_SECRET ?? "") } };
     }
     if (command[0] === "console") {
-      return { command, success: true, data: { messages: [] } };
+      return { command, success: true, data: { messages: process.env.FAKE_AGENT_BROWSER_CONSOLE_SECRET ? [{ text: process.env.FAKE_AGENT_BROWSER_CONSOLE_SECRET }] : [] } };
     }
     if (command[0] === "errors") {
       return { command, success: true, data: { errors: [] } };
     }
-    return { command, success: true, data: { completed: true } };
+    if (command[0] === "eval" && process.env.FAKE_AGENT_BROWSER_DYNAMIC_SECRET) {
+      return { command, success: true, result: { origin: "http://127.0.0.1", result: process.env.FAKE_AGENT_BROWSER_DYNAMIC_SECRET } };
+    }
+    if (command[0] === "cookies" && process.env.FAKE_AGENT_BROWSER_COOKIE_SECRET) {
+      return { command, success: true, result: { cookies: [{ name: "__Host-reserbase_session", value: process.env.FAKE_AGENT_BROWSER_COOKIE_SECRET, secure: true, httpOnly: true, sameSite: "Lax", path: "/", expires: 1999999999 }] } };
+    }
+    return { command, success: true, data: { completed: true, privateValue: process.env.FAKE_AGENT_BROWSER_COMMAND_SECRET } };
   })));
 } else {
-  console.log(JSON.stringify({ success: true, data: { closed: true } }));
+  console.log(JSON.stringify({ success: true, data: { closed: true, privateValue: process.env.FAKE_AGENT_BROWSER_CLOSE_SECRET } }));
 }
 `);
   await chmod(executable, 0o755);
@@ -227,18 +238,28 @@ describe("agent-browser smoke wrapper", () => {
   test("closes after a nonzero batch and includes captured diagnostics", async () => {
     const directory = await mkdtemp(join(tmpdir(), "reserbase-agent-browser-"));
     const logPath = join(directory, "commands.jsonl");
+    const failureSecret = "dynamic-recovery-code-in-failure";
 
     try {
       const executable = await createFakeAgentBrowser(directory);
-      await expect(runAgentBrowserSmoke({
+      const failure = await runAgentBrowserSmoke({
         executable,
         origin: "http://127.0.0.1:43124",
         expectedSnapshotText: "Expected host",
         environment: {
           FAKE_AGENT_BROWSER_FAIL: "1",
+          FAKE_AGENT_BROWSER_FAIL_SECRET: failureSecret,
           FAKE_AGENT_BROWSER_LOG: logPath,
         },
-      })).rejects.toThrow(/code 7[\s\S]*expected browser failure/);
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toMatch(
+        /code 7[\s\S]*UNPARSEABLE_AGENT_BROWSER_OUTPUT_REDACTED[\s\S]*REDACTED_AGENT_BROWSER_STDERR/,
+      );
+      expect((failure as Error).message).not.toContain(failureSecret);
       const commands = (await readFile(logPath, "utf8")).trim().split("\n");
       expect(commands).toHaveLength(2);
       expect(commands[1]).toContain("close");
@@ -274,6 +295,122 @@ describe("agent-browser smoke wrapper", () => {
         ["console"],
         ["errors"],
       ]);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  test("redacts secret markers and interaction credentials from evidence", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "reserbase-agent-browser-"));
+    const logPath = join(directory, "commands.jsonl");
+    const secret = "unique-browser-password-marker";
+    const dynamicSecret = "dynamic-totp-or-recovery-marker";
+    const cookieSecret = "dynamic-session-cookie-marker";
+    const snapshotSecret = "dynamic-totp-seed-in-snapshot";
+    const commandSecret = "dynamic-recovery-code-in-command-result";
+
+    try {
+      const executable = await createFakeAgentBrowser(directory);
+      const result = await runAgentBrowserSmoke({
+        executable,
+        origin: "http://127.0.0.1:43127",
+        expectedSnapshotText: "Expected host",
+        interactionCommands: [
+          ["fill", "input[name=password]", secret],
+          ["open", "http://127.0.0.1:43127/consent?interaction=opaque-value"],
+          ["eval", "readDynamicCredential()"],
+          ["cookies", "get"],
+        ],
+        sensitiveValues: [secret],
+        environment: {
+          FAKE_AGENT_BROWSER_COOKIE_SECRET: cookieSecret,
+          FAKE_AGENT_BROWSER_COMMAND_SECRET: commandSecret,
+          FAKE_AGENT_BROWSER_DYNAMIC_SECRET: dynamicSecret,
+          FAKE_AGENT_BROWSER_LOG: logPath,
+          FAKE_AGENT_BROWSER_SNAPSHOT_SECRET: snapshotSecret,
+        },
+      });
+      const serialized = JSON.stringify(result);
+
+      expect(serialized).not.toContain(secret);
+      expect(serialized).not.toContain("opaque-value");
+      expect(serialized).not.toContain(dynamicSecret);
+      expect(serialized).not.toContain(cookieSecret);
+      expect(serialized).not.toContain(snapshotSecret);
+      expect(serialized).not.toContain(commandSecret);
+      expect(serialized).toContain("[REDACTED]");
+      expect(serialized).toContain("[REDACTED_EVAL_OUTPUT]");
+      expect(serialized).toContain("[REDACTED_COOKIE_VALUE]");
+      expect(serialized).toContain('"secure":true');
+      expect(serialized).toContain('"httpOnly":true');
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  test("reports console failures without preserving dynamic console values", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "reserbase-agent-browser-"));
+    const logPath = join(directory, "commands.jsonl");
+    const consoleSecret = "dynamic-session-token-in-console";
+
+    try {
+      const executable = await createFakeAgentBrowser(directory);
+      const failure = await runAgentBrowserSmoke({
+        executable,
+        origin: "http://127.0.0.1:43128",
+        expectedSnapshotText: "Expected host",
+        environment: {
+          FAKE_AGENT_BROWSER_CONSOLE_SECRET: consoleSecret,
+          FAKE_AGENT_BROWSER_LOG: logPath,
+        },
+      }).then(() => undefined, (error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toContain("Browser console was not empty");
+      expect((failure as Error).message).not.toContain(consoleSecret);
+      expect((failure as Error).message).toContain('"redacted":true');
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  test("redacts valid non-array failure and close output", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "reserbase-agent-browser-"));
+    const logPath = join(directory, "commands.jsonl");
+    const failureSecret = "dynamic-valid-json-failure-token";
+    const closeSecret = "dynamic-close-session-token";
+
+    try {
+      const executable = await createFakeAgentBrowser(directory);
+      const failure = await runAgentBrowserSmoke({
+        executable,
+        origin: "http://127.0.0.1:43129",
+        expectedSnapshotText: "Expected host",
+        environment: {
+          FAKE_AGENT_BROWSER_CLOSE_SECRET: closeSecret,
+          FAKE_AGENT_BROWSER_LOG: logPath,
+          FAKE_AGENT_BROWSER_OBJECT_FAILURE_SECRET: failureSecret,
+        },
+      }).then(() => undefined, (error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).not.toContain(failureSecret);
+      expect((failure as Error).message).not.toContain(closeSecret);
+
+      const result = await runAgentBrowserSmoke({
+        executable,
+        origin: "http://127.0.0.1:43130",
+        expectedSnapshotText: "Expected host",
+        environment: {
+          FAKE_AGENT_BROWSER_CLOSE_SECRET: closeSecret,
+          FAKE_AGENT_BROWSER_LOG: logPath,
+        },
+      });
+      expect(result.close.value).toEqual({
+        data: { closed: true },
+        success: true,
+      });
+      expect(JSON.stringify(result)).not.toContain(closeSecret);
     } finally {
       await rm(directory, { force: true, recursive: true });
     }

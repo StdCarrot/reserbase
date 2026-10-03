@@ -28,6 +28,18 @@ function identity() {
 }
 
 describe("authentication interaction service", () => {
+  test("accepts the base64url interaction identifiers issued by the OAuth provider", () => {
+    expect(createAuthInteractionViewData({
+      action: "/auth/interactions/consent",
+      csrfToken: "csrf-token",
+      interactionId: "_provider-interaction-id",
+      kind: "SIGN_IN",
+      title: "Sign in",
+    })).toMatchObject({
+      interactionId: "_provider-interaction-id",
+    });
+  });
+
   test("creates bounded view data and rejects open redirects", () => {
     const service = createAuthInteractionService({
       identity: identity(),
@@ -163,5 +175,28 @@ describe("authentication interaction service", () => {
     expect(commands.issueRecoveryCodes).toHaveBeenCalledWith({
       principalId: "principal-1",
     });
+  });
+
+  test("does not issue another session when a recovery code is replayed", async () => {
+    const commands = identity();
+    commands.consumeRecoveryCode
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const service = createAuthInteractionService({
+      identity: commands,
+      interactionBasePath: "/auth/interactions",
+      permissionVersion: async () => 0,
+    });
+    const input = {
+      code: "recovery-one",
+      principalId: "principal-1",
+      rateLimitKey: "recovery:principal-1",
+    };
+
+    await expect(service.recover(input)).resolves.toMatchObject({
+      sessionId: "session-1",
+    });
+    await expect(service.recover(input)).resolves.toBeUndefined();
+    expect(commands.issueSession).toHaveBeenCalledOnce();
   });
 });

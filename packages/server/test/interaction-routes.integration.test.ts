@@ -7,6 +7,8 @@ import type {
   AuthInteractionService,
   AuthInteractionViewData,
 } from "@reserbase/auth";
+import { createAuthAdapter } from "@reserbase/auth";
+import { createHash, randomBytes } from "node:crypto";
 import { DataSource } from "typeorm";
 import {
   afterEach,
@@ -383,6 +385,143 @@ describe("authentication interaction routes", () => {
 
     expect(invalidDecision?.status).toBe(400);
     expect(finish).toHaveBeenCalledTimes(1);
+  });
+
+  test("rejects expired and replayed OAuth interactions through the HTTP boundary", async () => {
+    const expired = routes({
+      oauth: {
+        describe: vi.fn(async () => {
+          throw new Error("expired interaction credential marker");
+        }),
+        finish: vi.fn(async () => new Response(null, { status: 303 })),
+      },
+    });
+    const expiredResponse = await expired.routes.handle(new Request(
+      `${origin}${basePath}/consent?interaction=expired-interaction`,
+    ));
+    expect(expiredResponse?.status).toBe(400);
+    expect(await expiredResponse?.text()).toBe("");
+
+    const expiredResumeFinish = vi.fn(async () => {
+      throw new Error("expired sign-in interaction credential marker");
+    });
+    const expiredResume = routes({
+      oauth: {
+        describe: vi.fn(async () => ({
+          interactionId: "expired-sign-in-interaction",
+          kind: "SIGN_IN" as const,
+        })),
+        finish: expiredResumeFinish,
+      },
+    });
+    const signInView = await expiredResume.routes.handle(new Request(
+      `${origin}${basePath}/consent?interaction=expired-sign-in-interaction`,
+    ));
+    const signInCsrf = csrfFrom(signInView!);
+    const expiredSignInResponse = await expiredResume.routes.handle(formRequest(
+      `${basePath}/sign-in`,
+      signInCsrf,
+      {
+        interaction: "expired-sign-in-interaction",
+        password: "correct-password",
+        principalId: "principal-1",
+      },
+    ));
+    expect(expiredSignInResponse?.status).toBe(400);
+    expect(await expiredSignInResponse?.text()).toBe("");
+    expect(expiredResumeFinish).toHaveBeenCalledOnce();
+
+    const finish = vi.fn(async () => {
+      throw new Error("replayed interaction credential marker");
+    });
+    const replay = routes({
+      oauth: {
+        describe: vi.fn(async () => ({
+          interactionId: "replayed-interaction",
+          kind: "OAUTH_CONSENT" as const,
+          oauth: {
+            clientId: "public-client",
+            clientName: "Public client",
+            interactionId: "replayed-interaction",
+            scopes: ["openid"],
+          },
+        })),
+        finish,
+      },
+      resolvePrincipal: true,
+    });
+    const view = await replay.routes.handle(new Request(
+      `${origin}${basePath}/consent?interaction=replayed-interaction`,
+    ));
+    const csrf = csrfFrom(view!);
+    const replayedResponse = await replay.routes.handle(formRequest(
+      `${basePath}/consent`,
+      csrf,
+      {
+        decision: "approve",
+        interaction: "replayed-interaction",
+      },
+    ));
+    expect(replayedResponse?.status).toBe(400);
+    expect(await replayedResponse?.text()).toBe("");
+    expect(finish).toHaveBeenCalledOnce();
+  });
+
+  test("rejects an actual expired provider interaction through the HTTP boundary", async () => {
+    const issuer = `${origin}/api/reserbase/auth`;
+    const redirectUri = `${origin}/oauth/callback`;
+    const adapter = createAuthAdapter({
+      credentialProtectionKey: randomBytes(32),
+      dataSource,
+      issuer,
+      publicOrigin: origin,
+      publicClients: [{
+        clientId: "expired-interaction-client",
+        redirectUris: [redirectUri],
+      }],
+      resourceAudience: `${origin}/api/reserbase/v1`,
+      resourceScopes: ["api:read"],
+    });
+    const verifier = "v".repeat(48);
+    const authorizationUrl = new URL(`${issuer}/auth`);
+    authorizationUrl.search = new URLSearchParams({
+      client_id: "expired-interaction-client",
+      code_challenge: createHash("sha256")
+        .update(verifier, "ascii")
+        .digest("base64url"),
+      code_challenge_method: "S256",
+      nonce: "expired-interaction-nonce",
+      redirect_uri: redirectUri,
+      resource: `${origin}/api/reserbase/v1`,
+      response_type: "code",
+      scope: "openid api:read",
+      state: "expired-interaction-state",
+    }).toString();
+    const authorization = await adapter.oauth.handle(
+      new Request(authorizationUrl),
+    );
+    const location = authorization.headers.get("location");
+    const cookies = authorization.headers.getSetCookie()
+      .map((header) => header.split(";", 1)[0])
+      .join("; ");
+    expect(authorization.status).toBe(303);
+    expect(location).toMatch(/\/interactions\/consent\?interaction=/u);
+    expect(cookies).toContain("_interaction=");
+    const records = dataSource.getRepository("ReserbaseProtocolRecord");
+    expect(await records.countBy({ model: "Interaction" })).toBe(1);
+    await records.update(
+      { model: "Interaction" },
+      { expiresAt: new Date(0) },
+    );
+
+    const expired = routes({ oauth: adapter.oauth.interactions }).routes;
+    const response = await expired.handle(new Request(
+      new URL(location!, origin),
+      { headers: { cookie: cookies } },
+    ));
+
+    expect(response?.status).toBe(400);
+    expect(await response?.text()).toBe("");
   });
 
   test("shares the browser rate-limit bucket across route instances", async () => {

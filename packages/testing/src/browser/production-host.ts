@@ -321,6 +321,8 @@ export async function startProductionHost(
     RESERBASE_DATABASE_NAMESPACE: namespace,
     RESERBASE_DATABASE_PATH: databasePath,
     RESERBASE_HOST_SCENARIO: scenario,
+    RESERBASE_PUBLIC_ORIGIN:
+      options.environment?.RESERBASE_PUBLIC_ORIGIN ?? origin,
   };
   const buildCommand = options.buildCommand ?? {
     command: "pnpm",

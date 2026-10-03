@@ -30,6 +30,7 @@ function SignIn(props: Readonly<{ view: AuthInteractionViewData }>) {
           Principal identifier
           <input
             autoComplete="username"
+            autoFocus={props.view.errorCode !== undefined}
             maxLength={64}
             name="principalId"
             required
@@ -261,9 +262,10 @@ function renderedInteraction(view: AuthInteractionViewData) {
             }</a></li>`
           )).join("")
         }</ul></nav>`;
+    const focus = view.errorCode === undefined ? "" : " autofocus";
     return `<form action="${html(view.action)}" method="post">${common}${
       interaction
-    }<label>Principal identifier<input autocomplete="username" maxlength="64" name="principalId" required></label>`
+    }<label>Principal identifier<input autocomplete="username"${focus} maxlength="64" name="principalId" required></label>`
       + '<label>Organization identifier<input autocomplete="organization" maxlength="64" name="organizationId"></label>'
       + '<label>Password<input autocomplete="current-password" maxlength="1024" name="password" required type="password"></label>'
       + `<button type="submit">Sign in</button></form>${providers}`;

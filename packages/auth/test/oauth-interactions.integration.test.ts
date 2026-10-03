@@ -187,17 +187,61 @@ describe("OAuth interaction controller", () => {
       request: request(consent.url.href, cookies),
     });
     updateCookies(cookies, response);
+    let approvedRedirect: URL | undefined;
     for (let redirect = 0; redirect < 3; redirect += 1) {
       const location = response.headers.get("location");
       if (location === null) throw new Error("OAuth flow stopped.");
       const next = new URL(location, issuer);
       if (next.origin === clientOrigin) {
-        expect(next.searchParams.get("code")).toEqual(expect.any(String));
-        return;
+        approvedRedirect = next;
+        break;
       }
       response = await protocol.handle(request(next.href, cookies));
       updateCookies(cookies, response);
     }
-    throw new Error("OAuth consent did not return to the public client.");
+    expect(approvedRedirect?.searchParams.get("code"))
+      .toEqual(expect.any(String));
+
+    const deniedState = "denied-state";
+    const deniedAuthorization = new URL(authorize);
+    deniedAuthorization.searchParams.set("nonce", "denied-nonce");
+    deniedAuthorization.searchParams.set("prompt", "consent");
+    deniedAuthorization.searchParams.set("state", deniedState);
+    response = await protocol.handle(request(deniedAuthorization.href, cookies));
+    updateCookies(cookies, response);
+    const deniedConsent = interaction(response, issuer);
+    await expect(protocol.interactions.describe({
+      interactionId: deniedConsent.interactionId,
+      request: request(deniedConsent.url.href, cookies),
+    })).resolves.toMatchObject({ kind: "OAUTH_CONSENT" });
+    response = await protocol.interactions.finish({
+      approved: false,
+      interactionId: deniedConsent.interactionId,
+      principalId: "principal-1",
+      request: request(deniedConsent.url.href, cookies),
+    });
+    updateCookies(cookies, response);
+
+    let deniedRedirect: URL | undefined;
+    for (let redirect = 0; redirect < 3; redirect += 1) {
+      const location = response.headers.get("location");
+      if (location === null) throw new Error("OAuth denial flow stopped.");
+      const next = new URL(location, issuer);
+      if (next.origin === clientOrigin) {
+        deniedRedirect = next;
+        break;
+      }
+      response = await protocol.handle(request(next.href, cookies));
+      updateCookies(cookies, response);
+    }
+    expect(deniedRedirect?.searchParams.get("error")).toBe("access_denied");
+    expect(deniedRedirect?.searchParams.get("state")).toBe(deniedState);
+    expect(deniedRedirect?.searchParams.has("code")).toBe(false);
+    await expect(protocol.interactions.finish({
+      approved: false,
+      interactionId: deniedConsent.interactionId,
+      principalId: "principal-1",
+      request: request(deniedConsent.url.href, cookies),
+    })).rejects.toThrow();
   });
 });
