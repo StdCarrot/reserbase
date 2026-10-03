@@ -23,6 +23,89 @@ export interface OAuthProviderConfigurationInput {
   readonly resourceScopes: readonly string[];
 }
 
+export interface OAuthProviderConfigurationSnapshot {
+  readonly clients: readonly ClientMetadata[];
+  readonly jwks: Readonly<{
+    keys: readonly Readonly<Record<string, unknown>>[];
+  }>;
+  readonly version: string;
+}
+
+function immutableJsonRecord<T extends object>(
+  value: T,
+  label: string,
+): Readonly<Record<string, unknown>> {
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined || Buffer.byteLength(serialized) > 65_536) {
+      throw new TypeError();
+    }
+    const parsed = JSON.parse(serialized) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new TypeError();
+    }
+    for (const entry of Object.values(parsed)) {
+      if (Array.isArray(entry)) Object.freeze(entry);
+    }
+    return Object.freeze(parsed) as Readonly<Record<string, unknown>>;
+  } catch (error) {
+    throw new TypeError(`${label} is invalid.`, { cause: error });
+  }
+}
+
+export function createOAuthProviderConfigurationSnapshot(input: Readonly<{
+  clients: readonly ClientMetadata[];
+  jwks: Readonly<{ keys: readonly object[] }>;
+  version: string;
+}>): OAuthProviderConfigurationSnapshot {
+  if (
+    !Array.isArray(input.clients)
+    || input.clients.length > 1_024
+    || !Array.isArray(input.jwks?.keys)
+    || input.jwks.keys.length === 0
+    || input.jwks.keys.length > 64
+    || !/^[a-f0-9]{64}$/u.test(input.version)
+  ) {
+    throw new TypeError("OAuth provider configuration snapshot is invalid.");
+  }
+  const clients = Object.freeze(input.clients.map((client) => (
+    immutableJsonRecord(
+      client,
+      "OAuth provider client configuration",
+    ) as ClientMetadata
+  )));
+  const keys = Object.freeze(input.jwks.keys.map((key) => {
+    const snapshot = immutableJsonRecord(
+      key,
+      "OAuth provider signing-key configuration",
+    );
+    if (
+      snapshot.alg !== "ES256"
+      || snapshot.crv !== "P-256"
+      || snapshot.kty !== "EC"
+      || snapshot.use !== "sig"
+      || typeof snapshot.kid !== "string"
+      || snapshot.kid.length === 0
+      || typeof snapshot.d !== "string"
+      || snapshot.d.length === 0
+      || typeof snapshot.x !== "string"
+      || snapshot.x.length === 0
+      || typeof snapshot.y !== "string"
+      || snapshot.y.length === 0
+    ) {
+      throw new TypeError(
+        "OAuth provider signing-key configuration is invalid.",
+      );
+    }
+    return snapshot;
+  }));
+  return Object.freeze({
+    clients,
+    jwks: Object.freeze({ keys }),
+    version: input.version,
+  });
+}
+
 export function createOAuthProviderConfiguration(
   input: OAuthProviderConfigurationInput,
 ): Configuration {

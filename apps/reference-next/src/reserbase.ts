@@ -2,7 +2,7 @@ import {
   createAuthAdapter,
   createAuthInteractionService,
   createExchangeCredentialService,
-  createOAuthSigningKeyService,
+  createOAuthManagementStore,
   verifyBearerAccessToken,
 } from "@reserbase/auth";
 import {
@@ -34,6 +34,9 @@ import {
   createReferenceOperationServices,
 } from "./reserbase-operations.js";
 import {
+  resolveReferenceIdentityConfiguration,
+} from "./public-origin.js";
+import {
   createTypeOrmCalendarRepository,
   createTypeOrmExchangeCredentialRepository,
 } from "@reserbase/typeorm";
@@ -59,54 +62,67 @@ function retryableSingleFlight<T>(initialize: () => Promise<T>) {
   };
 }
 
+function withReferencePublicOrigin(request: Request, publicOrigin: string) {
+  const source = new URL(request.url);
+  return new Request(
+    `${publicOrigin}${source.pathname}${source.search}`,
+    request,
+  );
+}
+
 function createReferenceReserbase() {
   const dataSource = getReferenceDataSource();
   const compositionId = crypto.randomUUID();
   const publicMountPaths = createPublicMountPaths();
-  const authIssuer = process.env.RESERBASE_AUTH_ISSUER
-    ?? "http://localhost:3000/api/reserbase/auth";
-  const authIssuerUrl = new URL(authIssuer);
-  const authInteractionBasePath = `${
-    authIssuerUrl.pathname.replace(/\/$/u, "")
-  }/interactions`;
+  const identityConfiguration = resolveReferenceIdentityConfiguration();
+  const authIssuer = identityConfiguration.issuer;
+  const authInteractionBasePath = identityConfiguration.interactionBasePath;
   const credentialProtectionKey = getCredentialProtectionKey();
   const createdAuthAdapter = createAuthAdapter({
     credentialProtectionKey,
     dataSource,
     issuer: authIssuer,
+    publicOrigin: identityConfiguration.publicOrigin,
     publicClients: [{
       clientId: "reserbase-reference-public",
-      redirectUris: ["http://localhost:3000/auth/callback"],
+      redirectUris: [identityConfiguration.publicClientRedirectUri],
     }],
+    resourceAudience: identityConfiguration.resourceAudience,
     resourceScopes: ["api:read", "api:write", "calendar:read", "calendar:write"],
   });
   const authAdapter = Object.freeze({
     ...createdAuthAdapter,
+    oauth: Object.freeze({
+      ...createdAuthAdapter.oauth,
+      async handle(request: Request) {
+        await initializeReferenceDataSource();
+        return createdAuthAdapter.oauth.handle(withReferencePublicOrigin(
+          request,
+          identityConfiguration.publicOrigin,
+        ));
+      },
+    }),
     async resolve(request: Request) {
       await initializeReferenceDataSource();
       return createdAuthAdapter.resolve(request);
     },
   }) satisfies typeof createdAuthAdapter;
-  const resolveSigningKeys = retryableSingleFlight(async () => {
+  const resolveOAuthManagement = retryableSingleFlight(async () => {
     await initializeReferenceDataSource();
-    const signingKeys = createOAuthSigningKeyService({
+    return createOAuthManagementStore({
       credentialProtectionKey,
       dataSource,
     });
-    if ((await signingKeys.loadProviderJwks()).keys.length === 0) {
-      await signingKeys.rotate({ overlapSeconds: 15 * 60 });
-    }
-    return signingKeys;
   });
   const resolveExchangeCredentials = retryableSingleFlight(async () => {
     await initializeReferenceDataSource();
     return createExchangeCredentialService({
-      audience: new URL("/api/reserbase/v1", authIssuer).href,
+      audience: identityConfiguration.resourceAudience,
       credentialProtectionKey,
+      dataSource,
       issuer: authIssuer,
       permissionVersion: async () => 0,
       repository: createTypeOrmExchangeCredentialRepository(dataSource),
-      signingKeys: await resolveSigningKeys(),
     });
   });
   const operations = createReferenceOperationServices({
@@ -115,7 +131,7 @@ function createReferenceReserbase() {
     identity: authAdapter.identity,
     initializeDataSource: initializeReferenceDataSource,
     resolveExchangeCredentials,
-    resolveSigningKeys,
+    resolveOAuthManagement,
   });
   const coreConfig = Object.freeze({
     authAdapter,
@@ -181,10 +197,11 @@ function createReferenceReserbase() {
     async verifyBearer(bearerToken) {
       try {
         const verified = await verifyBearerAccessToken(bearerToken, {
-          audience: new URL("/api/reserbase/v1", authIssuer).href,
+          audience: identityConfiguration.resourceAudience,
+          credentialProtectionKey,
+          dataSource,
           issuer: authIssuer,
           permissionVersion: async () => 0,
-          signingKeys: await resolveSigningKeys(),
         });
         const scopes = verified.scope.split(" ").filter((scope): scope is
           "calendar:read" | "calendar:write" => (
@@ -213,6 +230,7 @@ function createReferenceReserbase() {
     dataSource,
     operations,
     auth: {
+      allowedOrigins: [identityConfiguration.publicOrigin],
       issuerPath: new URL(authIssuer).pathname.replace(/\/$/u, ""),
       handle: authAdapter.oauth.handle,
     },
@@ -226,7 +244,7 @@ function createReferenceReserbase() {
     authInteractions: {
       basePath: authInteractionBasePath,
       oauth: authAdapter.oauth.interactions,
-      publicOrigin: authIssuerUrl.origin,
+      publicOrigin: identityConfiguration.publicOrigin,
       renderer: createNextAuthInteractionRenderer(),
       service: authInteractionService,
     },

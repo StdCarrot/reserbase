@@ -10,7 +10,6 @@ import {
   type ServerResponse,
 } from "node:http";
 
-import type Provider from "oidc-provider";
 import { DataSource } from "typeorm";
 import { createPublicCursorQuery } from "@reserbase/core";
 import {
@@ -27,10 +26,10 @@ import {
 } from "../../typeorm/src/index.js";
 import {
   createExternalIdentityService,
-  createOAuthClientRegistry,
-  createOAuthOidcProvider,
-  createOAuthSigningKeyService,
 } from "../src/index.js";
+import { createOAuthClientRegistry } from "../src/oauth/client-registry.js";
+import { createOAuthOidcProvider } from "../src/oauth/protocol-handler.js";
+import { createOAuthSigningKeyService } from "../src/oauth/signing-keys.js";
 
 function base64UrlSha256(value: string) {
   return createHash("sha256").update(value, "ascii").digest("base64url");
@@ -125,6 +124,38 @@ async function followAuthorization(
 
 function form(values: Readonly<Record<string, string>>) {
   return new URLSearchParams(values);
+}
+
+async function webRequest(
+  incoming: IncomingMessage,
+  issuer: string,
+) {
+  const method = incoming.method ?? "GET";
+  const chunks: Buffer[] = [];
+  for await (const chunk of incoming) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const body = Buffer.concat(chunks);
+  return new Request(new URL(incoming.url ?? "/", issuer), {
+    method,
+    headers: incoming.headers as HeadersInit,
+    ...(body.length === 0 ? {} : { body }),
+  });
+}
+
+async function sendWebResponse(
+  response: Response,
+  outgoing: ServerResponse,
+) {
+  outgoing.statusCode = response.status;
+  response.headers.forEach((value, name) => {
+    if (name !== "set-cookie") outgoing.setHeader(name, value);
+  });
+  if ("getSetCookie" in response.headers) {
+    const cookies = response.headers.getSetCookie();
+    if (cookies.length > 0) outgoing.setHeader("set-cookie", cookies);
+  }
+  outgoing.end(Buffer.from(await response.arrayBuffer()));
 }
 
 describe("OAuth and OpenID Connect conformance", () => {
@@ -233,6 +264,14 @@ describe("OAuth and OpenID Connect conformance", () => {
     expect(JSON.stringify(signingRows)).not.toContain(
       String((await signingKeys.loadProviderJwks()).keys[0]?.d),
     );
+
+    for (let index = 2; index < 64; index += 1) {
+      await signingKeys.rotate({ overlapSeconds: 600 });
+    }
+    await expect(signingKeys.rotate({ overlapSeconds: 600 })).rejects.toThrow(
+      "OAuth provider signing-key configuration exceeds its limit.",
+    );
+    expect((await signingKeys.loadProviderJwks()).keys).toHaveLength(64);
   });
 
   test("maps an external identity only after state, nonce, issuer, and explicit linking checks", async () => {
@@ -390,7 +429,6 @@ describe("OAuth and OpenID Connect conformance", () => {
       resourceAudience,
       resourceScopes: ["api:read"],
     });
-    const provider = protocol.provider as Provider;
     const fetchDiscoveryResponse = await protocol.handle(new Request(
       `${issuer}/.well-known/openid-configuration`,
     ));
@@ -398,67 +436,30 @@ describe("OAuth and OpenID Connect conformance", () => {
     await expect(fetchDiscoveryResponse.json()).resolves.toMatchObject({
       issuer,
     });
-    const serverErrors: string[] = [];
-    provider.on("server_error", (_context, error) => {
-      const causes: string[] = [];
-      let current: unknown = error;
-      for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
-        causes.push(current.stack ?? current.message);
-        current = current.cause;
-      }
-      serverErrors.push(causes.join("\nCaused by:\n"));
-    });
-    const providerCallback = provider.callback();
-    handler = async (request, response) => {
-      if (request.url?.startsWith("/interaction/")) {
-        const details = await provider.interactionDetails(request, response);
-        response.setHeader(
-          "x-reserbase-test-prompt",
-          String(details.prompt.name),
-        );
-        if (details.prompt.name === "login") {
-          await provider.interactionFinished(
-            request,
-            response,
-            { login: { accountId: "principal-1" } },
-            { mergeWithLastSubmission: false },
-          );
-          return;
-        }
-        const grant = details.grantId === undefined
-          ? new provider.Grant({
-              accountId: details.session?.accountId ?? "principal-1",
-              clientId: String(details.params.client_id),
-            })
-          : await provider.Grant.find(details.grantId);
-        if (grant === undefined) {
-          throw new Error("Interaction grant was not found.");
-        }
-        const promptDetails = details.prompt.details as {
-          missingOIDCClaims?: readonly string[];
-          missingOIDCScope?: readonly string[];
-          missingResourceScopes?: Readonly<Record<string, readonly string[]>>;
-        };
-        if (promptDetails.missingOIDCScope !== undefined) {
-          grant.addOIDCScope([...promptDetails.missingOIDCScope]);
-        }
-        if (promptDetails.missingOIDCClaims !== undefined) {
-          grant.addOIDCClaims([...promptDetails.missingOIDCClaims]);
-        }
-        for (const [resource, scopes] of Object.entries(
-          promptDetails.missingResourceScopes ?? {},
-        )) {
-          grant.addResourceScope(resource, [...scopes]);
-        }
-        await provider.interactionFinished(
+    handler = async (incoming, outgoing) => {
+      const request = await webRequest(incoming, issuer);
+      const interactionMatch = /^\/interaction\/([^/?]+)$/u.exec(
+        new URL(request.url).pathname,
+      );
+      if (interactionMatch !== null) {
+        const interactionId = interactionMatch[1]!;
+        const description = await protocol.interactions.describe({
+          interactionId,
           request,
-          response,
-          { consent: { grantId: await grant.save() } },
-          { mergeWithLastSubmission: true },
+        });
+        outgoing.setHeader(
+          "x-reserbase-test-prompt",
+          description.kind === "SIGN_IN" ? "login" : "consent",
         );
+        await sendWebResponse(await protocol.interactions.finish({
+          approved: true,
+          interactionId,
+          principalId: "principal-1",
+          request,
+        }), outgoing);
         return;
       }
-      providerCallback(request, response);
+      await sendWebResponse(await protocol.handle(request), outgoing);
     };
 
     const discoveryResponse = await fetch(
@@ -600,7 +601,7 @@ describe("OAuth and OpenID Connect conformance", () => {
     const userInfoTokenBody = await userInfoTokenResponse.text();
     expect(
       userInfoTokenResponse.status,
-      `${userInfoTokenBody}\n${serverErrors.join("\n")}`,
+      userInfoTokenBody,
     ).toBe(200);
     const userInfoTokens = JSON.parse(userInfoTokenBody) as Record<
       string,
@@ -613,7 +614,7 @@ describe("OAuth and OpenID Connect conformance", () => {
     const userInfoBody = await userInfoResponse.text();
     expect(
       userInfoResponse.status,
-      `${userInfoBody}\n${serverErrors.join("\n")}`,
+      userInfoBody,
     ).toBe(200);
     expect(JSON.parse(userInfoBody)).toMatchObject({
       name: "Principal One",

@@ -1,13 +1,138 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
 
 import Provider, { type AdapterPayload } from "oidc-provider";
 import { DataSource } from "typeorm";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
 } from "../../typeorm/src/index.js";
+import {
+  createAuthAdapter,
+} from "../src/index.js";
+import { createOAuthClientRegistry } from "../src/oauth/client-registry.js";
+import { createOAuthFetchHandler } from "../src/oauth/fetch-handler.js";
+import { createOAuthOidcProvider } from "../src/oauth/protocol-handler.js";
+import { createOAuthSigningKeyService } from "../src/oauth/signing-keys.js";
+
+function codeChallenge(verifier: string) {
+  return createHash("sha256").update(verifier, "ascii").digest("base64url");
+}
+
+function authorizationRequest(
+  issuer: string,
+  clientId: string,
+  redirectUri: string,
+  resourceAudience: string,
+) {
+  const url = new URL(`${issuer.replace(/\/$/u, "")}/auth`);
+  const verifier = randomBytes(48).toString("base64url");
+  url.search = new URLSearchParams({
+    client_id: clientId,
+    code_challenge: codeChallenge(verifier),
+    code_challenge_method: "S256",
+    redirect_uri: redirectUri,
+    resource: resourceAudience,
+    response_type: "code",
+    scope: "openid api:read",
+  }).toString();
+  return new Request(url, { redirect: "manual" });
+}
+
+function clientCredentialsRequest(
+  issuer: string,
+  clientId: string,
+  clientSecret: string,
+  resourceAudience = liveAudience,
+) {
+  return new Request(new URL(`${issuer.replace(/\/$/u, "")}/token`), {
+    method: "POST",
+    headers: {
+      authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`)
+        .toString("base64")}`,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      resource: resourceAudience,
+      scope: "api:read",
+    }),
+  });
+}
+
+const liveAudience = "https://api-live.reserbase.test";
+const liveRedirectUri = "https://client-live.reserbase.test/callback";
+
+function liveProviderOptions(
+  dataSource: DataSource,
+  credentialProtectionKey: Uint8Array,
+  issuer = "https://auth-live.reserbase.test",
+) {
+  return {
+    accountClaims: async (principalId: string) => ({ sub: principalId }),
+    credentialProtectionKey,
+    dataSource,
+    issuer,
+    resourceAudience: liveAudience,
+    resourceScopes: ["api:read"],
+  } as const;
+}
+
+async function startProtocolHost(
+  createProtocol: (issuer: string) => Promise<Awaited<
+    ReturnType<typeof createOAuthOidcProvider>
+  >>,
+) {
+  let issuer: string | undefined;
+  let handle: ((request: Request) => Promise<Response>) | undefined;
+  const server = createServer((request, response) => {
+    if (handle === undefined || issuer === undefined) {
+      response.statusCode = 503;
+      response.end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+    request.on("end", () => {
+      const body = Buffer.concat(chunks);
+      const webRequest = new Request(`${issuer}${request.url ?? "/"}`, {
+        method: request.method,
+        headers: request.headers as HeadersInit,
+        ...(body.length === 0 ? {} : { body }),
+      });
+      void handle!(webRequest).then(async (webResponse) => {
+        response.statusCode = webResponse.status;
+        webResponse.headers.forEach((value, name) => {
+          response.setHeader(name, value);
+        });
+        response.end(Buffer.from(await webResponse.arrayBuffer()));
+      }).catch((error: unknown) => {
+        response.statusCode = 500;
+        response.end(error instanceof Error ? error.message : String(error));
+      });
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new TypeError("OAuth test server address is unavailable.");
+  }
+  issuer = `http://127.0.0.1:${address.port}`;
+  const protocol = await createProtocol(issuer);
+  handle = protocol.handle;
+  return Object.freeze({
+    issuer,
+    protocol,
+    close: () => new Promise<void>((resolve, reject) => {
+      server.close((error) => error === undefined ? resolve() : reject(error));
+    }),
+  });
+}
 
 describe("oidc-provider startup with shared TypeORM persistence", () => {
   let dataSource: DataSource;
@@ -181,5 +306,306 @@ describe("oidc-provider startup with shared TypeORM persistence", () => {
           uid: sessionUid,
         },
       });
+  });
+
+  test("applies a committed OAuth client creation to live authorization and token endpoints", async () => {
+    const host = await startProtocolHost((issuer) => createOAuthOidcProvider(
+      liveProviderOptions(dataSource, credentialProtectionKey, issuer),
+    ));
+    const management = createOAuthClientRegistry({
+      credentialProtectionKey,
+      dataSource,
+    });
+    const created = await management.register({
+      clientId: "live-created-client",
+      clientType: "CONFIDENTIAL",
+      redirectUris: [liveRedirectUri],
+      grantTypes: ["authorization_code", "client_credentials"],
+      scopes: ["openid", "api:read"],
+    });
+
+    try {
+      const authorization = await fetch(authorizationRequest(
+        host.issuer,
+        created.clientId,
+        liveRedirectUri,
+        liveAudience,
+      ));
+      const token = await fetch(clientCredentialsRequest(
+        host.issuer,
+        created.clientId,
+        created.clientSecret!,
+      ));
+
+      const tokenBody = await token.text();
+      expect.soft(authorization.status).toBe(303);
+      const location = authorization.headers.get("location");
+      expect.soft(location === null ? null : new URL(
+        location,
+        host.issuer,
+      ).href).toEqual(
+        expect.stringMatching(
+          new RegExp(
+            `^${host.issuer.replaceAll(".", "\\.")}\/interaction\/`,
+            "u",
+          ),
+        ),
+      );
+      expect.soft(token.status, tokenBody).toBe(200);
+    } finally {
+      await host.close();
+    }
+  }, 20_000);
+
+  test("serves protocol POST endpoints beneath an issuer mount path", async () => {
+    const origin = "https://auth-live.reserbase.test";
+    const issuer = `${origin}/oauth`;
+    const management = createOAuthClientRegistry({
+      credentialProtectionKey,
+      dataSource,
+    });
+    const created = await management.register({
+      clientId: "mounted-live-client",
+      clientType: "CONFIDENTIAL",
+      redirectUris: [],
+      grantTypes: ["client_credentials"],
+      scopes: ["api:read"],
+    });
+    const protocol = await createOAuthOidcProvider({
+      ...liveProviderOptions(dataSource, credentialProtectionKey, issuer),
+      publicOrigin: origin,
+      resourceAudience: `${origin}/api/reserbase/v1`,
+    });
+
+    const response = await protocol.handle(clientCredentialsRequest(
+      issuer,
+      created.clientId,
+      created.clientSecret!,
+      `${origin}/api/reserbase/v1`,
+    ));
+
+    const responseBody = await response.text();
+    expect(response.status, responseBody).toBe(200);
+    expect(
+      typeof (JSON.parse(responseBody) as Readonly<Record<string, unknown>>)
+        .access_token,
+    ).toBe("string");
+  });
+
+  test("applies a committed OAuth client revocation to live authorization and token endpoints", async () => {
+    const management = createOAuthClientRegistry({
+      credentialProtectionKey,
+      dataSource,
+    });
+    const created = await management.register({
+      clientId: "live-revoked-client",
+      clientType: "CONFIDENTIAL",
+      redirectUris: [liveRedirectUri],
+      grantTypes: ["authorization_code", "client_credentials"],
+      scopes: ["openid", "api:read"],
+    });
+    const host = await startProtocolHost((issuer) => createOAuthOidcProvider(
+      liveProviderOptions(dataSource, credentialProtectionKey, issuer),
+    ));
+
+    await expect(management.revoke(created.clientId)).resolves.toBe(true);
+    try {
+      const [authorization, token] = await Promise.all([
+        fetch(authorizationRequest(
+          host.issuer,
+          created.clientId,
+          liveRedirectUri,
+          liveAudience,
+        )),
+        fetch(clientCredentialsRequest(
+          host.issuer,
+          created.clientId,
+          created.clientSecret!,
+        )),
+      ]);
+
+      expect.soft(authorization.status).toBe(400);
+      expect.soft(token.status, await token.text()).toBe(401);
+    } finally {
+      await host.close();
+    }
+  }, 20_000);
+
+  test("publishes a committed signing-key rotation through the live JWKS endpoint", async () => {
+    const management = createOAuthSigningKeyService({
+      credentialProtectionKey,
+      dataSource,
+    });
+    const first = await management.rotate({ overlapSeconds: 900 });
+    const protocol = await createOAuthOidcProvider(
+      liveProviderOptions(dataSource, credentialProtectionKey),
+    );
+
+    const second = await management.rotate({ overlapSeconds: 900 });
+    const response = await protocol.handle(new Request(
+      "https://auth-live.reserbase.test/jwks",
+    ));
+    const jwks = await response.json() as Readonly<{
+      keys: readonly Readonly<{ kid?: string; d?: string }>[];
+    }>;
+
+    expect(response.status).toBe(200);
+    expect(jwks.keys.map(({ kid }) => kid)).toEqual([
+      second.keyId,
+      first.keyId,
+    ]);
+    expect(jwks.keys.every((key) => key.d === undefined)).toBe(true);
+  });
+
+  test("shares a bounded post-refresh snapshot across concurrent protocol requests", async () => {
+    const protocol = await createOAuthOidcProvider(
+      liveProviderOptions(dataSource, credentialProtectionKey),
+    );
+    const transaction = vi.spyOn(dataSource, "transaction");
+
+    const responses = await Promise.all(Array.from({ length: 12 }, () => (
+      protocol.handle(new Request(
+        "https://auth-live.reserbase.test/.well-known/openid-configuration",
+      ))
+    )));
+
+    expect(responses.every(({ status }) => status === 200)).toBe(true);
+    expect(transaction).toHaveBeenCalledTimes(2);
+
+    const unavailable = new Error("expected provider configuration failure");
+    transaction.mockRejectedValueOnce(unavailable);
+    const failed = await Promise.allSettled(Array.from({ length: 8 }, () => (
+      protocol.handle(new Request(
+        "https://auth-live.reserbase.test/.well-known/openid-configuration",
+      ))
+    )));
+    expect(failed).toEqual(Array.from({ length: 8 }, () => ({
+      status: "rejected",
+      reason: unavailable,
+    })));
+    expect(transaction).toHaveBeenCalledTimes(3);
+
+    await expect(protocol.handle(new Request(
+      "https://auth-live.reserbase.test/.well-known/openid-configuration",
+    ))).resolves.toMatchObject({ status: 200 });
+    expect(transaction).toHaveBeenCalledTimes(4);
+  });
+
+  test("accepts callback-only ServerResponse.end overloads", async () => {
+    const handle = createOAuthFetchHandler({
+      callback() {
+        return (_request, response) => {
+          response.statusCode = 204;
+          response.end(() => undefined);
+        };
+      },
+    } as Provider, "https://auth-live.reserbase.test");
+
+    const response = await handle(new Request(
+      "https://auth-live.reserbase.test/callback-only",
+    ));
+
+    expect(response.status).toBe(204);
+    await expect(response.text()).resolves.toBe("");
+  });
+
+  test("rejects an issuer outside the configured public origin during startup", async () => {
+    await expect(createOAuthOidcProvider({
+      ...liveProviderOptions(dataSource, credentialProtectionKey),
+      publicOrigin: "https://public.reserbase.test",
+    })).rejects.toThrow(
+      "OAUTH_ISSUER_PUBLIC_ORIGIN_MISMATCH",
+    );
+    await expect(createOAuthOidcProvider({
+      ...liveProviderOptions(dataSource, credentialProtectionKey),
+      publicOrigin: "https://auth-live.reserbase.test",
+      resourceAudience: "https://auth-live.reserbase.test:443/api",
+    })).rejects.toThrow("OAUTH_RESOURCE_AUDIENCE_INVALID");
+  });
+
+  test("rejects stale seeded public-client metadata before provider startup", async () => {
+    const clients = createOAuthClientRegistry({
+      credentialProtectionKey,
+      dataSource,
+    });
+    await clients.register({
+      clientId: "seeded-reference-public",
+      clientType: "PUBLIC",
+      redirectUris: ["http://localhost:3000/auth/callback"],
+      grantTypes: ["authorization_code", "refresh_token"],
+      scopes: ["openid", "offline_access", "profile", "api:read"],
+    });
+    const adapter = createAuthAdapter({
+      credentialProtectionKey,
+      dataSource,
+      issuer: "http://127.0.0.1:40123/api/reserbase/auth",
+      publicClients: [{
+        clientId: "seeded-reference-public",
+        redirectUris: ["http://127.0.0.1:40123/auth/callback"],
+      }],
+      publicOrigin: "http://127.0.0.1:40123",
+      resourceAudience: "http://127.0.0.1:40123/api/reserbase/v1",
+      resourceScopes: ["api:read"],
+    });
+
+    await expect(adapter.oauth.handle(new Request(
+      "http://127.0.0.1:40123/api/reserbase/auth/"
+        + ".well-known/openid-configuration",
+    ))).rejects.toThrow("OAUTH_PUBLIC_CLIENT_CONFIGURATION_MISMATCH");
+
+    await dataSource.getRepository("ReserbaseOAuthClient").update({
+      clientId: "seeded-reference-public",
+    }, {
+      redirectUris: JSON.stringify([
+        "http://127.0.0.1:40123/auth/callback",
+      ]),
+      updatedAt: new Date(),
+    });
+    await expect(adapter.oauth.handle(new Request(
+      "http://127.0.0.1:40123/api/reserbase/auth/"
+        + ".well-known/openid-configuration",
+    ))).resolves.toMatchObject({ status: 200 });
+  });
+
+  test("rejects client writes that exceed live provider limits", async () => {
+    const clients = createOAuthClientRegistry({
+      credentialProtectionKey,
+      dataSource,
+    });
+    await expect(clients.register({
+      clientId: "oversized-client",
+      clientType: "PUBLIC",
+      redirectUris: [`https://client.example.test/${"a".repeat(65_536)}`],
+      grantTypes: ["authorization_code"],
+      scopes: ["openid"],
+    })).rejects.toThrow(
+      "OAuth provider client configuration exceeds its limit.",
+    );
+
+    const now = new Date();
+    await dataSource.getRepository("ReserbaseOAuthClient").insert(
+      Array.from({ length: 1_024 }, (_, index) => ({
+        clientId: `bounded-client-${String(index).padStart(4, "0")}`,
+        clientType: "PUBLIC",
+        redirectUris: "[]",
+        grantTypes: JSON.stringify(["refresh_token"]),
+        scopes: JSON.stringify(["openid"]),
+        clientSecretHash: null,
+        protectedClientSecret: null,
+        protectionKeyId: null,
+        createdAt: now,
+        updatedAt: now,
+        revokedAt: null,
+      })),
+    );
+    await expect(clients.register({
+      clientId: "bounded-client-overflow",
+      clientType: "PUBLIC",
+      redirectUris: [],
+      grantTypes: ["refresh_token"],
+      scopes: ["openid"],
+    })).rejects.toThrow(
+      "OAuth provider client configuration exceeds its limit.",
+    );
   });
 });

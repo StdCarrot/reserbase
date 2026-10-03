@@ -22,28 +22,20 @@ export type {
   ResolvedDefaultSession,
 } from "./sessions/session-service.js";
 export {
-  createOAuthClientRegistry,
-  type OAuthClientRegistration,
-  type OAuthClientRegistry,
-} from "./oauth/client-registry.js";
-export {
-  createOAuthSigningKeyService,
-  type OAuthSigningKeyService,
-} from "./oauth/signing-keys.js";
+  createOAuthManagementStore,
+  type OAuthClientManagementStore,
+  type OAuthManagementStore,
+  type OAuthSigningKeyManagementStore,
+} from "./oauth/management-store.js";
 export {
   createExternalIdentityService,
   type ExternalIdentityService,
   type VerifiedExternalIdentity,
 } from "./oauth/external-identity.js";
 export {
-  createOAuthOidcProvider,
-  type CreateOAuthOidcProviderOptions,
-} from "./oauth/protocol-handler.js";
-export {
-  createOAuthInteractionController,
   type OAuthInteractionController,
   type OAuthInteractionDescription,
-} from "./oauth/interaction-controller.js";
+} from "./oauth/interaction-contract.js";
 export {
   SUPPORTED_OAUTH_GRANT_TYPES,
   UNSUPPORTED_OAUTH_GRANT_TYPES,

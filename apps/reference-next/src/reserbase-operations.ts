@@ -1,9 +1,8 @@
 import {
   createExternalIdentityService,
-  createOAuthClientRegistry,
   type DefaultIdentityService,
   type ExchangeCredentialService,
-  type OAuthSigningKeyService,
+  type OAuthManagementStore,
 } from "@reserbase/auth";
 import {
   resolveInheritedPolicy,
@@ -65,7 +64,7 @@ export interface ReferenceOperationCompositionConfig {
   readonly identity: DefaultIdentityService;
   initializeDataSource(): Promise<DataSource>;
   resolveExchangeCredentials(): Promise<ExchangeCredentialService>;
-  resolveSigningKeys(): Promise<OAuthSigningKeyService>;
+  resolveOAuthManagement(): Promise<OAuthManagementStore>;
 }
 
 export function requireReferenceOperationBindings(
@@ -255,6 +254,7 @@ function createReferenceOperationFamilyComposer(
   const resolveOAuth = retryableSingleFlight(async () => {
     const dataSource = await requireInitializedDataSource(config);
     const system = await resolveSystemFoundation();
+    const oauthManagement = await config.resolveOAuthManagement();
     return createOAuthManagementOperationServices({
       audit: system.audit,
       externalIdentities: createExternalIdentityManagement(
@@ -262,11 +262,8 @@ function createReferenceOperationFamilyComposer(
         config.credentialProtectionKey,
       ),
       mutationExecutor: system.mutationExecutor,
-      oauthClients: createOAuthClientRegistry({
-        credentialProtectionKey: config.credentialProtectionKey,
-        dataSource,
-      }),
-      signingKeys: lazyResolvedService(config.resolveSigningKeys),
+      oauthClients: oauthManagement.oauthClients,
+      signingKeys: oauthManagement.signingKeys,
     });
   });
   const resolveCredentials = retryableSingleFlight(async () => {
@@ -452,7 +449,7 @@ export function createReferenceOperationServices(
     || config.identity === null
     || typeof config.initializeDataSource !== "function"
     || typeof config.resolveExchangeCredentials !== "function"
-    || typeof config.resolveSigningKeys !== "function"
+    || typeof config.resolveOAuthManagement !== "function"
   ) {
     throw new TypeError("Reference operation composition is invalid.");
   }

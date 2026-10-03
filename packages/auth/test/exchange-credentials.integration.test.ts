@@ -15,9 +15,9 @@ import {
 import {
   createAuthAdapter,
   createExchangeCredentialService,
-  createOAuthSigningKeyService,
   type ExchangeCredentialAuditEvent,
 } from "../src/index.js";
+import { createOAuthSigningKeyService } from "../src/oauth/signing-keys.js";
 
 function decodeJwt(value: string) {
   const [header, payload, signature, extra] = value.split(".");
@@ -105,10 +105,10 @@ describe("exchange and CalDAV credentials", () => {
           },
         },
         credentialProtectionKey,
+        dataSource,
         issuer: "https://auth.reserbase.test",
         permissionVersion: async () => 7,
         repository: createTypeOrmExchangeCredentialRepository(dataSource),
-        signingKeys,
       }),
       signingKeys,
     };

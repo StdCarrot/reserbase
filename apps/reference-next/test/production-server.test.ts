@@ -1,17 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
-import {
-  createServer as createHttpServer,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
   createDefaultIdentityService,
-  createOAuthOidcProvider,
-  createOAuthSigningKeyService,
+  createOAuthManagementStore,
 } from "@reserbase/auth";
 import { createAdminPublicClient } from "@reserbase/admin";
 import { requireOrganizationContext } from "@reserbase/core";
@@ -172,9 +167,22 @@ async function stopProductionServer(
 async function startProductionServer(
   environment: Readonly<Record<string, string | undefined>> = {},
 ) {
+  const reservation = createNetServer();
+  await new Promise<void>((resolve, reject) => {
+    reservation.once("error", reject);
+    reservation.listen(0, "127.0.0.1", resolve);
+  });
+  const address = reservation.address();
+  await new Promise<void>((resolve, reject) => reservation.close((error) => (
+    error === undefined ? resolve() : reject(error)
+  )));
+  if (address === null || typeof address === "string") {
+    throw new TypeError("Production server port reservation failed.");
+  }
+  const origin = `http://127.0.0.1:${address.port}`;
   const child = spawn(
     "pnpm",
-    ["start", "--hostname", "127.0.0.1", "--port", "0"],
+    ["start", "--hostname", "127.0.0.1", "--port", String(address.port)],
     {
       cwd: new URL("..", import.meta.url),
       detached: process.platform !== "win32",
@@ -182,6 +190,7 @@ async function startProductionServer(
         ...process.env,
         ...environment,
         NEXT_TELEMETRY_DISABLED: "1",
+        RESERBASE_PUBLIC_ORIGIN: origin,
       },
       stdio: "pipe",
     },
@@ -195,63 +204,25 @@ async function startProductionServer(
   child.stderr.on("data", capture);
 
   try {
-    const origin = await waitForOrigin(child, exited, output);
+    const listeningOrigin = await waitForOrigin(child, exited, output);
+    if (listeningOrigin !== origin) {
+      throw new Error("Next.js listening origin did not match its reservation.");
+    }
+    const readiness = await fetch(`${origin}/api/reserbase/health`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!readiness.ok) {
+      await readiness.body?.cancel();
+      throw new Error(
+        `Reference readiness returned HTTP ${readiness.status}.\n${output.value}`,
+      );
+    }
+    await readiness.body?.cancel();
     return { child, exited, origin, output };
   } catch (error) {
     await stopProductionServer(child, exited);
     throw error;
   }
-}
-
-async function startOAuthIntegrationHost(
-  dataSource: DataSource,
-  credentialProtectionKey: Uint8Array,
-) {
-  let handle: (request: IncomingMessage, response: ServerResponse) => void = (
-    _request,
-    response,
-  ) => {
-    response.statusCode = 503;
-    response.end();
-  };
-  const server = createHttpServer((request, response) => {
-    Promise.resolve(handle(request, response)).catch(() => {
-      response.statusCode = 500;
-      response.end();
-    });
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-  const close = () => new Promise<void>((resolve, reject) => {
-    server.close((error) => error === undefined ? resolve() : reject(error));
-  });
-  const address = server.address();
-  if (address === null || typeof address === "string") {
-    await close();
-    throw new TypeError("OAuth integration host address is unavailable.");
-  }
-  const origin = `http://127.0.0.1:${address.port}`;
-  let provider: Awaited<ReturnType<typeof createOAuthOidcProvider>>;
-  try {
-    provider = await createOAuthOidcProvider({
-      accountClaims: async (principalId) => Object.freeze({ sub: principalId }),
-      credentialProtectionKey,
-      dataSource,
-      issuer: origin,
-      resourceAudience: `${origin}/api/reserbase/v1`,
-      resourceScopes: ["api:read"],
-    });
-  } catch (error) {
-    await close();
-    throw error;
-  }
-  handle = provider.provider.callback();
-  return Object.freeze({
-    origin,
-    close,
-  });
 }
 
 function stage4DataSource(databasePath: string) {
@@ -346,11 +317,11 @@ async function seedStage4ProtocolDatabase(
       state: "ACTIVE",
       visibility: "ORGANIZATION",
     });
-    const signingKeys = createOAuthSigningKeyService({
+    const oauthManagement = createOAuthManagementStore({
       credentialProtectionKey,
       dataSource,
     });
-    await signingKeys.rotate({ overlapSeconds: 15 * 60 });
+    await oauthManagement.signingKeys.rotate({ overlapSeconds: 15 * 60 });
     const identity = createDefaultIdentityService({
       credentialProtectionKey,
       dataSource,
@@ -504,6 +475,83 @@ describe("production process lifecycle", () => {
 });
 
 describe("production Next.js server", () => {
+  test("derives discovery, PKCE, audience, and redirect from its assigned origin", async () => {
+    const production = await startProductionServer();
+    const issuer = `${production.origin}/api/reserbase/auth`;
+    const audience = `${production.origin}/api/reserbase/v1`;
+    const redirectUri = `${production.origin}/auth/callback`;
+
+    try {
+      const discoveryResponse = await fetch(
+        `${issuer}/.well-known/openid-configuration`,
+        { signal: AbortSignal.timeout(10_000) },
+      );
+      const discoveryBody = await discoveryResponse.text();
+      expect(
+        discoveryResponse.status,
+        `${discoveryBody}\n${production.output.value}`,
+      ).toBe(200);
+      expect(JSON.parse(discoveryBody)).toMatchObject({
+        authorization_endpoint: `${issuer}/auth`,
+        issuer,
+        jwks_uri: `${issuer}/jwks`,
+        token_endpoint: `${issuer}/token`,
+        userinfo_endpoint: `${issuer}/me`,
+      });
+
+      const authorization = new URL(`${issuer}/auth`);
+      authorization.searchParams.set(
+        "client_id",
+        "reserbase-reference-public",
+      );
+      authorization.searchParams.set("code_challenge", "A".repeat(43));
+      authorization.searchParams.set("code_challenge_method", "S256");
+      authorization.searchParams.set("redirect_uri", redirectUri);
+      authorization.searchParams.set("resource", audience);
+      authorization.searchParams.set("response_type", "code");
+      authorization.searchParams.set("scope", "openid api:read");
+      const authorizationResponse = await fetch(authorization, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(10_000),
+      });
+      expect(
+        authorizationResponse.status,
+        await authorizationResponse.text(),
+      ).toBe(303);
+      const interactionLocation = authorizationResponse.headers.get("location");
+      expect(interactionLocation === null
+        ? null
+        : new URL(interactionLocation, issuer).href).toMatch(
+        new RegExp(
+          `^${issuer.replaceAll(".", "\\.")}/interactions/consent\\?interaction=`,
+          "u",
+        ),
+      );
+    } finally {
+      await stopProductionServer(production.child, production.exited);
+    }
+  }, 45_000);
+
+  test("fails startup when an explicit issuer disagrees with the public origin", async () => {
+    const failure = await startProductionServer({
+      RESERBASE_AUTH_ISSUER:
+        "http://127.0.0.1:43118/api/reserbase/auth",
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain(
+      "Reference readiness returned HTTP 500",
+    );
+    expect((failure as Error).message).toContain(
+      "Failed to prepare server TypeError: An error occurred while loading instrumentation hook",
+    );
+    expect((failure as Error).message).toContain(
+      "REFERENCE_AUTH_ISSUER_MISMATCH: The reference auth issuer must match the configured public origin.",
+    );
+  }, 45_000);
+
   test("serves DAV, REST health, and the ordinary page from one embedded host", async () => {
     const production = await startProductionServer();
 
@@ -754,43 +802,30 @@ describe("production Next.js server", () => {
         await errorResponse.text(),
         issuedRawSecrets,
       );
-      const oauthDataSource = stage4DataSource(databasePath);
-      await oauthDataSource.initialize();
-      try {
-        const oauthHost = await startOAuthIntegrationHost(
-          oauthDataSource,
-          credentialProtectionKey,
-        );
-        try {
-          const oauthTokenResponse = await fetch(
-            `${oauthHost.origin}/token`,
-            {
-              method: "POST",
-              headers: {
-                authorization: `Basic ${Buffer.from(
-                  `${oauthClient.resource.clientId}:${oauthClientSecret}`,
-                ).toString("base64")}`,
-                "content-type": "application/x-www-form-urlencoded",
-              },
-              body: new URLSearchParams({
-                grant_type: "client_credentials",
-                scope: "api:read",
-              }),
-              signal: AbortSignal.timeout(5_000),
-            },
-          );
-          const oauthTokenBody = await oauthTokenResponse.text();
-          expect(oauthTokenResponse.status, oauthTokenBody).toBe(200);
-          expect(JSON.parse(oauthTokenBody)).toMatchObject({
-            access_token: expect.any(String),
-            token_type: "Bearer",
-          });
-        } finally {
-          await oauthHost.close();
-        }
-      } finally {
-        await oauthDataSource.destroy();
-      }
+      const oauthTokenResponse = await fetch(
+        `${production.origin}/api/reserbase/auth/token`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Basic ${Buffer.from(
+              `${oauthClient.resource.clientId}:${oauthClientSecret}`,
+            ).toString("base64")}`,
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams({
+            grant_type: "client_credentials",
+            resource: `${production.origin}/api/reserbase/v1`,
+            scope: "api:read",
+          }),
+          signal: AbortSignal.timeout(5_000),
+        },
+      );
+      const oauthTokenBody = await oauthTokenResponse.text();
+      expect(oauthTokenResponse.status, oauthTokenBody).toBe(200);
+      expect(JSON.parse(oauthTokenBody)).toMatchObject({
+        access_token: expect.any(String),
+        token_type: "Bearer",
+      });
       const basePath = "/reserbase/dav";
       const collectionPath = `${basePath}/calendars/${
         credentials.principalId

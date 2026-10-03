@@ -1,4 +1,5 @@
 import {
+  createHash,
   generateKeyPairSync,
   randomUUID,
 } from "node:crypto";
@@ -18,6 +19,7 @@ import {
 } from "./management-page.js";
 
 const oauthSigningKeyEntityName = "ReserbaseOAuthSigningKey";
+const maximumProviderSigningKeys = 64;
 
 type OAuthSigningKeyRow = {
   keyId: string;
@@ -60,6 +62,25 @@ function parseJwk(value: string) {
   }
 }
 
+function requirePrivateSigningJwk(value: JWK, keyId: string) {
+  if (
+    value.alg !== "ES256"
+    || value.crv !== "P-256"
+    || value.kty !== "EC"
+    || value.use !== "sig"
+    || value.kid !== keyId
+    || typeof value.d !== "string"
+    || value.d.length === 0
+    || typeof value.x !== "string"
+    || value.x.length === 0
+    || typeof value.y !== "string"
+    || value.y.length === 0
+  ) {
+    throw new TypeError("Stored OAuth signing key is invalid.");
+  }
+  return Object.freeze({ ...value });
+}
+
 function publicJwk(jwk: JWK): JWK {
   const {
     d: _d,
@@ -74,6 +95,24 @@ function publicJwk(jwk: JWK): JWK {
   return publicFields;
 }
 
+function createSigningKeyMaterial() {
+  const keyId = randomUUID();
+  const { privateKey } = generateKeyPairSync("ec", {
+    namedCurve: "P-256",
+  });
+  const privateJwk = {
+    ...privateKey.export({ format: "jwk" }),
+    alg: "ES256",
+    kid: keyId,
+    use: "sig",
+  } satisfies JWK;
+  return Object.freeze({
+    keyId,
+    privateJwk,
+    publicValue: publicJwk(privateJwk),
+  });
+}
+
 export function createOAuthSigningKeyService(options: Readonly<{
   credentialProtectionKey: Uint8Array;
   dataSource: DataSource;
@@ -82,15 +121,16 @@ export function createOAuthSigningKeyService(options: Readonly<{
     options.credentialProtectionKey,
   );
 
-  async function activeRows() {
-    const now = await databaseTime(options.dataSource.manager);
-    const rows = await options.dataSource.getRepository<OAuthSigningKeyRow>(
+  async function activeRows(manager = options.dataSource.manager) {
+    const now = await databaseTime(manager);
+    const rows = await manager.getRepository<OAuthSigningKeyRow>(
       oauthSigningKeyEntityName,
     ).find({
       where: { revokedAt: IsNull() },
       order: { activatedAt: "DESC", keyId: "ASC" },
+      take: maximumProviderSigningKeys + 1,
     });
-    return rows.filter((row) => (
+    const active = rows.filter((row) => (
       row.retireAfter === null
       || new Date(row.retireAfter).getTime() > now.getTime()
     )).sort((left, right) => {
@@ -98,6 +138,84 @@ export function createOAuthSigningKeyService(options: Readonly<{
       if (left.retireAfter !== null && right.retireAfter === null) return 1;
       return new Date(right.activatedAt).getTime()
         - new Date(left.activatedAt).getTime();
+    });
+    if (active.length > maximumProviderSigningKeys) {
+      throw new TypeError(
+        "OAuth provider signing-key configuration exceeds its limit.",
+      );
+    }
+    return active;
+  }
+
+  function providerJwk(row: OAuthSigningKeyRow) {
+    const plaintext = unprotectCredential(
+      protection,
+      "oauth-signing-key",
+      row.keyId,
+      row.protectionKeyId,
+      row.protectedPrivateJwk,
+    );
+    try {
+      const privateValue = requirePrivateSigningJwk(
+        parseJwk(plaintext.toString("utf8")),
+        row.keyId,
+      );
+      const storedPublic = publicJwk(parseJwk(row.publicJwk));
+      if (
+        JSON.stringify(publicJwk(privateValue))
+        !== JSON.stringify(storedPublic)
+      ) {
+        throw new TypeError("Stored OAuth signing key pair is invalid.");
+      }
+      return privateValue;
+    } finally {
+      plaintext.fill(0);
+    }
+  }
+
+  async function loadProviderSnapshot(
+    manager = options.dataSource.manager,
+  ) {
+    const rows = await activeRows(manager);
+    const keys = Object.freeze(rows.map(providerJwk));
+    const version = createHash("sha256")
+      .update("reserbase/oauth-provider-signing-keys/v1\0", "utf8")
+      .update(JSON.stringify(rows.map((row) => Object.freeze({
+        activatedAt: new Date(row.activatedAt).toISOString(),
+        keyId: row.keyId,
+        publicJwk: row.publicJwk,
+        retireAfter: row.retireAfter === null
+          ? null
+          : new Date(row.retireAfter).toISOString(),
+      }))), "utf8")
+      .digest("hex");
+    return Object.freeze({
+      jwks: Object.freeze({ keys }),
+      version,
+    });
+  }
+
+  async function insertSigningKey(
+    manager: EntityManager,
+    material: ReturnType<typeof createSigningKeyMaterial>,
+    now: Date,
+  ) {
+    await manager.getRepository<OAuthSigningKeyRow>(
+      oauthSigningKeyEntityName,
+    ).insert({
+      keyId: material.keyId,
+      publicJwk: JSON.stringify(material.publicValue),
+      protectedPrivateJwk: protectCredential(
+        protection,
+        "oauth-signing-key",
+        material.keyId,
+        Buffer.from(JSON.stringify(material.privateJwk), "utf8"),
+      ),
+      protectionKeyId: protection.protectionKeyId,
+      createdAt: now,
+      activatedAt: now,
+      retireAfter: null,
+      revokedAt: null,
     });
   }
 
@@ -137,18 +255,8 @@ export function createOAuthSigningKeyService(options: Readonly<{
       ) {
         throw new TypeError("Signing-key overlap is invalid.");
       }
-      const keyId = randomUUID();
-      const { privateKey } = generateKeyPairSync("ec", {
-        namedCurve: "P-256",
-      });
-      const privateJwk = {
-        ...privateKey.export({ format: "jwk" }),
-        alg: "ES256",
-        kid: keyId,
-        use: "sig",
-      } satisfies JWK;
-      const publicValue = publicJwk(privateJwk);
-      await options.dataSource.transaction(async (manager) => {
+      const material = createSigningKeyMaterial();
+      await options.dataSource.transaction("SERIALIZABLE", async (manager) => {
         const now = await databaseTime(manager);
         const retireAfter = new Date(
           now.getTime() + (input.overlapSeconds * 1_000),
@@ -156,52 +264,66 @@ export function createOAuthSigningKeyService(options: Readonly<{
         const repository = manager.getRepository<OAuthSigningKeyRow>(
           oauthSigningKeyEntityName,
         );
+        if ((await activeRows(manager)).length >= maximumProviderSigningKeys) {
+          throw new TypeError(
+            "OAuth provider signing-key configuration exceeds its limit.",
+          );
+        }
         await repository.update(
           { retireAfter: IsNull(), revokedAt: IsNull() },
           { retireAfter },
         );
-        await repository.insert({
-          keyId,
-          publicJwk: JSON.stringify(publicValue),
-          protectedPrivateJwk: protectCredential(
-            protection,
-            "oauth-signing-key",
-            keyId,
-            Buffer.from(JSON.stringify(privateJwk), "utf8"),
-          ),
-          protectionKeyId: protection.protectionKeyId,
-          createdAt: now,
-          activatedAt: now,
-          retireAfter: null,
-          revokedAt: null,
-        });
+        await insertSigningKey(manager, material, now);
       });
-      return Object.freeze({ keyId });
+      return Object.freeze({ keyId: material.keyId });
     },
 
-    async loadProviderJwks(): Promise<JWKS> {
-      const rows = await activeRows();
-      return Object.freeze({
-        keys: rows.map((row) => {
-          const plaintext = unprotectCredential(
-            protection,
-            "oauth-signing-key",
-            row.keyId,
-            row.protectionKeyId,
-            row.protectedPrivateJwk,
+    async ensureProviderSigningKey() {
+      let lastError: unknown;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const material = createSigningKeyMaterial();
+        try {
+          return await options.dataSource.transaction(
+            "SERIALIZABLE",
+            async (manager) => {
+              const existing = (await activeRows(manager))[0];
+              if (existing !== undefined) {
+                return Object.freeze({ keyId: existing.keyId });
+              }
+              const now = await databaseTime(manager);
+              await insertSigningKey(manager, material, now);
+              return Object.freeze({ keyId: material.keyId });
+            },
           );
-          const jwk = parseJwk(plaintext.toString("utf8"));
-          plaintext.fill(0);
-          return jwk;
-        }),
-      });
+        } catch (error) {
+          lastError = error;
+          const existing = (await activeRows())[0];
+          if (existing !== undefined) {
+            return Object.freeze({ keyId: existing.keyId });
+          }
+        }
+      }
+      throw lastError;
     },
 
-    async loadPublicJwks(): Promise<JWKS> {
-      const rows = await activeRows();
-      return Object.freeze({
-        keys: rows.map((row) => publicJwk(parseJwk(row.publicJwk))),
-      });
+    loadProviderSnapshot,
+
+    async loadProviderJwks(
+      manager = options.dataSource.manager,
+    ): Promise<JWKS> {
+      const snapshot = await loadProviderSnapshot(manager);
+      const keys = snapshot.jwks.keys.map((key) => ({ ...key }));
+      Object.freeze(keys);
+      return Object.freeze({ keys });
+    },
+
+    async loadPublicJwks(manager = options.dataSource.manager): Promise<JWKS> {
+      const rows = await activeRows(manager);
+      const keys = rows.map((row) => Object.freeze(
+        publicJwk(parseJwk(row.publicJwk)),
+      ));
+      Object.freeze(keys);
+      return Object.freeze({ keys });
     },
 
     async revoke(keyId: string) {

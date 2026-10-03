@@ -14,10 +14,7 @@ import {
 import {
   createOAuthOidcProvider,
 } from "./oauth/protocol-handler.js";
-import type { OAuthInteractionController } from "./oauth/interaction-controller.js";
-import {
-  createOAuthSigningKeyService,
-} from "./oauth/signing-keys.js";
+import type { OAuthInteractionController } from "./oauth/interaction-contract.js";
 import { createTypeormOidcAdapter } from "./typeorm-oidc-adapter.js";
 import { verifyBearerAccessToken } from "./credentials/token-exchange.js";
 
@@ -30,6 +27,7 @@ export interface CreateAuthAdapterOptions {
   readonly dataSource: DataSource;
   readonly credentialProtectionKey: Uint8Array;
   readonly issuer: string;
+  readonly publicOrigin?: string;
   readonly publicClients: readonly PublicAuthClient[];
   readonly resourceAudience?: string;
   readonly resourceScopes?: readonly string[];
@@ -94,20 +92,88 @@ function scopeAllows(permissionId: string, scopes: readonly string[]) {
   );
 }
 
+function sameStringSet(
+  left: readonly string[] | undefined,
+  right: readonly string[],
+) {
+  if (left === undefined) return false;
+  const leftSet = new Set(left);
+  const rightSet = new Set(right);
+  return leftSet.size === left.length
+    && rightSet.size === right.length
+    && leftSet.size === rightSet.size
+    && [...rightSet].every((value) => leftSet.has(value));
+}
+
+function requireSeededPublicClient(
+  registered: Awaited<ReturnType<
+    ReturnType<typeof createOAuthClientRegistry>["loadProviderClients"]
+  >>[number],
+  expected: PublicAuthClient,
+  resourceScopes: readonly string[],
+) {
+  const expectedScopes = [
+    "openid",
+    "offline_access",
+    "profile",
+    ...resourceScopes,
+  ];
+  if (
+    registered.token_endpoint_auth_method !== "none"
+    || registered.client_secret !== undefined
+    || !sameStringSet(registered.redirect_uris, expected.redirectUris)
+    || !sameStringSet(
+      registered.grant_types,
+      ["authorization_code", "refresh_token"],
+    )
+    || !sameStringSet(registered.response_types, ["code"])
+    || !sameStringSet(registered.scope?.split(" ").filter(Boolean), expectedScopes)
+  ) {
+    throw new TypeError(
+      "OAUTH_PUBLIC_CLIENT_CONFIGURATION_MISMATCH: Seeded OAuth public client configuration does not match the configured public client.",
+    );
+  }
+}
+
 export function createAuthAdapter(
   options: CreateAuthAdapterOptions,
 ): DefaultAuthAdapter {
-  const identity = createDefaultIdentityService(options);
-  const signingKeys = createOAuthSigningKeyService(options);
+  const credentialProtectionKey = Uint8Array.from(
+    options.credentialProtectionKey,
+  );
+  const dataSource = options.dataSource;
+  const issuer = options.issuer;
+  const permissionVersion = options.permissionVersion;
+  const publicClients = Object.freeze(options.publicClients.map((client) => (
+    Object.freeze({
+      clientId: client.clientId,
+      redirectUris: Object.freeze([...client.redirectUris]),
+    })
+  )));
+  const publicOrigin = options.publicOrigin;
   const resourceAudience = options.resourceAudience
-    ?? new URL("/api/reserbase/v1", options.issuer).href;
+    ?? new URL("/api/reserbase/v1", issuer).href;
+  const resourceScopes = Object.freeze([
+    ...(options.resourceScopes ?? ["api:read"]),
+  ]);
+  const stableOptions = Object.freeze({
+    credentialProtectionKey,
+    dataSource,
+    issuer,
+    ...(permissionVersion === undefined ? {} : { permissionVersion }),
+    publicClients,
+    ...(publicOrigin === undefined ? {} : { publicOrigin }),
+    resourceAudience,
+    resourceScopes,
+  });
+  const identity = createDefaultIdentityService(stableOptions);
   const resolvePermissions = async (
     principalId: string,
     organizationId: string | undefined,
     scopes?: readonly string[],
   ) => {
     if (organizationId === undefined) return Object.freeze([]);
-    const membership = await options.dataSource
+    const membership = await dataSource
       .getRepository("ReserbaseMembership")
       .findOneBy({
         organizationId,
@@ -131,32 +197,38 @@ export function createAuthAdapter(
       .map((permissionId) => Object.freeze({ permissionId })));
   };
   let oauthProvider: ReturnType<typeof createOAuthOidcProvider> | undefined;
-  const resolveOAuthProvider = () => (
-    oauthProvider ??= (async () => {
-      const clients = createOAuthClientRegistry(options);
-      const registered = await clients.loadProviderClients();
-      for (const client of options.publicClients) {
-        if (!registered.some(({ client_id: clientId }) => (
-          clientId === client.clientId
-        ))) {
-          await clients.register({
-            clientId: client.clientId,
-            clientType: "PUBLIC",
-            redirectUris: client.redirectUris,
-            grantTypes: ["authorization_code", "refresh_token"],
-            scopes: [
-              "openid",
-              "offline_access",
-              "profile",
-              ...(options.resourceScopes ?? ["api:read"]),
-            ],
-          });
-        }
+  const initializeOAuthProvider = async () => {
+      const clients = createOAuthClientRegistry(stableOptions);
+      for (const client of publicClients) {
+        await clients.ensurePublicClient({
+          clientId: client.clientId,
+          clientType: "PUBLIC",
+          redirectUris: client.redirectUris,
+          grantTypes: ["authorization_code", "refresh_token"],
+          scopes: [
+            "openid",
+            "offline_access",
+            "profile",
+            ...resourceScopes,
+          ],
+        });
       }
-      const issuerPath = new URL(options.issuer).pathname.replace(/\/$/u, "");
+      const registered = await clients.loadProviderClients();
+      for (const client of publicClients) {
+        const existing = registered.find(({ client_id: clientId }) => (
+          clientId === client.clientId
+        ));
+        if (existing === undefined) {
+          throw new TypeError(
+            "OAUTH_PUBLIC_CLIENT_CONFIGURATION_MISMATCH: Seeded OAuth public client is unavailable.",
+          );
+        }
+        requireSeededPublicClient(existing, client, resourceScopes);
+      }
+      const issuerPath = new URL(issuer).pathname.replace(/\/$/u, "");
       return createOAuthOidcProvider({
         accountClaims: async (principalId) => {
-          const principal = await options.dataSource
+          const principal = await dataSource
             .getRepository("ReserbasePrincipal")
             .findOneBy({ principalId });
           if (principal === null) {
@@ -168,19 +240,29 @@ export function createAuthAdapter(
             permission_version: 0,
           };
         },
-        credentialProtectionKey: options.credentialProtectionKey,
-        dataSource: options.dataSource,
-        issuer: options.issuer,
+        credentialProtectionKey,
+        dataSource,
+        issuer,
         interactionPath: `${issuerPath}/interactions/consent`,
-        resourceAudience: options.resourceAudience
-          ?? resourceAudience,
-        resourceScopes: options.resourceScopes ?? ["api:read"],
+        ...(publicOrigin === undefined
+          ? {}
+          : { publicOrigin }),
+        resourceAudience,
+        resourceScopes,
       });
-    })()
-  );
+  };
+  const resolveOAuthProvider = () => {
+    if (oauthProvider !== undefined) return oauthProvider;
+    const pending = initializeOAuthProvider();
+    oauthProvider = pending;
+    void pending.catch(() => {
+      if (oauthProvider === pending) oauthProvider = undefined;
+    });
+    return pending;
+  };
   const oauth = Object.freeze({
     async handle(request: Request) {
-      if (!options.dataSource.isInitialized) {
+      if (!dataSource.isInitialized) {
         throw new TypeError(
           "The OAuth protocol DataSource must be initialized.",
         );
@@ -213,8 +295,8 @@ export function createAuthAdapter(
       if (token !== undefined) {
         const session = await identity.resolveSession({ token });
         if (session !== undefined) {
-          if (options.permissionVersion !== undefined) {
-            const currentPermissionVersion = await options.permissionVersion({
+          if (permissionVersion !== undefined) {
+            const currentPermissionVersion = await permissionVersion({
               ...(session.organizationId === undefined
                 ? {}
                 : { organizationId: session.organizationId }),
@@ -248,11 +330,12 @@ export function createAuthAdapter(
         try {
           const resolved = await verifyBearerAccessToken(bearer, {
             audience: resourceAudience,
-            issuer: options.issuer,
-            ...(options.permissionVersion === undefined
+            credentialProtectionKey,
+            dataSource,
+            issuer,
+            ...(permissionVersion === undefined
               ? {}
-              : { permissionVersion: options.permissionVersion }),
-            signingKeys,
+              : { permissionVersion }),
           });
           return {
             principal: {
@@ -286,8 +369,8 @@ export function createAuthAdapter(
     async revokeSession({ sessionId }: RevokeSessionInput) {
       await identity.revokeSession({ sessionId });
       await createTypeormOidcAdapter(
-        options.dataSource,
-        options.credentialProtectionKey,
+        dataSource,
+        credentialProtectionKey,
       )("Session").destroy(sessionId);
     },
   } satisfies DefaultAuthAdapter);

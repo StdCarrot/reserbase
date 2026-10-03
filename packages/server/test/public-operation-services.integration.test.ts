@@ -2,8 +2,7 @@ import {
   createDefaultIdentityService,
   createExchangeCredentialService,
   createExternalIdentityService,
-  createOAuthClientRegistry,
-  createOAuthSigningKeyService,
+  createOAuthManagementStore,
 } from "@reserbase/auth";
 import {
   createApplicationResult,
@@ -273,11 +272,7 @@ describe("HTTP-neutral public operation services", () => {
         identity: defaultIdentity,
         mutationExecutor: systemExecutor,
       });
-      const oauthClients = createOAuthClientRegistry({
-        credentialProtectionKey,
-        dataSource,
-      });
-      const signingKeys = createOAuthSigningKeyService({
+      const oauthManagement = createOAuthManagementStore({
         credentialProtectionKey,
         dataSource,
       });
@@ -288,18 +283,18 @@ describe("HTTP-neutral public operation services", () => {
       const oauth = createOAuthManagementOperationServices({
         audit: systemAudit,
         mutationExecutor: systemExecutor,
-        oauthClients,
-        signingKeys,
+        oauthClients: oauthManagement.oauthClients,
+        signingKeys: oauthManagement.signingKeys,
         externalIdentities: externalIdentityService,
       });
-      await signingKeys.rotate({ overlapSeconds: 900 });
+      await oauthManagement.signingKeys.rotate({ overlapSeconds: 900 });
       const exchangeCredentials = createExchangeCredentialService({
         audience: "https://example.test/api/reserbase/v1",
         credentialProtectionKey,
+        dataSource,
         issuer: "https://example.test/api/reserbase/auth",
         permissionVersion: async () => 0,
         repository: createTypeOrmExchangeCredentialRepository(dataSource),
-        signingKeys,
       });
       const credentials = createCredentialOperationServices({
         audit: createTypeOrmAuditRepository(dataSource),

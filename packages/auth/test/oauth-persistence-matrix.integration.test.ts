@@ -11,9 +11,9 @@ import { createPublicCursorQuery } from "@reserbase/core";
 
 import {
   createExternalIdentityService,
-  createOAuthClientRegistry,
-  createOAuthSigningKeyService,
 } from "../src/index.js";
+import { createOAuthClientRegistry } from "../src/oauth/client-registry.js";
+import { createOAuthSigningKeyService } from "../src/oauth/signing-keys.js";
 import { createTypeormOidcAdapter } from "../src/typeorm-oidc-adapter.js";
 
 type MatrixDialect = "postgres" | "mysql" | "sqlite";

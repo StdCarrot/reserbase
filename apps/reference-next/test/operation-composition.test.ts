@@ -314,8 +314,8 @@ describe("reference public operation composition", () => {
     const resolveExchangeCredentials = vi.fn(async () => {
       throw new Error("exchange credentials must remain unresolved");
     });
-    const resolveSigningKeys = vi.fn(async () => {
-      throw new Error("signing keys must remain unresolved");
+    const resolveOAuthManagement = vi.fn(async () => {
+      throw new Error("OAuth management must remain unresolved");
     });
     const operations = createReferenceOperationServices({
       credentialProtectionKey,
@@ -328,7 +328,7 @@ describe("reference public operation composition", () => {
         return dataSource;
       },
       resolveExchangeCredentials,
-      resolveSigningKeys,
+      resolveOAuthManagement,
     });
     const requestContext = context({
       permissionIds: CORE_PUBLIC_PERMISSION_IDS,
@@ -398,7 +398,7 @@ describe("reference public operation composition", () => {
         );
       }
       expect(resolveExchangeCredentials).not.toHaveBeenCalled();
-      expect(resolveSigningKeys).not.toHaveBeenCalled();
+      expect(resolveOAuthManagement).not.toHaveBeenCalled();
 
       getRepository.mockClear();
       await expect(operations["resource.list"]({
@@ -418,7 +418,7 @@ describe("reference public operation composition", () => {
         expect(catalogRepositories).not.toContain(unrelatedRepository);
       }
       expect(resolveExchangeCredentials).not.toHaveBeenCalled();
-      expect(resolveSigningKeys).not.toHaveBeenCalled();
+      expect(resolveOAuthManagement).not.toHaveBeenCalled();
     } finally {
       getRepository.mockRestore();
       await destroyReferenceDataSource();

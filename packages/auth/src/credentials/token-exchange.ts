@@ -8,6 +8,7 @@ import {
 } from "node:crypto";
 
 import type { JWK, JWKS } from "oidc-provider";
+import type { DataSource } from "typeorm";
 
 import {
   issueOpaqueApiCredential,
@@ -25,6 +26,7 @@ import {
   credentialDigest,
   equalCredentialDigest,
 } from "./credential-protection.js";
+import { createOAuthSigningKeyService } from "../oauth/signing-keys.js";
 
 const accessTokenLifetimeSeconds = 900;
 
@@ -108,14 +110,6 @@ export type ExchangeCredentialAuditEvent = Readonly<{
 
 export type ExchangeCredentialAuditSink = Readonly<{
   append(event: ExchangeCredentialAuditEvent): Promise<void>;
-}>;
-
-type SigningKeySource = Readonly<{
-  loadProviderJwks(): Promise<JWKS>;
-}>;
-
-type PublicSigningKeySource = Readonly<{
-  loadPublicJwks(): Promise<JWKS>;
 }>;
 
 function requiredText(value: string, name: string, maximum: number) {
@@ -226,12 +220,13 @@ export async function verifyBearerAccessToken(
   token: string,
   options: Readonly<{
     audience: string;
+    credentialProtectionKey: Uint8Array;
+    dataSource: DataSource;
     issuer: string;
     permissionVersion?(input: Readonly<{
       organizationId?: string;
       principalId: string;
     }>): Promise<number>;
-    signingKeys: PublicSigningKeySource;
   }>,
 ) {
   const [encodedHeader, encodedPayload, encodedSignature, extra] =
@@ -281,7 +276,10 @@ export async function verifyBearerAccessToken(
   if (payload.exp <= now || payload.iat > now + 60) {
     throw new TypeError("Bearer token is expired or not active.");
   }
-  const jwks = await options.signingKeys.loadPublicJwks();
+  const jwks = await createOAuthSigningKeyService({
+    credentialProtectionKey: options.credentialProtectionKey,
+    dataSource: options.dataSource,
+  }).loadPublicJwks();
   const jwk = jwks.keys.find((candidate) => (
     candidate.kid === header.kid
     && candidate.kty === "EC"
@@ -376,13 +374,13 @@ export function createExchangeCredentialService(options: Readonly<{
   audience: string;
   audit?: ExchangeCredentialAuditSink;
   credentialProtectionKey: Uint8Array;
+  dataSource: DataSource;
   issuer: string;
   permissionVersion(input: Readonly<{
     organizationId: string;
     principalId: string;
   }>): Promise<number>;
   repository: ExchangeCredentialRepository;
-  signingKeys: SigningKeySource;
 }>) {
   const protection = createCredentialProtectionContext(
     options.credentialProtectionKey,
@@ -390,6 +388,10 @@ export function createExchangeCredentialService(options: Readonly<{
   const issuer = new URL(options.issuer).href.replace(/\/$/u, "");
   const audience = requiredText(options.audience, "Token audience", 2048);
   const audit = options.audit ?? { async append() {} };
+  const signingKeys = createOAuthSigningKeyService({
+    credentialProtectionKey: options.credentialProtectionKey,
+    dataSource: options.dataSource,
+  });
 
   return Object.freeze({
     async createApiCredential(input: Readonly<{
@@ -522,9 +524,8 @@ export function createExchangeCredentialService(options: Readonly<{
       }
       const issuedAt = Math.floor(usedAt.getTime() / 1_000);
       const scopes = parseScopes(row.scopes);
-      const jwk = selectSigningJwk(
-        await options.signingKeys.loadProviderJwks(),
-      );
+      await signingKeys.ensureProviderSigningKey();
+      const jwk = selectSigningJwk(await signingKeys.loadProviderJwks());
       const accessToken = signAccessToken(jwk, {
         active_organization: row.organizationId,
         aud: audience,

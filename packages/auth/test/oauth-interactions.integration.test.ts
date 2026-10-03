@@ -10,10 +10,8 @@ import {
 import { DataSource } from "typeorm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import {
-  createOAuthClientRegistry,
-  createOAuthOidcProvider,
-} from "../src/index.js";
+import { createOAuthClientRegistry } from "../src/oauth/client-registry.js";
+import { createOAuthOidcProvider } from "../src/oauth/protocol-handler.js";
 
 function updateCookies(cookies: Map<string, string>, response: Response) {
   const values = "getSetCookie" in response.headers
@@ -138,6 +136,13 @@ describe("OAuth interaction controller", () => {
     const login = interaction(authorization, issuer);
     expect(login.url.pathname)
       .toBe("/api/reserbase/auth/interactions/consent");
+    await clients.register({
+      clientId: "unrelated-live-client",
+      clientType: "PUBLIC",
+      redirectUris: ["https://unrelated.example.test/callback"],
+      grantTypes: ["authorization_code"],
+      scopes: ["openid"],
+    });
     await expect(protocol.interactions.describe({
       interactionId: login.interactionId,
       request: request(login.url.href, cookies),
@@ -159,6 +164,7 @@ describe("OAuth interaction controller", () => {
     ));
     updateCookies(cookies, response);
     const consent = interaction(response, issuer);
+    await protocol.signingKeys.rotate({ overlapSeconds: 900 });
     const description = await protocol.interactions.describe({
       interactionId: consent.interactionId,
       request: request(consent.url.href, cookies),

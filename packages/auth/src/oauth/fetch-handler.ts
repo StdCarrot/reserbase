@@ -10,7 +10,11 @@ import type Provider from "oidc-provider";
 const maximumRequestBodyBytes = 1024 * 1024;
 
 class MemorySocket extends Duplex {
-  readonly responseChunks: Buffer[] = [];
+  #released = false;
+
+  constructor() {
+    super({ allowHalfOpen: true, autoDestroy: false });
+  }
 
   override _read() {
     // IncomingMessage receives its request body through push() below.
@@ -21,10 +25,20 @@ class MemorySocket extends Duplex {
     encoding: BufferEncoding,
     callback: (error?: Error | null) => void,
   ) {
-    this.responseChunks.push(
-      Buffer.isBuffer(chunk) ? Buffer.from(chunk) : Buffer.from(chunk, encoding),
-    );
     callback();
+  }
+
+  override destroy(error?: Error): this {
+    if (this.#released) return super.destroy(error);
+    if (error != null) {
+      queueMicrotask(() => this.emit("error", error));
+    }
+    return this;
+  }
+
+  release() {
+    this.#released = true;
+    super.destroy();
   }
 
   setTimeout() {
@@ -57,84 +71,55 @@ function relativeProviderPath(requestUrl: URL, issuer: URL) {
     + requestUrl.search;
 }
 
-function decodeChunkedBody(body: Buffer) {
-  const chunks: Buffer[] = [];
-  let offset = 0;
-  while (offset < body.length) {
-    const lineEnd = body.indexOf("\r\n", offset, "utf8");
-    if (lineEnd < 0) {
-      throw new TypeError("OAuth response chunk framing is invalid.");
-    }
-    const sizeText = body.subarray(offset, lineEnd).toString("ascii")
-      .split(";", 1)[0]!;
-    const size = Number.parseInt(sizeText, 16);
-    if (!Number.isSafeInteger(size) || size < 0) {
-      throw new TypeError("OAuth response chunk size is invalid.");
-    }
-    offset = lineEnd + 2;
-    if (size === 0) {
-      return Buffer.concat(chunks);
-    }
-    const nextOffset = offset + size;
-    if (
-      nextOffset + 2 > body.length
-      || body.subarray(nextOffset, nextOffset + 2).toString("ascii") !== "\r\n"
-    ) {
-      throw new TypeError("OAuth response chunk is truncated.");
-    }
-    chunks.push(body.subarray(offset, nextOffset));
-    offset = nextOffset + 2;
-  }
-  throw new TypeError("OAuth response chunk terminator is missing.");
-}
-
-function parseNodeResponse(
-  rawResponse: Buffer,
+function webResponse(
+  outgoing: ServerResponse,
+  responseChunks: readonly Buffer[],
   requestMethod: string,
 ): Response {
-  const headerEnd = rawResponse.indexOf("\r\n\r\n", 0, "utf8");
-  if (headerEnd < 0) {
-    throw new TypeError("OAuth response headers are invalid.");
-  }
-  const headerLines = rawResponse.subarray(0, headerEnd)
-    .toString("latin1")
-    .split("\r\n");
-  const statusMatch = /^HTTP\/1\.[01] ([0-9]{3})(?: .*)?$/u.exec(
-    headerLines.shift() ?? "",
-  );
-  if (statusMatch === null) {
-    throw new TypeError("OAuth response status is invalid.");
-  }
-  const status = Number(statusMatch[1]);
   const headers = new Headers();
-  for (const line of headerLines) {
-    const separator = line.indexOf(":");
-    if (separator <= 0) {
-      throw new TypeError("OAuth response header is invalid.");
-    }
-    const name = line.slice(0, separator).trim();
-    const value = line.slice(separator + 1).trim();
-    if (
-      name.toLowerCase() !== "transfer-encoding"
-      && name.toLowerCase() !== "connection"
-    ) {
-      headers.append(name, value);
+  for (const [name, value] of Object.entries(outgoing.getHeaders())) {
+    if (Array.isArray(value)) {
+      for (const entry of value) headers.append(name, String(entry));
+    } else if (value !== undefined) {
+      headers.append(name, String(value));
     }
   }
-  const framedBody = rawResponse.subarray(headerEnd + 4);
-  const body = headerLines.some((line) => (
-    line.toLowerCase() === "transfer-encoding: chunked"
-  ))
-    ? decodeChunkedBody(framedBody)
-    : framedBody;
+  headers.delete("connection");
+  headers.delete("transfer-encoding");
+  const status = outgoing.statusCode;
   const bodyAllowed = requestMethod !== "HEAD"
     && status !== 204
     && status !== 205
     && status !== 304;
-  return new Response(bodyAllowed ? Uint8Array.from(body) : null, {
-    headers,
-    status,
-  });
+  return new Response(
+    bodyAllowed ? Uint8Array.from(Buffer.concat(responseChunks)) : null,
+    {
+      headers,
+      status,
+    },
+  );
+}
+
+function responseChunk(value: unknown, encoding: unknown) {
+  if (
+    value === undefined
+    || value === null
+    || typeof value === "function"
+  ) {
+    return undefined;
+  }
+  if (typeof value === "string") {
+    return Buffer.from(
+      value,
+      typeof encoding === "string" ? encoding as BufferEncoding : "utf8",
+    );
+  }
+  if (Buffer.isBuffer(value)) return Buffer.from(value);
+  if (value instanceof ArrayBuffer) return Buffer.from(value);
+  if (ArrayBuffer.isView(value)) {
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  }
+  throw new TypeError("OAuth response body is invalid.");
 }
 
 async function createNodeExchange(request: Request, issuer: URL) {
@@ -176,11 +161,39 @@ async function createNodeExchange(request: Request, issuer: URL) {
 
   const outgoing = new ServerResponse(incoming);
   outgoing.assignSocket(nodeSocket);
+  const responseChunks: Buffer[] = [];
+  let resolveFinished!: () => void;
+  let rejectFinished!: (error: Error) => void;
   const finished = new Promise<void>((resolve, reject) => {
-    outgoing.once("finish", resolve);
-    outgoing.once("error", reject);
-    socket.once("error", reject);
+    resolveFinished = resolve;
+    rejectFinished = reject;
   });
+  const originalWrite = outgoing.write.bind(outgoing);
+  outgoing.write = ((...arguments_: Parameters<typeof outgoing.write>) => {
+    const chunk = responseChunk(arguments_[0], arguments_[1]);
+    if (chunk !== undefined) responseChunks.push(chunk);
+    return Reflect.apply(originalWrite, outgoing, arguments_) as boolean;
+  }) as typeof outgoing.write;
+  const originalEnd = outgoing.end.bind(outgoing);
+  outgoing.end = ((...arguments_: Parameters<typeof outgoing.end>) => {
+    const chunk = responseChunk(arguments_[0], arguments_[1]);
+    if (chunk !== undefined) responseChunks.push(chunk);
+    const result = Reflect.apply(
+      originalEnd,
+      outgoing,
+      arguments_,
+    ) as ServerResponse;
+    setImmediate(resolveFinished);
+    return result;
+  }) as typeof outgoing.end;
+  outgoing.once("finish", () => {
+    if (outgoing.writableEnded) resolveFinished();
+  });
+  outgoing.once("close", () => {
+    if (outgoing.writableEnded) setImmediate(resolveFinished);
+  });
+  outgoing.once("error", rejectFinished);
+  socket.once("error", rejectFinished);
   incoming.push(requestBody);
   incoming.push(null);
 
@@ -189,10 +202,9 @@ async function createNodeExchange(request: Request, issuer: URL) {
     outgoing,
     async response() {
       await finished;
-      return parseNodeResponse(
-        Buffer.concat(socket.responseChunks),
-        request.method,
-      );
+      const response = webResponse(outgoing, responseChunks, request.method);
+      socket.release();
+      return response;
     },
   };
 }

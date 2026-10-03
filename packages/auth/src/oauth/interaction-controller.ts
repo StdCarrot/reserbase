@@ -1,24 +1,12 @@
 import type Provider from "oidc-provider";
 
 import { executeOAuthInteractionCommand } from "./fetch-handler.js";
+import type {
+  OAuthInteractionController,
+  OAuthInteractionDescription,
+} from "./interaction-contract.js";
 
 const interactionIdentifier = /^[A-Za-z0-9_-]{1,64}$/u;
-
-export type OAuthInteractionDescription =
-  | Readonly<{
-      interactionId: string;
-      kind: "SIGN_IN";
-    }>
-  | Readonly<{
-      interactionId: string;
-      kind: "OAUTH_CONSENT";
-      oauth: Readonly<{
-        clientId: string;
-        clientName: string;
-        interactionId: string;
-        scopes: readonly string[];
-      }>;
-    }>;
 
 function requireInteractionId(value: string) {
   if (
@@ -100,7 +88,7 @@ function consentScopes(details: Awaited<
 export function createOAuthInteractionController(
   provider: Provider,
   issuerValue: string,
-) {
+): OAuthInteractionController {
   const issuer = new URL(issuerValue).href.replace(/\/$/u, "");
 
   async function details(interactionId: string, source: Request) {
@@ -254,7 +242,3 @@ export function createOAuthInteractionController(
     },
   });
 }
-
-export type OAuthInteractionController = ReturnType<
-  typeof createOAuthInteractionController
->;
