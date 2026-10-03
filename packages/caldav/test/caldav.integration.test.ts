@@ -232,7 +232,8 @@ describe("booking CalDAV service", () => {
       method: "REPORT",
       headers: { "content-type": "application/xml" },
       body: '<?xml version="1.0"?><D:sync-collection xmlns:D="DAV:">'
-        + "<D:sync-token/></D:sync-collection>",
+        + "<D:sync-token/><D:prop><D:getetag/></D:prop>"
+        + "</D:sync-collection>",
     }));
     const firstBody = await firstSync?.text() ?? "";
     const token = /<D:sync-token>([^<]+)<\/D:sync-token>/u.exec(firstBody)?.[1];
@@ -249,7 +250,8 @@ describe("booking CalDAV service", () => {
       method: "REPORT",
       headers: { "content-type": "application/xml" },
       body: '<?xml version="1.0"?><D:sync-collection xmlns:D="DAV:">'
-        + `<D:sync-token>${token}</D:sync-token></D:sync-collection>`,
+        + `<D:sync-token>${token}</D:sync-token>`
+        + "<D:prop><D:getetag/></D:prop></D:sync-collection>",
     }));
     const deltaBody = await delta?.text() ?? "";
     expect(deltaBody).toContain("<D:status>HTTP/1.1 404 Not Found</D:status>");
@@ -288,7 +290,14 @@ describe("booking CalDAV service", () => {
     const after = await dav.handle(request(objectPath));
 
     expect(rejected?.status).toBe(409);
-    expect(await rejected?.text()).toContain("inventory-capacity-conflict");
+    expect(rejected?.headers.get("content-type"))
+      .toBe("application/xml; charset=utf-8");
+    expect(await rejected?.text()).toBe(
+      '<?xml version="1.0" encoding="utf-8"?>'
+        + '<D:error xmlns:D="DAV:" '
+        + 'xmlns:R="urn:reserbase:params:xml:ns:caldav">'
+        + "<R:inventory-capacity-conflict/></D:error>",
+    );
     expect(after?.headers.get("etag")).toBe(before?.headers.get("etag"));
     expect(await after?.text()).toBe(await before?.text());
   });

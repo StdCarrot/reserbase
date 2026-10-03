@@ -1,0 +1,357 @@
+{
+  "schemaVersion": 1,
+  "reviewDate": "2026-07-26",
+  "normalization": {
+    "host": "calendar.example.test",
+    "principalIdentifier": "principal-1",
+    "objectIdentifier": "profile-booking.ics",
+    "personalData": "All names, calendar text, credentials, object identifiers, and dates are deterministic non-personal test values."
+  },
+  "profiles": [
+    {
+      "profileId": "apple-calendar",
+      "clientName": "Apple Calendar",
+      "clientVersion": "16.0 (3036.4.14)",
+      "clientBuild": "3036.4.14",
+      "platform": "macOS 26.5.2 (25F84)",
+      "provenance": {
+        "reviewedOn": "2026-07-26",
+        "fixtureSource": "Reviewed RFC 4791 and RFC 6578 compatibility profile bound to the selected installed build metadata; this fixture is not an external-client capture, and M4.1-T06 owns emitted-request evidence.",
+        "normalization": "Host, application password, principal, object UID, summary, and dates were replaced with deterministic test values.",
+        "versionSource": "local:/System/Applications/Calendar.app/Contents/Info.plist; local:sw_vers"
+      },
+      "standardsProbeOperations": ["discovery", "principal", "home", "list", "create", "query", "multiget", "sync-initial", "update-stale", "update", "sync-update", "delete", "sync-delete"],
+      "requests": [
+        {
+          "id": "root-discovery",
+          "operation": "discovery",
+          "method": "PROPFIND",
+          "path": "{{basePath}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "0", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "discovery",
+          "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }, { "name": "dav", "pattern": "calendar-access" }], "bodyIncludes": ["xmlns:D=\"DAV:\"", "xmlns:C=\"urn:ietf:params:xml:ns:caldav\"", "<D:current-user-principal>", "{{principalHref}}", "<C:calendar-home-set>", "{{homeHref}}"] }
+        },
+        {
+          "id": "principal-lookup",
+          "operation": "principal",
+          "method": "PROPFIND",
+          "path": "{{principalHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "0", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "principal",
+          "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["<D:principal-URL>", "{{principalHref}}", "<C:calendar-home-set>", "{{homeHref}}"] }
+        },
+        {
+          "id": "calendar-home",
+          "operation": "home",
+          "method": "PROPFIND",
+          "path": "{{homeHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "home",
+          "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{homeHref}}", "{{collectionHref}}", "<C:calendar/>", "<C:comp name=\"VEVENT\"/>", "<D:sync-token>urn:reserbase:sync:0</D:sync-token>"] }
+        },
+        {
+          "id": "collection-list",
+          "operation": "list",
+          "method": "PROPFIND",
+          "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "collection",
+          "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{collectionHref}}", "<D:displayname>Bookings</D:displayname>", "<C:supported-calendar-component-set>", "<D:sync-token>urn:reserbase:sync:0</D:sync-token>"] }
+        },
+        {
+          "id": "object-create",
+          "operation": "create",
+          "method": "PUT",
+          "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "text/calendar; charset=utf-8", "if-none-match": "*", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "create",
+          "productionReplay": false,
+          "expected": { "status": 201, "headers": [{ "name": "etag", "pattern": "^\"[A-Za-z0-9_-]{43}\"$" }, { "name": "location", "pattern": "^{{origin}}{{objectHref}}$" }], "bodyIncludes": [] }
+        },
+        {
+          "id": "calendar-query",
+          "operation": "query",
+          "method": "REPORT",
+          "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "query",
+          "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getetag>", "<C:calendar-data>", "UID:profile-booking@example.invalid"] }
+        },
+        {
+          "id": "calendar-multiget",
+          "operation": "multiget",
+          "method": "REPORT",
+          "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "multiget",
+          "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getetag>", "<C:calendar-data>"] }
+        },
+        {
+          "id": "initial-sync",
+          "operation": "sync-initial",
+          "method": "REPORT",
+          "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "syncInitial",
+          "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getetag>", "<D:sync-token>urn:reserbase:sync:1</D:sync-token>"] }
+        },
+        {
+          "id": "stale-conditional-update",
+          "operation": "update-stale",
+          "method": "PUT",
+          "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "text/calendar; charset=utf-8", "if-match": "\"stale\"", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "update",
+          "productionReplay": false,
+          "expected": { "status": 412, "headers": [], "bodyIncludes": [] }
+        },
+        {
+          "id": "conditional-update",
+          "operation": "update",
+          "method": "PUT",
+          "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "text/calendar; charset=utf-8", "if-match": "{{etag}}", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "update",
+          "productionReplay": false,
+          "expected": { "status": 204, "headers": [{ "name": "etag", "pattern": "^\"[A-Za-z0-9_-]{43}\"$" }], "bodyIncludes": [] }
+        },
+        {
+          "id": "update-sync",
+          "operation": "sync-update",
+          "method": "REPORT",
+          "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "syncUpdate",
+          "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getetag>", "<D:sync-token>urn:reserbase:sync:2</D:sync-token>"] }
+        },
+        {
+          "id": "conditional-delete",
+          "operation": "delete",
+          "method": "DELETE",
+          "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "if-match": "{{etag}}", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "productionReplay": false,
+          "expected": { "status": 204, "headers": [], "bodyIncludes": [] }
+        },
+        {
+          "id": "deletion-sync",
+          "operation": "sync-delete",
+          "method": "REPORT",
+          "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mac OS X/26.5.2 (25F84) CalendarAgent/3036.4.14" },
+          "bodyFile": "apple-calendar/request-bodies.json",
+          "bodyKey": "syncDelete",
+          "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "HTTP/1.1 404 Not Found", "<D:sync-token>urn:reserbase:sync:3</D:sync-token>"] }
+        }
+      ]
+    },
+    {
+      "profileId": "thunderbird",
+      "clientName": "Thunderbird",
+      "clientVersion": "153.0",
+      "clientBuild": null,
+      "platform": "macOS 26.5.2 (25F84)",
+      "provenance": {
+        "reviewedOn": "2026-07-26",
+        "fixtureSource": "Normalized from Thunderbird release source 6a400823c0708aff3e378c91917fe534f6e6497a: CalDavProvider.sys.mjs, CalDavCalendar.sys.mjs, CalDavRequest.sys.mjs, and CalDavRequestHandlers.sys.mjs; this fixture is not an external-client capture.",
+        "normalization": "Host, application password, principal, object UID, summary, and dates were replaced with deterministic test values.",
+        "versionSource": "https://www.thunderbird.net/en-US/thunderbird/153.0/releasenotes/"
+      },
+      "standardsProbeOperations": ["query"],
+      "requests": [
+        {
+          "id": "root-discovery", "operation": "discovery", "method": "PROPFIND", "path": "{{basePath}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "0", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "discovery", "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }, { "name": "dav", "pattern": "calendar-access" }], "bodyIncludes": ["xmlns:D=\"DAV:\"", "xmlns:C=\"urn:ietf:params:xml:ns:caldav\"", "<D:current-user-principal>", "{{principalHref}}", "<C:calendar-home-set>", "{{homeHref}}"] }
+        },
+        {
+          "id": "principal-lookup", "operation": "principal", "method": "PROPFIND", "path": "{{principalHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "0", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "principal", "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["<C:calendar-home-set>", "{{homeHref}}"] }
+        },
+        {
+          "id": "calendar-home", "operation": "home", "method": "PROPFIND", "path": "{{homeHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "home", "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{homeHref}}", "{{collectionHref}}", "<C:calendar/>", "<D:displayname>Bookings</D:displayname>", "<A:calendar-color/>", "HTTP/1.1 404 Not Found"] }
+        },
+        {
+          "id": "collection-list", "operation": "list", "method": "PROPFIND", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "collection", "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{collectionHref}}", "<D:supported-report-set>", "<C:supported-calendar-component-set>", "<CS:getctag/>", "HTTP/1.1 404 Not Found"] }
+        },
+        {
+          "id": "object-create", "operation": "create", "method": "PUT", "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "text/calendar; charset=utf-8", "if-none-match": "*", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "create", "productionReplay": false,
+          "expected": { "status": 201, "headers": [{ "name": "etag", "pattern": "^\"[A-Za-z0-9_-]{43}\"$" }, { "name": "location", "pattern": "^{{origin}}{{objectHref}}$" }], "bodyIncludes": [] }
+        },
+        {
+          "id": "calendar-query", "operation": "query", "method": "REPORT", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "query", "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getetag>", "<C:calendar-data>", "UID:profile-booking@example.invalid"] }
+        },
+        {
+          "id": "calendar-multiget", "operation": "multiget", "method": "REPORT", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "multiget", "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getetag>", "<C:calendar-data>"] }
+        },
+        {
+          "id": "initial-sync", "operation": "sync-initial", "method": "REPORT", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "syncInitial", "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getcontenttype>", "<D:getetag>", "<D:sync-token>urn:reserbase:sync:1</D:sync-token>"] }
+        },
+        {
+          "id": "stale-conditional-update", "operation": "update-stale", "method": "PUT", "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "text/calendar; charset=utf-8", "if-match": "\"stale\"", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "update", "productionReplay": false,
+          "expected": { "status": 412, "headers": [], "bodyIncludes": [] }
+        },
+        {
+          "id": "conditional-update", "operation": "update", "method": "PUT", "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "text/calendar; charset=utf-8", "if-match": "{{etag}}", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "update", "productionReplay": false,
+          "expected": { "status": 204, "headers": [{ "name": "etag", "pattern": "^\"[A-Za-z0-9_-]{43}\"$" }], "bodyIncludes": [] }
+        },
+        {
+          "id": "update-sync", "operation": "sync-update", "method": "REPORT", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "syncUpdate", "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getcontenttype>", "<D:getetag>", "<D:sync-token>urn:reserbase:sync:2</D:sync-token>"] }
+        },
+        {
+          "id": "conditional-delete", "operation": "delete", "method": "DELETE", "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "if-match": "{{etag}}", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "productionReplay": false,
+          "expected": { "status": 204, "headers": [], "bodyIncludes": [] }
+        },
+        {
+          "id": "deletion-sync", "operation": "sync-delete", "method": "REPORT", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "Mozilla/5.0 (Macintosh; macOS 26.5.2) Gecko/20100101 Thunderbird/153.0" },
+          "bodyFile": "thunderbird/request-bodies.json", "bodyKey": "syncDelete", "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "HTTP/1.1 404 Not Found", "<D:sync-token>urn:reserbase:sync:3</D:sync-token>"] }
+        }
+      ]
+    },
+    {
+      "profileId": "davx5",
+      "clientName": "DAVx5",
+      "clientVersion": "4.5.18-ose",
+      "clientBuild": "4.5.18-ose",
+      "platform": "Android 17 / API 37 emulator, arm64-v8a",
+      "provenance": {
+        "reviewedOn": "2026-07-26",
+        "fixtureSource": "Normalized from DAVx5 tag v4.5.18-ose commit cb3f0c970f7f8548bcf907baa5cdf4c1fbe044e1 and its pinned dav4jvm 3.0.2 commit b617c48e8dd062de4d8e13c4fd80ec8418c3ebca; this fixture is not an external-client capture.",
+        "normalization": "Host, application password, principal, object UID, summary, and dates were replaced with deterministic test values.",
+        "versionSource": "https://github.com/bitfireAT/davx5-ose/releases/tag/v4.5.18-ose"
+      },
+      "standardsProbeOperations": [],
+      "requests": [
+        {
+          "id": "root-discovery", "operation": "discovery", "method": "PROPFIND", "path": "{{basePath}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "0", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "discovery", "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }, { "name": "dav", "pattern": "calendar-access" }], "bodyIncludes": ["xmlns:D=\"DAV:\"", "xmlns:C=\"urn:ietf:params:xml:ns:caldav\"", "<D:current-user-principal>", "{{principalHref}}", "<C:calendar-home-set>", "{{homeHref}}"] }
+        },
+        {
+          "id": "principal-lookup", "operation": "principal", "method": "PROPFIND", "path": "{{principalHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "0", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "principal", "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["<D:principal/>", "<C:calendar-home-set>", "{{homeHref}}"] }
+        },
+        {
+          "id": "calendar-home", "operation": "home", "method": "PROPFIND", "path": "{{homeHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "home", "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{homeHref}}", "{{collectionHref}}", "<C:calendar/>", "<D:displayname>Bookings</D:displayname>", "<C:comp name=\"VEVENT\"/>"] }
+        },
+        {
+          "id": "collection-list", "operation": "list", "method": "PROPFIND", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "0", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "collection", "productionReplay": true,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{collectionHref}}", "<D:supported-report-set>", "<C:max-resource-size/>", "<CS:getctag/>", "<D:sync-token>urn:reserbase:sync:0</D:sync-token>", "HTTP/1.1 404 Not Found"] }
+        },
+        {
+          "id": "object-create", "operation": "create", "method": "PUT", "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "text/calendar; charset=utf-8", "if-none-match": "*", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "create", "productionReplay": false,
+          "expected": { "status": 201, "headers": [{ "name": "etag", "pattern": "^\"[A-Za-z0-9_-]{43}\"$" }, { "name": "location", "pattern": "^{{origin}}{{objectHref}}$" }], "bodyIncludes": [] }
+        },
+        {
+          "id": "calendar-query", "operation": "query", "method": "REPORT", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "1", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "query", "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getetag>"] }
+        },
+        {
+          "id": "calendar-multiget", "operation": "multiget", "method": "REPORT", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "multiget", "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getcontenttype>", "<D:getetag>", "<C:schedule-tag/>", "<C:calendar-data>", "HTTP/1.1 404 Not Found"] }
+        },
+        {
+          "id": "initial-sync", "operation": "sync-initial", "method": "REPORT", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "0", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "syncInitial", "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getetag>", "<D:sync-token>urn:reserbase:sync:1</D:sync-token>"] }
+        },
+        {
+          "id": "stale-conditional-update", "operation": "update-stale", "method": "PUT", "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "text/calendar; charset=utf-8", "if-match": "\"stale\"", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "update", "productionReplay": false,
+          "expected": { "status": 412, "headers": [], "bodyIncludes": [] }
+        },
+        {
+          "id": "conditional-update", "operation": "update", "method": "PUT", "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "text/calendar; charset=utf-8", "if-match": "{{etag}}", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "update", "productionReplay": false,
+          "expected": { "status": 204, "headers": [{ "name": "etag", "pattern": "^\"[A-Za-z0-9_-]{43}\"$" }], "bodyIncludes": [] }
+        },
+        {
+          "id": "update-sync", "operation": "sync-update", "method": "REPORT", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "0", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "syncUpdate", "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "<D:getetag>", "<D:sync-token>urn:reserbase:sync:2</D:sync-token>"] }
+        },
+        {
+          "id": "conditional-delete", "operation": "delete", "method": "DELETE", "path": "{{objectHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "if-match": "{{etag}}", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "productionReplay": false,
+          "expected": { "status": 204, "headers": [], "bodyIncludes": [] }
+        },
+        {
+          "id": "deletion-sync", "operation": "sync-delete", "method": "REPORT", "path": "{{collectionHref}}",
+          "headers": { "authorization": "Basic {{credential}}", "content-type": "application/xml; charset=utf-8", "depth": "0", "user-agent": "DAVx5/4.5.18-ose (Android 17; dav4jvm; okhttp)" },
+          "bodyFile": "davx5/request-bodies.json", "bodyKey": "syncDelete", "productionReplay": false,
+          "expected": { "status": 207, "headers": [{ "name": "content-type", "pattern": "^application/xml; charset=utf-8$" }], "bodyIncludes": ["{{objectHref}}", "HTTP/1.1 404 Not Found", "<D:sync-token>urn:reserbase:sync:3</D:sync-token>"] }
+        }
+      ]
+    }
+  ]
+}

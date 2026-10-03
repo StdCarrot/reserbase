@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,6 +49,71 @@ type ChildExit = readonly [
   code: number | null,
   signal: NodeJS.Signals | null,
 ];
+
+type ProductionClientRequestFixture = Readonly<{
+  bodyFile?: string;
+  bodyKey?: string;
+  expected: Readonly<{
+    bodyIncludes: readonly string[];
+    headers: readonly Readonly<{ name: string; pattern: string }>[];
+    status: number;
+  }>;
+  headers: Readonly<Record<string, string>>;
+  id: string;
+  method: string;
+  path: string;
+  productionReplay: boolean;
+}>;
+
+type ProductionClientProfileManifest = Readonly<{
+  profiles: readonly Readonly<{
+    clientName: string;
+    profileId: string;
+    requests: readonly ProductionClientRequestFixture[];
+  }>[];
+}>;
+
+const clientProfileFixtureRoot = new URL(
+  "../../../packages/caldav/test/fixtures/client-profiles/",
+  import.meta.url,
+);
+
+function substituteClientProfileFixture(
+  source: string,
+  replacements: Readonly<Record<string, string>>,
+) {
+  return source.replaceAll(/\{\{([a-zA-Z]+)\}\}/gu, (_, name: string) => {
+    const replacement = replacements[name];
+    if (replacement === undefined) {
+      throw new TypeError(`Unknown client profile placeholder: ${name}`);
+    }
+    return replacement;
+  });
+}
+
+async function loadProductionClientProfiles() {
+  return JSON.parse(await readFile(
+    new URL("manifest.json", clientProfileFixtureRoot),
+    "utf8",
+  )) as ProductionClientProfileManifest;
+}
+
+async function loadProductionClientRequestBody(
+  fixture: ProductionClientRequestFixture,
+) {
+  if (fixture.bodyFile === undefined || fixture.bodyKey === undefined) {
+    return undefined;
+  }
+  const bodies = JSON.parse(await readFile(
+    new URL(fixture.bodyFile, clientProfileFixtureRoot),
+    "utf8",
+  )) as Record<string, unknown>;
+  const body = bodies[fixture.bodyKey];
+  if (typeof body !== "string" || body.length === 0) {
+    throw new TypeError("Client profile request body is invalid.");
+  }
+  return body;
+}
 
 function requireRawSecret(value: string | null, pattern: RegExp): string {
   if (typeof value !== "string" || !pattern.test(value)) {
@@ -850,64 +915,65 @@ describe("production Next.js server", () => {
     ].join("\r\n");
 
       try {
-        const clientProfiles = [
-        {
-          name: "Apple Calendar",
-          requests: [
-            [basePath, "PROPFIND", "0", undefined],
-            [`${basePath}/principals/${credentials.principalId}/`, "PROPFIND", "0", undefined],
-            [`${basePath}/calendars/${credentials.principalId}/`, "PROPFIND", "1", undefined],
-          ],
-          userAgent: "Mac OS X/14.5 (23F79) CalendarAgent/967",
-        },
-        {
-          name: "Thunderbird",
-          requests: [
-            [collectionPath, "PROPFIND", "1", undefined],
-            [
-              collectionPath,
-              "REPORT",
-              undefined,
-              '<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav"/>',
-            ],
-          ],
-          userAgent: "Mozilla/5.0 Thunderbird/128.0",
-        },
-        {
-          name: "DAVx5",
-          requests: [
-            [
-              collectionPath,
-              "REPORT",
-              undefined,
-              '<D:sync-collection xmlns:D="DAV:"><D:sync-token/></D:sync-collection>',
-            ],
-          ],
-          userAgent: "DAVx5/4.4.8-ose",
-        },
-      ] as const;
-      for (const profile of clientProfiles) {
-        for (const [path, method, depth, body] of profile.requests) {
-          const response = await fetch(`${production.origin}${path}`, {
-            method,
-            headers: {
-              authorization,
-              ...(depth === undefined ? {} : { depth }),
-              ...(body === undefined
+        const profileManifest = await loadProductionClientProfiles();
+        const fixtureValues = Object.freeze({
+          basePath,
+          collectionHref: collectionPath,
+          credential: "normalized-application-password",
+          homeHref: `${basePath}/calendars/${credentials.principalId}/`,
+          objectHref: objectPath,
+          origin: production.origin,
+          principalHref: `${basePath}/principals/${credentials.principalId}/`,
+        });
+        for (const profile of profileManifest.profiles) {
+          for (const fixture of profile.requests.filter(
+            (request) => request.productionReplay,
+          )) {
+            const fixtureBody = await loadProductionClientRequestBody(fixture);
+            const fixtureHeaders = Object.fromEntries(Object.entries(
+              fixture.headers,
+            ).map(([name, value]) => [
+              name,
+              substituteClientProfileFixture(value, fixtureValues),
+            ]));
+            fixtureHeaders.authorization = authorization;
+            const path = substituteClientProfileFixture(
+              fixture.path,
+              fixtureValues,
+            );
+            const response = await fetch(`${production.origin}${path}`, {
+              method: fixture.method,
+              headers: fixtureHeaders,
+              ...(fixtureBody === undefined
                 ? {}
-                : { "content-type": "application/xml" }),
-              "user-agent": profile.userAgent,
-            },
-            ...(body === undefined ? {} : { body }),
-            signal: AbortSignal.timeout(10_000),
-          });
-          expect(
-            response.status,
-            `${profile.name} ${method} ${path}`,
-          ).toBe(207);
-          expect(await response.text()).toContain("<D:multistatus");
+                : {
+                    body: substituteClientProfileFixture(
+                      fixtureBody,
+                      fixtureValues,
+                    ),
+                  }),
+              signal: AbortSignal.timeout(10_000),
+            });
+            const responseBody = await response.text();
+            expect(
+              response.status,
+              `${profile.clientName} ${fixture.id}`,
+            ).toBe(fixture.expected.status);
+            for (const header of fixture.expected.headers) {
+              expect(
+                response.headers.get(header.name),
+                `${profile.clientName} ${fixture.id} ${header.name}`,
+              ).toMatch(new RegExp(substituteClientProfileFixture(
+                header.pattern,
+                fixtureValues,
+              ), "u"));
+            }
+            for (const text of fixture.expected.bodyIncludes) {
+              expect(responseBody, `${profile.clientName} ${fixture.id}`)
+                .toContain(substituteClientProfileFixture(text, fixtureValues));
+            }
+          }
         }
-      }
 
       const created = await fetch(`${production.origin}${objectPath}`, {
         method: "PUT",
@@ -930,12 +996,14 @@ describe("production Next.js server", () => {
       for (const [reportName, reportBody] of [
         [
           "calendar-query",
-          '<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav"/>',
+          '<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" '
+            + 'xmlns:D="DAV:"><D:prop><D:getetag/></D:prop>'
+            + "</C:calendar-query>",
         ],
         [
           "calendar-multiget",
           '<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" '
-            + 'xmlns:D="DAV:"><D:href>'
+            + 'xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><D:href>'
             + objectPath
             + "</D:href></C:calendar-multiget>",
         ],
@@ -1010,7 +1078,8 @@ describe("production Next.js server", () => {
           authorization,
           "content-type": "application/xml",
         },
-        body: '<D:sync-collection xmlns:D="DAV:"><D:sync-token/></D:sync-collection>',
+        body: '<D:sync-collection xmlns:D="DAV:"><D:sync-token/>'
+          + "<D:prop><D:getetag/></D:prop></D:sync-collection>",
         signal: AbortSignal.timeout(10_000),
       });
       const syncBody = await sync.text();

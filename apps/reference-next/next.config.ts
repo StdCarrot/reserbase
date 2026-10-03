@@ -15,6 +15,7 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: workspaceRoot,
   reactStrictMode: true,
   serverExternalPackages: ["oidc-provider", "typeorm"],
+  skipTrailingSlashRedirect: true,
   turbopack: {
     root: workspaceRoot,
   },

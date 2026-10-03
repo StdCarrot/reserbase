@@ -76,5 +76,13 @@ export {
   type Stage4IdentityCalendarRow,
   type Stage4IdentityCalendarSurfaceId,
 } from "./stage-4/identity-calendar-matrix.js";
+export {
+  STAGE_4_1_CALDAV_CLIENT_OPERATIONS,
+  STAGE_4_1_CALDAV_CLIENT_PROFILE_IDS,
+  validateStage41CalDavClientEvidence,
+  type Stage41CalDavClientOperation,
+  type Stage41CalDavClientProfileId,
+  type Stage41CalDavClientProfileTarget,
+} from "./stage-4-1/caldav-client-evidence.js";
 
 export const packageName = "@reserbase/testing" as const;

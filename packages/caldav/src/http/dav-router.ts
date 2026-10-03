@@ -11,6 +11,8 @@ import {
   principalDiscovery,
   rootDiscovery,
   syncChangeDiscovery,
+  type DavPropertySelection,
+  type DavRequestedProperty,
 } from "../resources/discovery.js";
 import type {
   DavCalendarStore,
@@ -227,6 +229,161 @@ async function reportBody(request: Request) {
   return value;
 }
 
+function namespaceDeclarations(attributes: string) {
+  const declarations = new Map<string, string>();
+  for (const match of attributes.matchAll(
+    /\sxmlns(?::([A-Za-z_][\w.-]*))?\s*=\s*(?:"([^"]*)"|'([^']*)')/gu,
+  )) {
+    declarations.set(match[1] ?? "", match[2] ?? match[3] ?? "");
+  }
+  return declarations;
+}
+
+function mergeNamespaceDeclarations(
+  inherited: ReadonlyMap<string, string>,
+  attributes: string,
+) {
+  const declarations = new Map(inherited);
+  for (const [prefix, namespace] of namespaceDeclarations(attributes)) {
+    declarations.set(prefix, namespace);
+  }
+  return declarations;
+}
+
+function requestedProperties(
+  content: string,
+  inherited: ReadonlyMap<string, string>,
+  label: string,
+) {
+  const properties: DavRequestedProperty[] = [];
+  const seen = new Set<string>();
+  const pattern = /<((?:[A-Za-z_][\w.-]*:)?)([A-Za-z_][\w.-]*)(\s[^<>]*?)?\/\s*>/gu;
+  let offset = 0;
+  for (const match of content.matchAll(pattern)) {
+    if (content.slice(offset, match.index).trim() !== "") {
+      throw new TypeError(`${label} properties are invalid.`);
+    }
+    offset = match.index + match[0].length;
+    const qualifiedPrefix = match[1]!;
+    const prefix = qualifiedPrefix.endsWith(":")
+      ? qualifiedPrefix.slice(0, -1)
+      : "";
+    const declarations = mergeNamespaceDeclarations(
+      inherited,
+      match[3] ?? "",
+    );
+    const namespace = declarations.get(prefix);
+    if (namespace === undefined) {
+      throw new TypeError(`${label} property namespace is invalid.`);
+    }
+    const requested = Object.freeze({
+      name: match[2]!,
+      namespace,
+    });
+    const key = `${requested.namespace}\0${requested.name}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      properties.push(requested);
+    }
+  }
+  if (content.slice(offset).trim() !== "" || properties.length === 0) {
+    throw new TypeError(`${label} properties are invalid.`);
+  }
+  return Object.freeze(properties);
+}
+
+function parsePropfindBody(value: string): DavPropertySelection {
+  const trimmed = value.trim();
+  if (trimmed === "") return Object.freeze({ kind: "allprop" });
+  const withoutDeclaration = trimmed.replace(
+    /^<\?xml\s[^?]*\?>\s*/u,
+    "",
+  );
+  const root = /^<((?:[A-Za-z_][\w.-]*:)?propfind)(\s[^>]*)?>([\s\S]*)<\/\1>$/u
+    .exec(withoutDeclaration);
+  if (root === null) throw new TypeError("CalDAV PROPFIND body is invalid.");
+  const rootName = root[1]!;
+  const rootPrefix = rootName.includes(":") ? rootName.split(":")[0]! : "";
+  const declarations = namespaceDeclarations(root[2] ?? "");
+  if (declarations.get(rootPrefix) !== "DAV:") {
+    throw new TypeError("CalDAV PROPFIND root namespace is invalid.");
+  }
+  const child = root[3]!.trim();
+  const marker = /^<((?:[A-Za-z_][\w.-]*:)?(allprop|propname))\s*\/\s*>$/u
+    .exec(child);
+  if (marker !== null) {
+    const prefix = marker[1]!.includes(":") ? marker[1]!.split(":")[0]! : "";
+    if (declarations.get(prefix) !== "DAV:") {
+      throw new TypeError("CalDAV PROPFIND selector namespace is invalid.");
+    }
+    return Object.freeze({ kind: marker[2] as "allprop" | "propname" });
+  }
+  const prop = /^<((?:[A-Za-z_][\w.-]*:)?prop)(\s[^>]*)?>([\s\S]*)<\/\1>$/u
+    .exec(child);
+  if (prop === null) throw new TypeError("CalDAV PROPFIND selector is invalid.");
+  const propPrefix = prop[1]!.includes(":") ? prop[1]!.split(":")[0]! : "";
+  const propDeclarations = mergeNamespaceDeclarations(
+    declarations,
+    prop[2] ?? "",
+  );
+  if (propDeclarations.get(propPrefix) !== "DAV:") {
+    throw new TypeError("CalDAV PROPFIND prop namespace is invalid.");
+  }
+  return Object.freeze({
+    kind: "prop",
+    properties: requestedProperties(
+      prop[3]!,
+      propDeclarations,
+      "CalDAV PROPFIND",
+    ),
+  });
+}
+
+function parseReport(value: string) {
+  const withoutDeclaration = value.trim().replace(
+    /^<\?xml\s[^?]*\?>\s*/u,
+    "",
+  );
+  const root = /^<((?:[A-Za-z_][\w.-]*:)?(sync-collection|calendar-query|calendar-multiget))(\s[^>]*)?>([\s\S]*)<\/\1>$/u
+    .exec(withoutDeclaration);
+  if (root === null) throw new TypeError("CalDAV REPORT body is invalid.");
+  const rootName = root[1]!;
+  const rootPrefix = rootName.includes(":") ? rootName.split(":")[0]! : "";
+  const declarations = namespaceDeclarations(root[3] ?? "");
+  const kind = root[2] as
+    | "calendar-multiget"
+    | "calendar-query"
+    | "sync-collection";
+  const expectedNamespace = kind === "sync-collection"
+    ? "DAV:"
+    : "urn:ietf:params:xml:ns:caldav";
+  if (declarations.get(rootPrefix) !== expectedNamespace) {
+    throw new TypeError("CalDAV REPORT root namespace is invalid.");
+  }
+  const prop = /<((?:[A-Za-z_][\w.-]*:)?prop)(\s[^>]*)?>([\s\S]*?)<\/\1>/u
+    .exec(root[4]!);
+  if (prop === null) throw new TypeError("CalDAV REPORT prop is missing.");
+  const propPrefix = prop[1]!.includes(":") ? prop[1]!.split(":")[0]! : "";
+  const propDeclarations = mergeNamespaceDeclarations(
+    declarations,
+    prop[2] ?? "",
+  );
+  if (propDeclarations.get(propPrefix) !== "DAV:") {
+    throw new TypeError("CalDAV REPORT prop namespace is invalid.");
+  }
+  return Object.freeze({
+    kind,
+    selection: Object.freeze({
+      kind: "prop",
+      properties: requestedProperties(
+        prop[3]!,
+        propDeclarations,
+        "CalDAV REPORT",
+      ),
+    }) satisfies DavPropertySelection,
+  });
+}
+
 function syncTokenFromXml(value: string) {
   return /<(?:[A-Za-z][\w.-]*:)?sync-token(?:\s[^>]*)?>([^<]*)<\/(?:[A-Za-z][\w.-]*:)?sync-token>/u
     .exec(value)?.[1];
@@ -307,26 +464,44 @@ export function createDavRouter(input: Readonly<{
         if (depth !== "0" && depth !== "1") {
           return response(null, 400);
         }
+        let selection: DavPropertySelection;
+        try {
+          selection = parsePropfindBody(await reportBody(request));
+        } catch {
+          return response(null, 400);
+        }
         if (target.kind === "ROOT") {
-          return multistatus([rootDiscovery(basePath, auth.principalId)]);
+          return multistatus([
+            rootDiscovery(basePath, auth.principalId, selection),
+          ]);
         }
         if (target.kind === "PRINCIPAL") {
-          return multistatus([principalDiscovery(basePath, auth.principalId)]);
+          return multistatus([
+            principalDiscovery(basePath, auth.principalId, selection),
+          ]);
         }
         if (target.kind === "HOME") {
-          const values = [homeDiscovery(basePath, auth.principalId)];
+          const values = [homeDiscovery(basePath, auth.principalId, selection)];
           if (depth === "1") {
             const changes = await input.store.changes(storeContext);
-            values.push(collectionDiscovery(collectionHref, changes.token));
+            values.push(collectionDiscovery(
+              collectionHref,
+              changes.token,
+              selection,
+            ));
           }
           return multistatus(values);
         }
         if (target.kind === "COLLECTION") {
           const changes = await input.store.changes(storeContext);
-          const values = [collectionDiscovery(collectionHref, changes.token)];
+          const values = [collectionDiscovery(
+            collectionHref,
+            changes.token,
+            selection,
+          )];
           if (depth === "1") {
             values.push(...(await input.store.list(storeContext))
-              .map(objectDiscovery));
+              .map((object) => objectDiscovery(object, selection)));
           }
           return multistatus(values);
         }
@@ -336,18 +511,20 @@ export function createDavRouter(input: Readonly<{
         });
         return object === undefined
           ? notFound()
-          : multistatus([objectDiscovery(object)]);
+          : multistatus([objectDiscovery(object, selection)]);
       }
 
       if (request.method === "REPORT" && target.kind === "COLLECTION") {
         if (!hasScope(auth, "calendar:read")) return forbidden();
         let body: string;
+        let report: ReturnType<typeof parseReport>;
         try {
           body = await reportBody(request);
+          report = parseReport(body);
         } catch {
           return response(null, 400);
         }
-        if (/<(?:[A-Za-z][\w.-]*:)?sync-collection\b/u.test(body)) {
+        if (report.kind === "sync-collection") {
           try {
             const changes = await input.store.changes({
               ...storeContext,
@@ -356,7 +533,10 @@ export function createDavRouter(input: Readonly<{
                 : { since: syncTokenFromXml(body) }),
             });
             return multistatus(
-              changes.changes.map(syncChangeDiscovery),
+              changes.changes.map((change) => syncChangeDiscovery(
+                change,
+                report.selection,
+              )),
               changes.token,
             );
           } catch {
@@ -364,13 +544,16 @@ export function createDavRouter(input: Readonly<{
           }
         }
         const all = await input.store.list(storeContext);
-        if (/<(?:[A-Za-z][\w.-]*:)?calendar-multiget\b/u.test(body)) {
+        if (report.kind === "calendar-multiget") {
           const selected = new Set(hrefsFromXml(body));
           return multistatus(all.filter((object) => selected.has(object.href))
-            .map(objectDiscovery));
+            .map((object) => objectDiscovery(object, report.selection)));
         }
-        if (/<(?:[A-Za-z][\w.-]*:)?calendar-query\b/u.test(body)) {
-          return multistatus(all.map(objectDiscovery));
+        if (report.kind === "calendar-query") {
+          return multistatus(all.map((object) => objectDiscovery(
+            object,
+            report.selection,
+          )));
         }
         return response(null, 400);
       }
