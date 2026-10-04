@@ -7,6 +7,51 @@ import { createServer } from "vite";
 const configuration = JSON.parse(
   Buffer.from(process.env.RESERBASE_RACE_WORKER, "base64url").toString("utf8"),
 );
+
+if (configuration.fixtureMode === "exit-before-ready") {
+  const outputCharacters = configuration.fixtureOutputCharacters ?? 0;
+  if (configuration.startReady !== undefined) {
+    writeFileSync(configuration.startReady, "ready", "utf8");
+  }
+  if (configuration.fixtureStdoutMarker !== undefined) {
+    await new Promise((resolve) => process.stdout.write(
+      `${"x".repeat(outputCharacters)}${configuration.fixtureStdoutMarker}`,
+      resolve,
+    ));
+  }
+  if (configuration.fixtureStderrMarker !== undefined) {
+    await new Promise((resolve) => process.stderr.write(
+      `${"x".repeat(outputCharacters)}${configuration.fixtureStderrMarker}`,
+      resolve,
+    ));
+  }
+  process.exit(configuration.fixtureExitCode ?? 23);
+}
+
+if (configuration.fixtureMode === "ready-only") {
+  if (configuration.fixtureReadinessDelayMilliseconds !== undefined) {
+    await new Promise((resolve) => setTimeout(
+      resolve,
+      configuration.fixtureReadinessDelayMilliseconds,
+    ));
+  }
+  if (configuration.startReady !== undefined) {
+    writeFileSync(configuration.startReady, "ready", "utf8");
+  }
+  while (
+    configuration.startRelease !== undefined
+    && !existsSync(configuration.startRelease)
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  writeFileSync(
+    configuration.resultFile,
+    JSON.stringify({ status: "fulfilled" }),
+    "utf8",
+  );
+  process.exit(0);
+}
+
 const coreSource = fileURLToPath(
   new URL("../../../core/src/index.ts", import.meta.url),
 );
@@ -63,17 +108,19 @@ try {
     Buffer.from(configuration.protectionKey, "base64url"),
   )(configuration.model);
 
+  let mutationRepository;
   if (configuration.mutationReady !== undefined) {
-    const repository = dataSource.getRepository("ReserbaseProtocolRecord");
+    mutationRepository = dataSource.getRepository("ReserbaseProtocolRecord");
     if (configuration.operation === "consume") {
-      const createQueryBuilder = repository.createQueryBuilder.bind(repository);
-      repository.createQueryBuilder = (...arguments_) => {
+      const createQueryBuilder =
+        mutationRepository.createQueryBuilder.bind(mutationRepository);
+      mutationRepository.createQueryBuilder = (...arguments_) => {
         writeFileSync(configuration.mutationReady, "ready", "utf8");
         return createQueryBuilder(...arguments_);
       };
     } else {
-      const deleteRecords = repository.delete.bind(repository);
-      repository.delete = async (...arguments_) => {
+      const deleteRecords = mutationRepository.delete.bind(mutationRepository);
+      mutationRepository.delete = async (...arguments_) => {
         writeFileSync(configuration.mutationReady, "ready", "utf8");
         while (!existsSync(configuration.mutationRelease)) {
           await new Promise((resolve) => setTimeout(resolve, 10));
@@ -94,7 +141,24 @@ try {
   }
 
   try {
-    if (configuration.operation === "upsert") {
+    if (configuration.fixtureBypassProtectionGuard === true) {
+      if (mutationRepository === undefined) {
+        throw new TypeError("Non-atomic fixture requires a mutation marker.");
+      }
+      if (configuration.operation === "consume") {
+        await mutationRepository.createQueryBuilder()
+          .update()
+          .set({ consumedAt: () => "CURRENT_TIMESTAMP" })
+          .where("model = :model", { model: configuration.model })
+          .execute();
+      } else if (configuration.operation === "destroy") {
+        await mutationRepository.delete({ model: configuration.model });
+      } else if (configuration.operation === "revokeByGrantId") {
+        await mutationRepository.delete({ grantId: configuration.grantId });
+      } else {
+        throw new TypeError("Unsupported non-atomic fixture operation.");
+      }
+    } else if (configuration.operation === "upsert") {
       await adapter.upsert(configuration.identifier, {
         grantId: configuration.grantId,
         jti: configuration.identifier,

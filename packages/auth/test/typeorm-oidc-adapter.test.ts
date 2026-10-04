@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import type { Adapter, AdapterPayload } from "oidc-provider";
 import { DataSource } from "typeorm";
@@ -34,9 +35,18 @@ const protocolRaceWorker = new URL(
   "./fixtures/protocol-race-worker.mjs",
   import.meta.url,
 );
+const raceWorkerDiagnosticCharacterLimit = 8_192;
+const raceWorkerStartupDeadlineMilliseconds = 30_000;
 
 type RaceWorkerConfiguration = Readonly<{
   database: string;
+  fixtureBypassProtectionGuard?: boolean;
+  fixtureExitCode?: number;
+  fixtureMode?: "exit-before-ready" | "ready-only";
+  fixtureOutputCharacters?: number;
+  fixtureReadinessDelayMilliseconds?: number;
+  fixtureStderrMarker?: string;
+  fixtureStdoutMarker?: string;
   grantId: string;
   holdReady?: string;
   holdRelease?: string;
@@ -58,8 +68,56 @@ type RaceWorkerResult = Readonly<{
   status: "fulfilled" | "rejected";
 }>;
 
-function startRaceWorker(configuration: RaceWorkerConfiguration) {
-  const child = spawn(process.execPath, [protocolRaceWorker.pathname], {
+type RaceWorkerExit = Readonly<{
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  spawnError?: Error;
+}>;
+
+type RaceWorkerReadiness = Readonly<{
+  deadlineMilliseconds?: number;
+  marker: string;
+  path: string;
+  signal?: AbortSignal;
+}>;
+
+type RaceWorker = Readonly<{
+  child: ReturnType<typeof spawn>;
+  closed: Promise<RaceWorkerExit>;
+  completed: Promise<void>;
+  diagnostics: () => string;
+  running: boolean;
+  waitForReady: (readiness: RaceWorkerReadiness) => Promise<number>;
+}>;
+
+function retainBoundedDiagnostic(current: string, chunk: string) {
+  const combined = current + chunk;
+  return combined.length <= raceWorkerDiagnosticCharacterLimit
+    ? combined
+    : combined.slice(-raceWorkerDiagnosticCharacterLimit);
+}
+
+function formatRaceWorkerDiagnostics(stdout: string, stderr: string) {
+  return [
+    `stdout (last ${raceWorkerDiagnosticCharacterLimit} characters):`,
+    stdout || "<empty>",
+    `stderr (last ${raceWorkerDiagnosticCharacterLimit} characters):`,
+    stderr || "<empty>",
+  ].join("\n");
+}
+
+function describeRaceWorkerExit(exit: RaceWorkerExit) {
+  if (exit.spawnError !== undefined) {
+    return `spawn error ${String(exit.spawnError)}`;
+  }
+  if (exit.signal !== null) {
+    return `signal ${exit.signal}`;
+  }
+  return `exit code ${String(exit.code)}`;
+}
+
+function startRaceWorker(configuration: RaceWorkerConfiguration): RaceWorker {
+  const child = spawn(process.execPath, [fileURLToPath(protocolRaceWorker)], {
     cwd: new URL("../../..", import.meta.url),
     env: {
       ...process.env,
@@ -70,50 +128,232 @@ function startRaceWorker(configuration: RaceWorkerConfiguration) {
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  let stdout = "";
   let stderr = "";
-  child.stderr.setEncoding("utf8").on("data", (chunk) => {
-    stderr += chunk;
+  let exit: RaceWorkerExit | undefined;
+  let spawnError: Error | undefined;
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout = retainBoundedDiagnostic(stdout, chunk);
   });
-  const completed = new Promise<void>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(new Error(`Protocol race worker exited ${code}: ${stderr}`));
-      }
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr = retainBoundedDiagnostic(stderr, chunk);
+  });
+  child.once("error", (error) => {
+    spawnError = error;
+  });
+  const closed = new Promise<RaceWorkerExit>((resolve) => {
+    child.once("close", (code, signal) => {
+      exit = { code, signal, spawnError };
+      resolve(exit);
     });
   });
-  return { child, completed };
+  const diagnostics = () => formatRaceWorkerDiagnostics(stdout, stderr);
+  const completed = closed.then((outcome) => {
+    if (outcome.code !== 0 || outcome.spawnError !== undefined) {
+      throw new Error(
+        `Protocol race worker exited with ${describeRaceWorkerExit(outcome)}.\n`
+          + diagnostics(),
+      );
+    }
+  });
+  void completed.catch(() => undefined);
+  const worker: RaceWorker = {
+    child,
+    closed,
+    completed,
+    diagnostics,
+    get running() {
+      return exit === undefined;
+    },
+    waitForReady(readiness) {
+      return waitForRaceWorkerReady(worker, readiness);
+    },
+  };
+  return worker;
 }
 
 async function stopRaceWorker(
-  worker: ReturnType<typeof startRaceWorker> | undefined,
+  worker: RaceWorker | undefined,
 ) {
-  if (worker === undefined) {
+  if (worker === undefined || !worker.running) {
     return;
   }
-  const settled = await Promise.race([
-    worker.completed.then(() => true, () => true),
-    delay(2_000).then(() => false),
-  ]);
-  if (!settled) {
-    worker.child.kill("SIGKILL");
+  worker.child.kill("SIGTERM");
+  if (await workerClosesWithin(worker, 500)) {
+    return;
   }
-  await Promise.allSettled([worker.completed]);
+  if (!worker.running) {
+    return;
+  }
+  worker.child.kill("SIGKILL");
+  if (await workerClosesWithin(worker, 2_000)) {
+    return;
+  }
+  if (!worker.running) {
+    return;
+  }
+  throw new Error(
+    "Protocol race worker did not stop after SIGKILL.\n"
+      + worker.diagnostics(),
+  );
 }
 
-async function waitForFile(path: string, timeout = 5_000) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    try {
-      await readFile(path, "utf8");
-      return true;
-    } catch {
-      await delay(10);
+async function workerClosesWithin(
+  worker: RaceWorker,
+  timeoutMilliseconds: number,
+) {
+  if (!worker.running) {
+    return true;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      worker.closed.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMilliseconds);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
     }
   }
+}
+
+async function readinessMarkerExists(path: string, signal?: AbortSignal) {
+  try {
+    await readFile(path, { encoding: "utf8", signal });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function waitForReadinessMarker(path: string, signal: AbortSignal) {
+  while (true) {
+    signal.throwIfAborted();
+    if (await readinessMarkerExists(path, signal)) {
+      return;
+    }
+    await delay(10, undefined, { signal });
+  }
+}
+
+async function markerAppearsWithin(path: string, windowMilliseconds: number) {
+  const deadline = Date.now() + windowMilliseconds;
+  while (Date.now() < deadline) {
+    if (await readinessMarkerExists(path)) {
+      return true;
+    }
+    await delay(10);
+  }
   return false;
+}
+
+async function waitForRaceWorkerReady(
+  worker: RaceWorker,
+  readiness: RaceWorkerReadiness,
+) {
+  const startedAt = Date.now();
+  const deadlineMilliseconds = readiness.deadlineMilliseconds
+    ?? raceWorkerStartupDeadlineMilliseconds;
+  let deadlineTimer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    deadlineTimer = setTimeout(
+      () => reject(new Error(
+        `Protocol race worker did not reach "${readiness.marker}" readiness `
+          + `before the ${deadlineMilliseconds} ms startup deadline.`,
+      )),
+      deadlineMilliseconds,
+    );
+  });
+  void deadline.catch(() => undefined);
+  const exited = worker.closed.then((outcome): never => {
+    throw new Error(
+      `Protocol race worker exited before "${readiness.marker}" readiness `
+        + `with ${describeRaceWorkerExit(outcome)}.\n${worker.diagnostics()}`,
+    );
+  });
+  void exited.catch(() => undefined);
+  let abortListener: (() => void) | undefined;
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    if (readiness.signal === undefined) {
+      return;
+    }
+    abortListener = () => reject(new Error(
+      `Protocol race worker readiness for "${readiness.marker}" `
+        + "was cancelled by the parent.",
+    ));
+    if (readiness.signal.aborted) {
+      abortListener();
+      return;
+    }
+    readiness.signal.addEventListener("abort", abortListener, { once: true });
+  });
+  void cancelled.catch(() => undefined);
+  const markerPollController = new AbortController();
+  const markerReached = waitForReadinessMarker(
+    readiness.path,
+    markerPollController.signal,
+  ).then(() => Date.now() - startedAt);
+  void markerReached.catch(() => undefined);
+
+  try {
+    return await Promise.race([
+      cancelled,
+      exited,
+      deadline,
+      markerReached,
+    ]);
+  } catch (primaryFailure) {
+    try {
+      await stopRaceWorker(worker);
+    } catch (cleanupFailure) {
+      throw attachCleanupDiagnostics(primaryFailure, [cleanupFailure]);
+    }
+    throw primaryFailure;
+  } finally {
+    markerPollController.abort();
+    if (deadlineTimer !== undefined) {
+      clearTimeout(deadlineTimer);
+    }
+    if (readiness.signal !== undefined && abortListener !== undefined) {
+      readiness.signal.removeEventListener("abort", abortListener);
+    }
+  }
+}
+
+function attachCleanupDiagnostics(
+  primaryFailure: unknown,
+  cleanupFailures: readonly unknown[],
+) {
+  const cleanupDiagnostics = new AggregateError(
+    cleanupFailures,
+    "Protocol race worker cleanup failed.",
+  );
+  if (primaryFailure instanceof Error) {
+    try {
+      Object.defineProperty(primaryFailure, "cause", {
+        configurable: true,
+        value: primaryFailure.cause === undefined
+          ? cleanupDiagnostics
+          : new AggregateError(
+              [primaryFailure.cause, cleanupDiagnostics],
+              "Protocol race worker failure has additional cleanup diagnostics.",
+            ),
+      });
+      return primaryFailure;
+    } catch {
+      // Fall through when an immutable error cannot retain cleanup diagnostics.
+    }
+  }
+  return new AggregateError(
+    [primaryFailure, cleanupDiagnostics],
+    "Protocol race worker operation and cleanup failed.",
+  );
 }
 
 async function readRaceResult(path: string) {
@@ -143,6 +383,432 @@ async function createRaceDatabase() {
     tablePrefix,
   };
 }
+
+type RaceDatabase = Awaited<ReturnType<typeof createRaceDatabase>>;
+
+function fixtureWorkerConfiguration(
+  race: RaceDatabase,
+  name: string,
+  overrides: Partial<RaceWorkerConfiguration> = {},
+): RaceWorkerConfiguration {
+  return {
+    database: race.database,
+    grantId: "fixture-grant",
+    identifier: "fixture-identifier",
+    model: "AccessToken",
+    operation: "upsert",
+    protectionKey: credentialProtectionKey.toString("base64url"),
+    resultFile: join(race.directory, `${name}-result.json`),
+    tablePrefix: race.tablePrefix,
+    ...overrides,
+  };
+}
+
+type RaceScenarioContext = Readonly<{
+  deferCleanup: (cleanup: () => Promise<void>) => void;
+  race: RaceDatabase;
+  startWorker: (configuration: RaceWorkerConfiguration) => RaceWorker;
+}>;
+
+async function runRaceScenario<Result>(
+  operation: (context: RaceScenarioContext) => Promise<Result>,
+) {
+  const race = await createRaceDatabase();
+  const workers: RaceWorker[] = [];
+  const deferredCleanups: Array<() => Promise<void>> = [];
+  let failed = false;
+  let primaryFailure: unknown;
+  let result!: Result;
+  try {
+    result = await operation({
+      deferCleanup(cleanup) {
+        deferredCleanups.push(cleanup);
+      },
+      race,
+      startWorker(configuration) {
+        const worker = startRaceWorker(configuration);
+        workers.push(worker);
+        return worker;
+      },
+    });
+  } catch (error) {
+    failed = true;
+    primaryFailure = error;
+  }
+
+  const cleanupFailures: unknown[] = [];
+  for (const cleanup of deferredCleanups.reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      cleanupFailures.push(error);
+    }
+  }
+  const workerCleanupResults = await Promise.allSettled(
+    workers.map((worker) => stopRaceWorker(worker)),
+  );
+  for (const cleanupResult of workerCleanupResults) {
+    if (cleanupResult.status === "rejected") {
+      cleanupFailures.push(cleanupResult.reason);
+    }
+  }
+  try {
+    if (race.dataSource.isInitialized) {
+      await race.dataSource.destroy();
+    }
+  } catch (error) {
+    cleanupFailures.push(error);
+  }
+  try {
+    await rm(race.directory, { recursive: true, force: true });
+  } catch (error) {
+    cleanupFailures.push(error);
+  }
+
+  if (failed) {
+    if (cleanupFailures.length > 0) {
+      throw attachCleanupDiagnostics(primaryFailure, cleanupFailures);
+    }
+    throw primaryFailure;
+  }
+  if (cleanupFailures.length > 0) {
+    throw new AggregateError(
+      cleanupFailures,
+      "Protocol race worker cleanup failed.",
+    );
+  }
+  return result;
+}
+
+async function expectRaceScenarioCleaned(
+  worker: RaceWorker,
+  directory: string,
+) {
+  expect(worker.running).toBe(false);
+  await expect(access(directory)).rejects.toMatchObject({ code: "ENOENT" });
+}
+
+async function runWrongKeyMutationRace(
+  operation: "consume" | "destroy" | "revokeByGrantId",
+  fixtureBypassProtectionGuard = false,
+) {
+  return runRaceScenario(async ({ deferCleanup, race, startWorker }) => {
+    const holdReady = join(race.directory, "hold-ready");
+    const holdRelease = join(race.directory, "hold-release");
+    const mutationReady = join(race.directory, "mutation-ready");
+    const mutationRelease = join(race.directory, "mutation-release");
+    const wrongReady = join(race.directory, "wrong-ready");
+    const wrongStartRelease = join(race.directory, "wrong-start-release");
+    const correctResultFile = join(race.directory, "correct-result.json");
+    const wrongResultFile = join(race.directory, "wrong-result.json");
+    const identifier = `mutation-race-${operation}`;
+    const grantId = `mutation-grant-${operation}`;
+    const wrongKey = Buffer.from(credentialProtectionKey);
+    wrongKey[0] ^= 0xff;
+    deferCleanup(() => writeFile(holdRelease, "release", "utf8"));
+    deferCleanup(() => writeFile(mutationRelease, "release", "utf8"));
+    deferCleanup(() => writeFile(
+      wrongStartRelease,
+      "release",
+      "utf8",
+    ));
+    await race.dataSource.query(
+      'CREATE TRIGGER "race_hold_first_record" '
+        + 'BEFORE INSERT ON "race_protocol_record" '
+        + 'BEGIN SELECT reserbase_hold_first_record(); END',
+    );
+    const correct = startWorker({
+      database: race.database,
+      grantId,
+      holdReady,
+      holdRelease,
+      identifier,
+      model: "AccessToken",
+      operation: "upsert",
+      protectionKey: credentialProtectionKey.toString("base64url"),
+      resultFile: correctResultFile,
+      tablePrefix: race.tablePrefix,
+    });
+    await correct.waitForReady({
+      marker: "correct-worker first-write trigger barrier",
+      path: holdReady,
+    });
+
+    const wrong = startWorker({
+      database: race.database,
+      fixtureBypassProtectionGuard,
+      grantId,
+      identifier,
+      model: "AccessToken",
+      mutationReady,
+      mutationRelease,
+      operation,
+      protectionKey: wrongKey.toString("base64url"),
+      resultFile: wrongResultFile,
+      startReady: wrongReady,
+      startRelease: wrongStartRelease,
+      tablePrefix: race.tablePrefix,
+    });
+    await wrong.waitForReady({
+      marker: "wrong-key worker start barrier",
+      path: wrongReady,
+    });
+    await writeFile(wrongStartRelease, "release", "utf8");
+    const reachedMutationWindow = await markerAppearsWithin(
+      mutationReady,
+      500,
+    );
+    await writeFile(holdRelease, "release", "utf8");
+    await correct.completed;
+    if (reachedMutationWindow) {
+      await writeFile(mutationRelease, "release", "utf8");
+    }
+    await wrong.completed;
+
+    const [correctResult, wrongResult] = await Promise.all([
+      readRaceResult(correctResultFile),
+      readRaceResult(wrongResultFile),
+    ]);
+    const records = await race.dataSource.query(
+      'SELECT * FROM "race_protocol_record"',
+    ) as Array<Record<string, unknown>>;
+    return { correctResult, reachedMutationWindow, records, wrongResult };
+  });
+}
+
+describe("protocol race worker orchestration", () => {
+  test("reports exit before readiness with the worker exit code", async () => {
+    let directory = "";
+    let worker: RaceWorker | undefined;
+    const error = await runRaceScenario(async ({ race, startWorker }) => {
+      directory = race.directory;
+      const ready = join(directory, "early-exit-ready");
+      worker = startWorker(fixtureWorkerConfiguration(race, "early-exit", {
+        fixtureExitCode: 23,
+        fixtureMode: "exit-before-ready",
+      }));
+      await worker.waitForReady({
+        deadlineMilliseconds: 2_000,
+        marker: "early-exit",
+        path: ready,
+      });
+    }).then(() => undefined, (failure: unknown) => failure);
+
+    expect(String(error)).toMatch(/exited before .* readiness.*exit code 23/isu);
+    await expectRaceScenarioCleaned(worker!, directory);
+  });
+
+  test("gives a nonzero exit precedence when the worker writes a marker", async () => {
+    let directory = "";
+    let worker: RaceWorker | undefined;
+    const error = await runRaceScenario(async ({ race, startWorker }) => {
+      directory = race.directory;
+      const ready = join(directory, "exited-with-marker-ready");
+      worker = startWorker(fixtureWorkerConfiguration(
+        race,
+        "exited-with-marker",
+        {
+          fixtureExitCode: 31,
+          fixtureMode: "exit-before-ready",
+          startReady: ready,
+        },
+      ));
+      await worker.closed;
+      await worker.waitForReady({
+        marker: "worker marker plus nonzero exit",
+        path: ready,
+      });
+    }).then(() => undefined, (failure: unknown) => failure);
+
+    expect(String(error)).toMatch(
+      /worker marker plus nonzero exit.*exit code 31/isu,
+    );
+    await expectRaceScenarioCleaned(worker!, directory);
+  });
+
+  test("gives an already-aborted parent precedence over a marker", async () => {
+    let directory = "";
+    let worker: RaceWorker | undefined;
+    const error = await runRaceScenario(async ({ race, startWorker }) => {
+      directory = race.directory;
+      const ready = join(directory, "pre-aborted-ready");
+      await writeFile(ready, "ready", "utf8");
+      worker = startWorker(fixtureWorkerConfiguration(race, "pre-aborted", {
+        fixtureMode: "ready-only",
+        fixtureReadinessDelayMilliseconds: 5_000,
+      }));
+      const controller = new AbortController();
+      controller.abort();
+      await worker.waitForReady({
+        marker: "pre-aborted marker",
+        path: ready,
+        signal: controller.signal,
+      });
+    }).then(() => undefined, (failure: unknown) => failure);
+
+    expect(String(error)).toContain("pre-aborted marker");
+    expect(String(error)).toContain("cancelled by the parent");
+    await expectRaceScenarioCleaned(worker!, directory);
+  });
+
+  test("retains bounded output when a worker exits before readiness", async () => {
+    const stdoutMarker = "unique-protocol-worker-stdout-marker";
+    const stderrMarker = "unique-protocol-worker-stderr-marker";
+    let directory = "";
+    let worker: RaceWorker | undefined;
+    const error = await runRaceScenario(async ({ race, startWorker }) => {
+      directory = race.directory;
+      const ready = join(directory, "stderr-exit-ready");
+      worker = startWorker(fixtureWorkerConfiguration(race, "stderr-exit", {
+        fixtureExitCode: 29,
+        fixtureMode: "exit-before-ready",
+        fixtureOutputCharacters: 20_000,
+        fixtureStderrMarker: stderrMarker,
+        fixtureStdoutMarker: stdoutMarker,
+      }));
+      await worker.waitForReady({
+        deadlineMilliseconds: 2_000,
+        marker: "stderr-exit",
+        path: ready,
+      });
+    }).then(() => undefined, (failure: unknown) => failure);
+
+    expect(String(error)).toContain(stdoutMarker);
+    expect(String(error)).toContain(stderrMarker);
+    expect(String(error).length).toBeLessThan(17_500);
+    await expectRaceScenarioCleaned(worker!, directory);
+  });
+
+  test("accepts readiness after the former five-second boundary", async () => {
+    let directory = "";
+    let worker: RaceWorker | undefined;
+    const readinessMilliseconds = await runRaceScenario(async ({
+      deferCleanup,
+      race,
+      startWorker,
+    }) => {
+      directory = race.directory;
+      const ready = join(directory, "delayed-ready");
+      const release = join(directory, "delayed-release");
+      deferCleanup(() => writeFile(release, "release", "utf8"));
+      worker = startWorker(fixtureWorkerConfiguration(race, "delayed", {
+        fixtureMode: "ready-only",
+        fixtureReadinessDelayMilliseconds: 5_100,
+        startReady: ready,
+        startRelease: release,
+      }));
+
+      const elapsed = await worker.waitForReady({
+        marker: "delayed fixture",
+        path: ready,
+      });
+      await writeFile(release, "release", "utf8");
+      await worker.completed;
+      return elapsed;
+    });
+
+    expect(readinessMilliseconds).toBeGreaterThanOrEqual(5_000);
+    await expectRaceScenarioCleaned(worker!, directory);
+  }, raceWorkerStartupDeadlineMilliseconds + 5_000);
+
+  test("terminates a worker at its named readiness deadline", async () => {
+    let directory = "";
+    let worker: RaceWorker | undefined;
+    const error = await runRaceScenario(async ({ race, startWorker }) => {
+      directory = race.directory;
+      const ready = join(directory, "timeout-ready");
+      worker = startWorker(fixtureWorkerConfiguration(race, "timeout", {
+        fixtureMode: "ready-only",
+        fixtureReadinessDelayMilliseconds: 5_000,
+        startReady: ready,
+      }));
+      await worker.waitForReady({
+        deadlineMilliseconds: 100,
+        marker: "timeout fixture marker",
+        path: ready,
+      });
+    }).then(() => undefined, (failure: unknown) => failure);
+
+    expect(String(error)).toContain("timeout fixture marker");
+    expect(String(error)).toContain("100 ms startup deadline");
+    await expectRaceScenarioCleaned(worker!, directory);
+  });
+
+  test("propagates non-missing readiness filesystem errors", async () => {
+    let directory = "";
+    let worker: RaceWorker | undefined;
+    const error = await runRaceScenario(async ({ race, startWorker }) => {
+      directory = race.directory;
+      worker = startWorker(fixtureWorkerConfiguration(race, "filesystem", {
+        fixtureMode: "ready-only",
+        fixtureReadinessDelayMilliseconds: 5_000,
+      }));
+      await worker.waitForReady({
+        deadlineMilliseconds: 100,
+        marker: "filesystem error fixture",
+        path: directory,
+      });
+    }).then(() => undefined, (failure: unknown) => failure);
+
+    expect(error).toMatchObject({ code: "EISDIR" });
+    await expectRaceScenarioCleaned(worker!, directory);
+  });
+
+  test("cleans a blocked worker without replacing an assertion failure", async () => {
+    const primaryFailure = new Error("intentional parent assertion failure");
+    const cleanupFailure = new Error("unique cleanup diagnostic");
+    let directory = "";
+    let worker: RaceWorker | undefined;
+    const error = await runRaceScenario(async ({
+      deferCleanup,
+      race,
+      startWorker,
+    }) => {
+      directory = race.directory;
+      const ready = join(directory, "assertion-ready");
+      worker = startWorker(fixtureWorkerConfiguration(race, "assertion", {
+        fixtureMode: "ready-only",
+        startReady: ready,
+        startRelease: join(directory, "unreleased-assertion-worker"),
+      }));
+      deferCleanup(async () => {
+        throw cleanupFailure;
+      });
+      await worker.waitForReady({ marker: "assertion fixture", path: ready });
+      throw primaryFailure;
+    }).then(() => undefined, (failure: unknown) => failure);
+
+    expect(error).toBe(primaryFailure);
+    expect(primaryFailure.cause).toBeInstanceOf(AggregateError);
+    expect((primaryFailure.cause as AggregateError).errors).toContain(
+      cleanupFailure,
+    );
+    await expectRaceScenarioCleaned(worker!, directory);
+  });
+
+  test("terminates readiness when the parent cancels", async () => {
+    let directory = "";
+    let worker: RaceWorker | undefined;
+    const error = await runRaceScenario(async ({ race, startWorker }) => {
+      directory = race.directory;
+      const ready = join(directory, "cancelled-ready");
+      worker = startWorker(fixtureWorkerConfiguration(race, "cancelled", {
+        fixtureMode: "ready-only",
+        fixtureReadinessDelayMilliseconds: 5_000,
+        startReady: ready,
+      }));
+      await worker.waitForReady({
+        marker: "parent-cancelled fixture",
+        path: ready,
+        signal: AbortSignal.timeout(50),
+      });
+    }).then(() => undefined, (failure: unknown) => failure);
+
+    expect(String(error)).toContain("parent-cancelled fixture");
+    expect(String(error)).toContain("cancelled by the parent");
+    await expectRaceScenarioCleaned(worker!, directory);
+  });
+});
 
 describe("oidc-provider TypeORM adapter contract", () => {
   let dataSource: DataSource;
@@ -443,20 +1109,23 @@ describe("oidc-provider TypeORM adapter contract", () => {
   ] as const)(
     "serializes %s-key first writes across separate processes",
     async (_description, secondKey, expectedStatuses) => {
-      const race = await createRaceDatabase();
-      const firstResultFile = join(race.directory, "first-result.json");
-      const secondResultFile = join(race.directory, "second-result.json");
-      const holdReady = join(race.directory, "hold-ready");
-      const holdRelease = join(race.directory, "hold-release");
-      const secondReady = join(race.directory, "second-ready");
-      const secondStarted = join(race.directory, "second-started");
-      const secondStartRelease = join(
-        race.directory,
-        "second-start-release",
-      );
-      let first: ReturnType<typeof startRaceWorker> | undefined;
-      let second: ReturnType<typeof startRaceWorker> | undefined;
-      try {
+      await runRaceScenario(async ({ deferCleanup, race, startWorker }) => {
+        const firstResultFile = join(race.directory, "first-result.json");
+        const secondResultFile = join(race.directory, "second-result.json");
+        const holdReady = join(race.directory, "hold-ready");
+        const holdRelease = join(race.directory, "hold-release");
+        const secondReady = join(race.directory, "second-ready");
+        const secondStarted = join(race.directory, "second-started");
+        const secondStartRelease = join(
+          race.directory,
+          "second-start-release",
+        );
+        deferCleanup(() => writeFile(holdRelease, "release", "utf8"));
+        deferCleanup(() => writeFile(
+          secondStartRelease,
+          "release",
+          "utf8",
+        ));
         await race.dataSource.query(
           'CREATE TRIGGER "race_hold_first_writer" '
             + 'BEFORE INSERT ON "race_protocol_record" '
@@ -469,7 +1138,7 @@ describe("oidc-provider TypeORM adapter contract", () => {
           operation: "upsert" as const,
           tablePrefix: race.tablePrefix,
         };
-        first = startRaceWorker({
+        const first = startWorker({
           ...shared,
           holdReady,
           holdRelease,
@@ -478,9 +1147,12 @@ describe("oidc-provider TypeORM adapter contract", () => {
           protectionKey: credentialProtectionKey.toString("base64url"),
           resultFile: firstResultFile,
         });
-        expect(await waitForFile(holdReady)).toBe(true);
+        await first.waitForReady({
+          marker: "first-writer trigger barrier",
+          path: holdReady,
+        });
 
-        second = startRaceWorker({
+        const second = startWorker({
           ...shared,
           identifier: "separate-process-b",
           model: "FirstWriteContender",
@@ -490,9 +1162,15 @@ describe("oidc-provider TypeORM adapter contract", () => {
           startReady: secondReady,
           startRelease: secondStartRelease,
         });
-        expect(await waitForFile(secondReady)).toBe(true);
+        await second.waitForReady({
+          marker: "second-worker start barrier",
+          path: secondReady,
+        });
         await writeFile(secondStartRelease, "release", "utf8");
-        expect(await waitForFile(secondStarted)).toBe(true);
+        await second.waitForReady({
+          marker: "second-worker operation start",
+          path: secondStarted,
+        });
         await delay(50);
         await writeFile(holdRelease, "release", "utf8");
         await Promise.all([first.completed, second.completed]);
@@ -519,20 +1197,9 @@ describe("oidc-provider TypeORM adapter contract", () => {
         expect(records).toHaveLength(
           expectedStatuses.filter((status) => status === "fulfilled").length,
         );
-      } finally {
-        await writeFile(holdRelease, "release", "utf8");
-        await writeFile(secondStartRelease, "release", "utf8");
-        await Promise.all([
-          stopRaceWorker(first),
-          stopRaceWorker(second),
-        ]);
-        if (race.dataSource.isInitialized) {
-          await race.dataSource.destroy();
-        }
-        await rm(race.directory, { recursive: true, force: true });
-      }
+      });
     },
-    20_000,
+    75_000,
   );
 
   test.each([
@@ -542,100 +1209,31 @@ describe("oidc-provider TypeORM adapter contract", () => {
   ] as const)(
     "keeps a wrong-key %s atomic with its guard check during first write",
     async (operation) => {
-      const race = await createRaceDatabase();
-      const holdReady = join(race.directory, "hold-ready");
-      const holdRelease = join(race.directory, "hold-release");
-      const mutationReady = join(race.directory, "mutation-ready");
-      const mutationRelease = join(race.directory, "mutation-release");
-      const wrongReady = join(race.directory, "wrong-ready");
-      const wrongStartRelease = join(race.directory, "wrong-start-release");
-      const correctResultFile = join(race.directory, "correct-result.json");
-      const wrongResultFile = join(race.directory, "wrong-result.json");
-      const identifier = `mutation-race-${operation}`;
-      const grantId = `mutation-grant-${operation}`;
-      const wrongKey = Buffer.from(credentialProtectionKey);
-      wrongKey[0] ^= 0xff;
-      let correct: ReturnType<typeof startRaceWorker> | undefined;
-      let wrong: ReturnType<typeof startRaceWorker> | undefined;
-      try {
-        await race.dataSource.query(
-          'CREATE TRIGGER "race_hold_first_record" '
-            + 'BEFORE INSERT ON "race_protocol_record" '
-            + 'BEGIN SELECT reserbase_hold_first_record(); END',
-        );
-        correct = startRaceWorker({
-          database: race.database,
-          grantId,
-          holdReady,
-          holdRelease,
-          identifier,
-          model: "AccessToken",
-          operation: "upsert",
-          protectionKey: credentialProtectionKey.toString("base64url"),
-          resultFile: correctResultFile,
-          tablePrefix: race.tablePrefix,
-        });
-        expect(await waitForFile(
-          holdReady,
-          operation === "revokeByGrantId" ? 30_000 : 5_000,
-        )).toBe(true);
+      const observation = await runWrongKeyMutationRace(operation);
 
-        wrong = startRaceWorker({
-          database: race.database,
-          grantId,
-          identifier,
-          model: "AccessToken",
-          mutationReady,
-          mutationRelease,
-          operation,
-          protectionKey: wrongKey.toString("base64url"),
-          resultFile: wrongResultFile,
-          startReady: wrongReady,
-          startRelease: wrongStartRelease,
-          tablePrefix: race.tablePrefix,
-        });
-        expect(await waitForFile(wrongReady)).toBe(true);
-        await writeFile(wrongStartRelease, "release", "utf8");
-        const reachedOldMutationWindow = await waitForFile(
-          mutationReady,
-          500,
-        );
-        await writeFile(holdRelease, "release", "utf8");
-        await correct.completed;
-        if (reachedOldMutationWindow) {
-          await writeFile(mutationRelease, "release", "utf8");
-        }
-        await wrong.completed;
-
-        expect(reachedOldMutationWindow).toBe(false);
-        expect(await readRaceResult(correctResultFile)).toEqual({
-          status: "fulfilled",
-        });
-        expect(await readRaceResult(wrongResultFile)).toEqual({
-          status: "rejected",
-          error: "TypeError: Protocol persistence operation failed.",
-        });
-        const records = await race.dataSource.query(
-          'SELECT * FROM "race_protocol_record"',
-        ) as Array<Record<string, unknown>>;
-        expect(records).toHaveLength(1);
-        expect(records[0]?.consumed_at).toBeNull();
-      } finally {
-        await writeFile(holdRelease, "release", "utf8");
-        await writeFile(mutationRelease, "release", "utf8");
-        await writeFile(wrongStartRelease, "release", "utf8");
-        await Promise.all([
-          stopRaceWorker(correct),
-          stopRaceWorker(wrong),
-        ]);
-        if (race.dataSource.isInitialized) {
-          await race.dataSource.destroy();
-        }
-        await rm(race.directory, { recursive: true, force: true });
-      }
+      expect(observation.reachedMutationWindow).toBe(false);
+      expect(observation.correctResult).toEqual({ status: "fulfilled" });
+      expect(observation.wrongResult).toEqual({
+        status: "rejected",
+        error: "TypeError: Protocol persistence operation failed.",
+      });
+      expect(observation.records).toHaveLength(1);
+      expect(observation.records[0]?.consumed_at).toBeNull();
     },
-    45_000,
+    75_000,
   );
+
+  test("detects an intentionally non-atomic wrong-key mutation fixture", async () => {
+    const observation = await runWrongKeyMutationRace(
+      "revokeByGrantId",
+      true,
+    );
+
+    expect(observation.reachedMutationWindow).toBe(true);
+    expect(observation.correctResult).toEqual({ status: "fulfilled" });
+    expect(observation.wrongResult).toEqual({ status: "fulfilled" });
+    expect(observation.records).toHaveLength(0);
+  }, 75_000);
 
   test("rolls back first-write domain initialization when record insert fails", async () => {
     await dataSource.query(
