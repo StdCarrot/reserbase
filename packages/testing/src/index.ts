@@ -103,5 +103,14 @@ export {
   type Stage41CalDavClientProfileId,
   type Stage41CalDavClientProfileTarget,
 } from "./stage-4-1/caldav-client-evidence.js";
+export {
+  STAGE_4_1_CLOSURE_TASK_IDS,
+  STAGE_4_1_EXPECTED_CLOSURE_EVIDENCE,
+  STAGE_4_1_TASK_COMMITS,
+  assertStage41ExpectedClosureEvidence,
+  type Stage41ClosureTaskId,
+  type Stage41ExpectedClosureEvidence,
+  type Stage41TaskCommitExpectation,
+} from "./stage-4-1/identity-calendar-closure-matrix.js";
 
 export const packageName = "@reserbase/testing" as const;

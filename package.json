@@ -35,7 +35,9 @@
     "verify:stage-3:source": "pnpm verify && pnpm verify:stage-3:examples && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/public-api.test.ts test/administration.test.ts",
     "verify:stage-4": "node scripts/verify-stage-4.mjs",
     "verify:stage-4:minimum": "node scripts/verify-stage-4.mjs --minimum",
-    "verify:stage-4:source": "pnpm verify && pnpm test:stage-4:reference"
+    "verify:stage-4:source": "pnpm verify && pnpm test:stage-4:reference",
+    "verify:stage-4-1": "node scripts/verify-stage-4-1.mjs",
+    "verify:stage-4-1:minimum": "node scripts/verify-stage-4-1.mjs --minimum"
   },
   "devDependencies": {
     "typescript": "catalog:",

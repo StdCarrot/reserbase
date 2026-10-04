@@ -3,6 +3,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rm,
   symlink,
   writeFile,
@@ -20,6 +21,24 @@ import {
   runStage4Commands,
   validateStage4MinimumOverlayPaths,
 } from "../scripts/verify-stage-4.mjs";
+import {
+  STAGE41_IMPLEMENTATION_TASK_COMMITS,
+  STAGE41_MINIMUM_OVERLAY_PATHS,
+  assertStage41BrowserEvidence,
+  assertStage41ClosurePaths,
+  assertStage41CommitHistory,
+  assertStage41MigrationCatalogs,
+  assertStage41RepositoryObservation,
+  assertStage41VitestReport,
+  currentStage41Commands,
+  migrationIdsFromFileNames,
+  minimumStage41Command,
+  minimumSourceStage41Commands,
+  prepareStage41ClientEvidence,
+  requireStage41ClientEvidencePath,
+  runStage41Commands,
+  validateStage41MinimumOverlayPaths,
+} from "../scripts/verify-stage-4-1.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const executeFile = promisify(execFile);
@@ -295,5 +314,499 @@ describe("Stage 4 source verification", () => {
     } finally {
       await rm(temporaryDirectory, { force: true, recursive: true });
     }
+  });
+});
+
+const stage41Expected = Object.freeze({
+  browserFlowResultIds: Object.freeze([
+    "browser:M4.1-T03-FIRST",
+    "browser:M4.1-T03-SECOND",
+  ]),
+  migrationIds: Object.freeze([
+    "0000000000001-compatibility-proof",
+    "0000000000017-external-identity-issuer",
+  ]),
+  operationIds: Object.freeze(["booking.read", "oauthClient.create"]),
+  taskCommits: Object.freeze([
+    Object.freeze({ subject: "first subject", taskId: "M4.1-T01" }),
+    Object.freeze({ subject: "second subject", taskId: "M4.1-T02" }),
+  ]),
+  vitestCases: Object.freeze([
+    Object.freeze({
+      file: "packages/example/test/example.test.ts",
+      id: "vitest:unit:packages/example/test/example.test.ts#example suite > first case",
+      project: "unit",
+      testName: "example suite > first case",
+    }),
+    Object.freeze({
+      file: "packages/example/test/example.test.ts",
+      id: "vitest:unit:packages/example/test/example.test.ts#example suite > second case",
+      project: "unit",
+      testName: "example suite > second case",
+    }),
+  ]),
+});
+
+function vitestReport(
+  entries: readonly Readonly<{ name: string; status: string }>[],
+) {
+  return {
+    success: entries.every(({ status }) => status === "passed"),
+    testResults: [{
+      assertionResults: entries.map(({ name, status }) => ({
+        ancestorTitles: ["example suite"],
+        fullName: `example suite ${name}`,
+        status,
+        title: name,
+      })),
+      name: resolve(
+        repositoryRoot,
+        "packages/example/test/example.test.ts",
+      ),
+    }],
+  };
+}
+
+describe("Stage 4.1 exit verification", () => {
+  test("declares the exact current and minimum command surfaces", () => {
+    const current = currentStage41Commands("/temporary/reports");
+    const labels = current.map(({ label }) => label);
+    const minimumSourceLabels = minimumSourceStage41Commands(
+      "/temporary/reports",
+    ).map(({ label }) => label);
+    const minimum = minimumStage41Command(
+      "/temporary/source",
+      "stage-4-1-minimum-test",
+      "/temporary/evidence/manifest.json",
+      "0123456789abcdef0123456789abcdef01234567",
+      {},
+    );
+
+    expect(labels).toEqual([
+      "Validate Stage 4.1 commit history and scope",
+      "Require healthy PostgreSQL and MySQL endpoints",
+      "Record Node.js version",
+      "Record pnpm version",
+      "Record agent-browser version",
+      "Build the complete workspace serially",
+      "Type-check the complete workspace serially",
+      "Run Stage 4 unit evidence with JSON results",
+      "Run Stage 4 integration evidence with JSON results",
+      "Build the optimized reference host",
+      "Run exhaustive optimized reference evidence with JSON results",
+      "Check package boundaries",
+      "Validate reviewed CalDAV client fixtures",
+      "Run real Stage 4 interaction browser acceptance",
+      "Validate aggregate external-client evidence",
+    ]);
+    expect(current).toEqual([
+      {
+        arguments: ["scripts/verify-stage-4-1.mjs", "--validate-repository-scope"],
+        command: process.execPath,
+        label: "Validate Stage 4.1 commit history and scope",
+      },
+      {
+        arguments: ["-e", expect.stringContaining("PostgreSQL and MySQL Stage 4.1 endpoints")],
+        command: process.execPath,
+        label: "Require healthy PostgreSQL and MySQL endpoints",
+      },
+      { arguments: ["--version"], command: process.execPath, label: "Record Node.js version" },
+      { arguments: ["--version"], command: "pnpm", label: "Record pnpm version" },
+      { arguments: ["--version"], command: "agent-browser", label: "Record agent-browser version" },
+      { arguments: ["build:verification"], command: "pnpm", label: "Build the complete workspace serially" },
+      { arguments: ["typecheck:verification"], command: "pnpm", label: "Type-check the complete workspace serially" },
+      {
+        arguments: [
+          "exec", "vitest", "run", "--config", "vitest.config.ts",
+          "--project", "unit", "--no-file-parallelism", "--reporter=json",
+          "--outputFile=/temporary/reports/unit.json",
+        ],
+        command: "pnpm",
+        evidence: {
+          project: "unit",
+          reportPath: "/temporary/reports/unit.json",
+          type: "vitest",
+        },
+        label: "Run Stage 4 unit evidence with JSON results",
+      },
+      {
+        arguments: [
+          "exec", "vitest", "run", "--config", "vitest.config.ts",
+          "--project", "integration", "--no-file-parallelism", "--reporter=json",
+          "--outputFile=/temporary/reports/integration.json",
+        ],
+        command: "pnpm",
+        evidence: {
+          project: "integration",
+          reportPath: "/temporary/reports/integration.json",
+          type: "vitest",
+        },
+        label: "Run Stage 4 integration evidence with JSON results",
+      },
+      {
+        arguments: ["--filter", "@reserbase/reference-next", "build"],
+        command: "pnpm",
+        label: "Build the optimized reference host",
+      },
+      {
+        arguments: [
+          "--dir", "apps/reference-next", "exec", "vitest", "run", "--config",
+          "vitest.config.ts", "test/operation-composition.test.ts",
+          "test/public-api.test.ts", "test/administration.test.ts",
+          "test/production-server.test.ts", "test/oauth-endpoints.test.ts",
+          "test/auth-browser.test.ts", "test/shared-auth-persistence.test.ts",
+          "--no-file-parallelism", "--reporter=json",
+          "--outputFile=/temporary/reports/reference.json",
+        ],
+        command: "pnpm",
+        evidence: {
+          project: "reference",
+          reportPath: "/temporary/reports/reference.json",
+          type: "vitest",
+        },
+        label: "Run exhaustive optimized reference evidence with JSON results",
+      },
+      { arguments: ["check:boundaries"], command: "pnpm", label: "Check package boundaries" },
+      { arguments: ["test:stage-4-1:caldav-client"], command: "pnpm", label: "Validate reviewed CalDAV client fixtures" },
+      {
+        arguments: ["test:stage-4:browser"],
+        command: "pnpm",
+        evidence: { type: "browser" },
+        label: "Run real Stage 4 interaction browser acceptance",
+      },
+      {
+        arguments: ["scripts/verify-stage-4-1.mjs", "--validate-client-evidence"],
+        command: process.execPath,
+        label: "Validate aggregate external-client evidence",
+      },
+    ]);
+    expect(minimumSourceLabels).toEqual(labels.filter((label) => ![
+      "Validate Stage 4.1 commit history and scope",
+      "Record agent-browser version",
+      "Run real Stage 4 interaction browser acceptance",
+    ].includes(label)));
+    expect(STAGE41_MINIMUM_OVERLAY_PATHS).toEqual([
+      "package.json",
+      "packages/testing/src/index.ts",
+      "packages/testing/src/stage-4-1/identity-calendar-closure-matrix.ts",
+      "packages/testing/test/stage-4-1-identity-calendar-closure.test.ts",
+      "scripts/verify-stage-4-1.mjs",
+      "tests/stage-4-verification.test.ts",
+    ]);
+    expect(minimum).toEqual({
+      arguments: [
+        "run",
+        "--rm",
+        "--name",
+        "stage-4-1-minimum-test",
+        "--add-host",
+        "host.docker.internal:host-gateway",
+        "--volume",
+        "/temporary/source:/source:ro",
+        "--volume",
+        "/temporary/evidence:/client-evidence:ro",
+        "--env",
+        "NEXT_TELEMETRY_DISABLED=1",
+        "--env",
+        "RESERBASE_MYSQL_HOST=host.docker.internal",
+        "--env",
+        "RESERBASE_POSTGRES_HOST=host.docker.internal",
+        "--env",
+        "RESERBASE_STAGE4_1_CLIENT_EVIDENCE=/client-evidence/manifest.json",
+        "--env",
+        "RESERBASE_STAGE4_1_COMMIT=0123456789abcdef0123456789abcdef01234567",
+        "node:22.13.0-bookworm",
+        "sh",
+        "-euc",
+        [
+          "set -eu",
+          "cp -a /source /workspace",
+          "cd /workspace",
+          "npm install --global pnpm@10.34.5",
+          'test "$(node --version)" = "v22.13.0"',
+          'test "$(pnpm --version)" = "10.34.5"',
+          "pnpm install --frozen-lockfile",
+          "pnpm verify:stage-4-1 --minimum-source",
+        ].join("\n"),
+      ],
+      command: "docker",
+      label: "Run Stage 4.1 minimum source verification on Node.js 22.13.0",
+    });
+    expect(minimum.arguments.join(" ")).not.toMatch(
+      /agent-browser|--profile|--actual/u,
+    );
+
+    return readFile(resolve(repositoryRoot, "package.json"), "utf8")
+      .then((source) => {
+        const scripts = (JSON.parse(source) as {
+          scripts: Record<string, string>;
+        }).scripts;
+        expect(scripts["verify:stage-4-1"]).toBe(
+          "node scripts/verify-stage-4-1.mjs",
+        );
+        expect(scripts["verify:stage-4-1:minimum"]).toBe(
+          "node scripts/verify-stage-4-1.mjs --minimum",
+        );
+      });
+  });
+
+  test("accepts only passed expected Vitest tuples from the executed project", () => {
+    const valid = vitestReport([
+      { name: "first case", status: "passed" },
+      { name: "second case", status: "passed" },
+    ]);
+    expect(assertStage41VitestReport({
+      expectedCases: stage41Expected.vitestCases,
+      project: "unit",
+      report: valid,
+      repositoryRoot,
+    })).toEqual(stage41Expected.vitestCases.map(({ id }) => id));
+
+    for (const invalid of [
+      vitestReport([{ name: "first case", status: "passed" }]),
+      vitestReport([
+        { name: "first case", status: "passed" },
+        { name: "renamed case", status: "passed" },
+      ]),
+      vitestReport([
+        { name: "first case", status: "passed" },
+        { name: "second case", status: "skipped" },
+      ]),
+      vitestReport([
+        { name: "first case", status: "passed" },
+        { name: "first case", status: "passed" },
+        { name: "second case", status: "passed" },
+      ]),
+    ]) {
+      expect(() => assertStage41VitestReport({
+        expectedCases: stage41Expected.vitestCases,
+        project: "unit",
+        report: invalid,
+        repositoryRoot,
+      })).toThrow(/Vitest evidence/iu);
+    }
+    expect(() => assertStage41VitestReport({
+      expectedCases: stage41Expected.vitestCases,
+      project: "integration",
+      report: valid,
+      repositoryRoot,
+    })).toThrow(/outside the executed project/iu);
+  });
+
+  test("requires the exact immutable implementation history and closure paths", () => {
+    const closure = {
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      subject: "test: close stage 4.1 acceptance",
+    };
+    const valid = [...STAGE41_IMPLEMENTATION_TASK_COMMITS, closure];
+    expect(assertStage41CommitHistory(valid)).toEqual(valid);
+    expect(() => assertStage41CommitHistory(valid.slice(0, -1)))
+      .toThrow(/closure commit|history/iu);
+    expect(() => assertStage41CommitHistory([
+      { ...valid[0]!, commit: "f".repeat(40) },
+      ...valid.slice(1),
+    ])).toThrow(/commit history/iu);
+    expect(() => assertStage41CommitHistory([
+      ...valid,
+      { commit: "f".repeat(40), subject: "feat(delivery): add outbox" },
+    ])).toThrow(/commit history/iu);
+
+    expect(assertStage41ClosurePaths(STAGE41_MINIMUM_OVERLAY_PATHS))
+      .toEqual(STAGE41_MINIMUM_OVERLAY_PATHS);
+    expect(() => assertStage41ClosurePaths([
+      ...STAGE41_MINIMUM_OVERLAY_PATHS,
+      "packages/notifications/src/outbox.ts",
+    ])).toThrow(/closure paths|Stage 5/iu);
+  });
+
+  test("requires the same exact migration set in every dialect", () => {
+    expect(migrationIdsFromFileNames([
+      "0000000000001-compatibility-proof.ts",
+      "0000000000017-external-identity-issuer.ts",
+      "README.md",
+    ])).toEqual(stage41Expected.migrationIds);
+    const expected = {
+      mysql: stage41Expected.migrationIds.filter((id) => !id.includes("protocol-record")),
+      postgres: stage41Expected.migrationIds.filter((id) => !id.includes("protocol-record")),
+      sqlite: [...stage41Expected.migrationIds],
+    };
+    const valid = structuredClone(expected);
+    expect(assertStage41MigrationCatalogs(valid, expected))
+      .toEqual(valid);
+    expect(() => assertStage41MigrationCatalogs({
+      ...valid,
+      mysql: [...valid.mysql, "0000000000018-delivery-outbox"],
+    }, expected)).toThrow(/migration 18|Stage 5|dialect/iu);
+  });
+
+  test("fails before expensive commands when aggregate client evidence is absent", () => {
+    expect(requireStage41ClientEvidencePath({
+      RESERBASE_STAGE4_1_CLIENT_EVIDENCE: "/evidence/manifest.json",
+    })).toBe("/evidence/manifest.json");
+    expect(() => requireStage41ClientEvidencePath({})).toThrow(
+      /RESERBASE_STAGE4_1_CLIENT_EVIDENCE/iu,
+    );
+    expect(() => requireStage41ClientEvidencePath({
+      RESERBASE_STAGE4_1_CLIENT_EVIDENCE: "relative/manifest.json",
+    })).toThrow(/absolute/iu);
+  });
+
+  test("copies only reviewed regular client artifacts into the minimum mount", async () => {
+    const source = await mkdtemp(join(tmpdir(), "stage-4-1-client-source-"));
+    const names = [
+      "manifest.json",
+      "apple-calendar.result.json",
+      "apple-calendar.trace.json",
+      "thunderbird.result.json",
+      "thunderbird.trace.json",
+      "davx5.result.json",
+      "davx5.trace.json",
+    ];
+    let prepared: Awaited<ReturnType<typeof prepareStage41ClientEvidence>>
+      | undefined;
+    try {
+      await Promise.all(names.map((name) => writeFile(join(source, name), "{}\n")));
+      await writeFile(join(source, "unrelated-private-file.txt"), "private\n");
+      prepared = await prepareStage41ClientEvidence(join(source, "manifest.json"));
+      expect((await readdir(prepared.temporaryDirectory)).sort())
+        .toEqual([...names].sort());
+      expect(prepared.temporaryDirectory).not.toBe(source);
+    } finally {
+      if (prepared !== undefined) {
+        await rm(prepared.temporaryDirectory, { force: true, recursive: true });
+      }
+      await rm(source, { force: true, recursive: true });
+    }
+  });
+
+  test("requires the exact machine-readable browser result identifiers", () => {
+    const valid = [
+      JSON.stringify({
+        evidence: [{ caseId: "M4.1-T03-FIRST" }],
+        renderer: "default",
+        scenario: "stage-4-identity",
+      }),
+      JSON.stringify({
+        evidence: [{ caseId: "M4.1-T03-SECOND" }],
+        renderer: "host",
+        scenario: "stage-4-identity",
+      }),
+    ].join("\n");
+    expect(assertStage41BrowserEvidence(
+      valid,
+      stage41Expected.browserFlowResultIds,
+    )).toEqual(stage41Expected.browserFlowResultIds);
+    expect(() => assertStage41BrowserEvidence(
+      valid.replace("SECOND", "RENAMED"),
+      stage41Expected.browserFlowResultIds,
+    )).toThrow(/browser evidence/iu);
+    expect(() => assertStage41BrowserEvidence(
+      `${valid}\n${valid}`,
+      stage41Expected.browserFlowResultIds,
+    )).toThrow(/duplicate/iu);
+  });
+
+  test("rejects dirty, changed-history, and Stage 5 repository observations", () => {
+    const valid = {
+      commitSubjects: ["first subject", "second subject"],
+      migrationIds: [...stage41Expected.migrationIds],
+      operationIds: [...stage41Expected.operationIds],
+      statusPaths: [] as string[],
+    };
+    expect(assertStage41RepositoryObservation(valid, stage41Expected))
+      .toEqual(valid);
+    expect(() => assertStage41RepositoryObservation({
+      ...valid,
+      statusPaths: ["packages/server/src/outbox.ts"],
+    }, stage41Expected)).toThrow(/clean/iu);
+    expect(() => assertStage41RepositoryObservation({
+      ...valid,
+      commitSubjects: ["first subject", "changed"],
+    }, stage41Expected)).toThrow(/commit history/iu);
+    expect(() => assertStage41RepositoryObservation({
+      ...valid,
+      operationIds: [...valid.operationIds, "notification.deliver"],
+    }, stage41Expected)).toThrow(/Stage 5|operation/iu);
+    expect(() => assertStage41RepositoryObservation({
+      ...valid,
+      migrationIds: [...valid.migrationIds, "0000000000018-outbox"],
+    }, stage41Expected)).toThrow(/migration 18|Stage 5/iu);
+  });
+
+  test("rejects private, local, dependency, generated, browser, and database overlays", () => {
+    for (const path of [
+      "ai-docs/implementation-plan.md",
+      "AGENTS.md",
+      "pnpm-lock.yaml",
+      "node_modules/example/index.js",
+      "packages/testing/dist/index.js",
+      ".agent-browser/session.json",
+      "temporary.sqlite-wal",
+      "../outside.ts",
+    ]) {
+      expect(() => validateStage41MinimumOverlayPaths([path]))
+        .toThrow(/forbidden/iu);
+    }
+    expect(validateStage41MinimumOverlayPaths(STAGE41_MINIMUM_OVERLAY_PATHS))
+      .toEqual(STAGE41_MINIMUM_OVERLAY_PATHS);
+  });
+
+  test("preserves command failure, signal, and byte-level hygiene failures", async () => {
+    const state = (value: string) => ({
+      trackedDiff: Buffer.from(value),
+      trackedObjectIds: Buffer.from(value),
+      untrackedPaths: Buffer.from(value),
+    });
+    const command = { label: "contract command", command: "fixture", arguments: [] };
+    function dependencies(input: {
+      readonly after?: string;
+      readonly exitCode: number;
+      readonly signal?: "SIGINT" | "SIGTERM";
+    }) {
+      const states = [state("before"), state(input.after ?? "before")];
+      let listener: ((signal: "SIGINT" | "SIGTERM") => void) | undefined;
+      return {
+        captureState: async () => states.shift()!,
+        execute: async () => {
+          if (input.signal !== undefined) listener?.(input.signal);
+          return {
+            exitCode: input.exitCode,
+            signal: input.signal ?? null,
+            stderr: input.exitCode === 0 ? "" : "stderr evidence",
+            stdout: input.exitCode === 0 ? "" : "stdout evidence",
+          };
+        },
+        signals: {
+          subscribe(next: typeof listener) {
+            listener = next;
+            return () => { listener = undefined; };
+          },
+        },
+        writeStderr: () => undefined,
+        writeStdout: () => undefined,
+      };
+    }
+
+    await expect(runStage41Commands([command], {
+      dependencies: dependencies({ exitCode: 9 }),
+      environment: {},
+      repositoryRoot,
+    })).rejects.toMatchObject({
+      exitCode: 9,
+      message: expect.stringMatching(/stdout evidence[\s\S]*stderr evidence/u),
+    });
+    await expect(runStage41Commands([command], {
+      dependencies: dependencies({ exitCode: 143, signal: "SIGTERM" }),
+      environment: {},
+      repositoryRoot,
+    })).rejects.toMatchObject({
+      exitCode: 143,
+      message: expect.stringContaining("SIGTERM"),
+    });
+    await expect(runStage41Commands([command], {
+      dependencies: dependencies({ after: "changed", exitCode: 0 }),
+      environment: {},
+      repositoryRoot,
+    })).rejects.toThrow(/changed repository state/iu);
   });
 });
