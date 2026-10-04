@@ -34,6 +34,9 @@ type ExampleHandler = (
   context: TrustedOrganizationContext,
   argument?: unknown,
 ) => Promise<ApplicationResult>;
+type MutableCoreOperationServices = {
+  -readonly [OperationId in CoreOperationId]: CoreOperationServices[OperationId];
+};
 
 export const academyAuthAdapter = Object.freeze({
   managementCapabilities: Object.freeze([]),
@@ -138,7 +141,7 @@ async function editEvidence() {
 function createServices(): CoreOperationServices {
   const services = Object.fromEntries(CORE_OPERATION_IDS.map((operationId) => (
     [operationId, unavailable]
-  ))) as Record<CoreOperationId, PublicOperationHandler>;
+  ))) as unknown as MutableCoreOperationServices;
 
   services["booking.create"] = operation(async (_context, input) => {
     const value = input as PublicBookingCreateCommand;

@@ -33,6 +33,9 @@ type ExampleHandler = (
   context: TrustedOrganizationContext,
   argument?: unknown,
 ) => Promise<ApplicationResult>;
+type MutableCoreOperationServices = {
+  -readonly [OperationId in CoreOperationId]: CoreOperationServices[OperationId];
+};
 
 function roleFromRequest(request: Request): ExampleRole {
   const supplied = request.headers.get("x-example-role")?.toUpperCase();
@@ -135,7 +138,7 @@ const unavailable = operation(async () => {
 function createServices(): CoreOperationServices {
   const services = Object.fromEntries(CORE_OPERATION_IDS.map((operationId) => (
     [operationId, unavailable]
-  ))) as Record<CoreOperationId, PublicOperationHandler>;
+  ))) as unknown as MutableCoreOperationServices;
 
   services["booking.create"] = operation(async (_context, input) => {
     const value = command<PublicBookingCreateCommand>(input);

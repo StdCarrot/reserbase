@@ -39,6 +39,37 @@ function decodeJwt(value: string) {
   };
 }
 
+function serializedError(error: unknown) {
+  if (!(error instanceof Error)) {
+    return error;
+  }
+  return {
+    ...Object.fromEntries(Object.entries(error)),
+    message: error.message,
+    name: error.name,
+    stack: error.stack,
+  };
+}
+
+async function captureRejectedOperation(operation: () => Promise<unknown>) {
+  try {
+    await operation();
+  } catch (error) {
+    return serializedError(error);
+  }
+  throw new TypeError("Expected the credential operation to reject.");
+}
+
+function expectRawCredentialsAbsent(
+  rawCredentials: readonly string[],
+  ...surfaces: readonly unknown[]
+) {
+  const serialized = JSON.stringify(surfaces);
+  for (const rawCredential of rawCredentials) {
+    expect(serialized).not.toContain(rawCredential);
+  }
+}
+
 describe("exchange and CalDAV credentials", () => {
   let dataSource: DataSource;
   let audits: ExchangeCredentialAuditEvent[];
@@ -116,6 +147,11 @@ describe("exchange and CalDAV credentials", () => {
 
   test("stores only hashes, displays secrets once, and exchanges user and service credentials for short JWTs", async () => {
     const { service, signingKeys } = await createService();
+    const rawCredentialMarkers = new Set<string>();
+    const issuedApiCredentials: Array<Readonly<{
+      principalId: string;
+      secret: string;
+    }>> = [];
     for (
       const [principalId, subjectKind] of [
         ["user-1", "USER"],
@@ -130,6 +166,9 @@ describe("exchange and CalDAV credentials", () => {
         subjectKind,
       });
       expect(issued.secret).toMatch(/^rb_api_[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/u);
+      expect(rawCredentialMarkers.has(issued.secret)).toBe(false);
+      rawCredentialMarkers.add(issued.secret);
+      issuedApiCredentials.push({ principalId, secret: issued.secret });
       expect(issued.credential).not.toHaveProperty("secret");
       await expect(service.listApiCredentials({
         organizationId: "organization-1",
@@ -221,12 +260,32 @@ describe("exchange and CalDAV credentials", () => {
         principal: { kind: "anonymous" },
       });
 
-      const rows = await dataSource.query(
-        'SELECT * FROM "exchange_api_credential"',
-      ) as unknown[];
-      expect(JSON.stringify(rows)).not.toContain(issued.secret);
-      expect(JSON.stringify(audits)).not.toContain(issued.secret);
     }
+
+    const rows = await dataSource.query(
+      'SELECT * FROM "exchange_api_credential"',
+    ) as unknown[];
+    const managementReads: unknown[] = [];
+    const rejectedErrors: unknown[] = [];
+    for (const issued of issuedApiCredentials) {
+      managementReads.push(await service.listApiCredentials({
+        organizationId: "organization-1",
+        principalId: issued.principalId,
+      }));
+      rejectedErrors.push(await captureRejectedOperation(async () => {
+        await service.exchangeApiCredential({
+          apiCredential: issued.secret,
+          organizationId: "organization-2",
+        });
+      }));
+    }
+    expectRawCredentialsAbsent(
+      [...rawCredentialMarkers],
+      rows,
+      audits,
+      managementReads,
+      rejectedErrors,
+    );
   });
 
   test("enforces organization, expiry, and individual API credential revocation", async () => {
@@ -246,30 +305,59 @@ describe("exchange and CalDAV credentials", () => {
       scopes: ["booking:read"],
       subjectKind: "USER",
     });
-    await expect(service.exchangeApiCredential({
-      apiCredential: active.secret,
-      organizationId: "organization-2",
-    })).rejects.toThrow("API credential is invalid");
-    await expect(service.exchangeApiCredential({
-      apiCredential: expired.secret,
-      organizationId: "organization-1",
-    })).rejects.toThrow("API credential is invalid");
+    const wrongOrganization = await captureRejectedOperation(async () => {
+      await service.exchangeApiCredential({
+        apiCredential: active.secret,
+        organizationId: "organization-2",
+      });
+    });
+    expect(wrongOrganization).toMatchObject({
+      message: expect.stringContaining("API credential is invalid"),
+    });
+    const expiredCredential = await captureRejectedOperation(async () => {
+      await service.exchangeApiCredential({
+        apiCredential: expired.secret,
+        organizationId: "organization-1",
+      });
+    });
+    expect(expiredCredential).toMatchObject({
+      message: expect.stringContaining("API credential is invalid"),
+    });
 
     await service.revokeApiCredential({
       credentialId: active.credential.credentialId,
       organizationId: "organization-1",
       principalId: "user-1",
     });
-    await expect(service.exchangeApiCredential({
-      apiCredential: active.secret,
-      organizationId: "organization-1",
-    })).rejects.toThrow("API credential is invalid");
+    const revokedCredential = await captureRejectedOperation(async () => {
+      await service.exchangeApiCredential({
+        apiCredential: active.secret,
+        organizationId: "organization-1",
+      });
+    });
+    expect(revokedCredential).toMatchObject({
+      message: expect.stringContaining("API credential is invalid"),
+    });
     expect(audits.at(-1)).toMatchObject({
       action: "auth.api-credential.revoked",
       credentialId: active.credential.credentialId,
       organizationId: "organization-1",
       principalId: "user-1",
     });
+    expectRawCredentialsAbsent(
+      [active.secret, expired.secret],
+      await dataSource.query(
+        'SELECT * FROM "exchange_api_credential"',
+      ) as unknown[],
+      audits,
+      await service.listApiCredentials({
+        organizationId: "organization-1",
+        principalId: "user-1",
+      }),
+      wrongOrganization,
+      expiredCredential,
+      revokedCredential,
+    );
   });
 
   test("accepts application passwords only for CalDAV Basic authentication", async () => {
@@ -315,12 +403,18 @@ describe("exchange and CalDAV credentials", () => {
       principalId: "user-1",
     })).resolves.toBeUndefined();
 
-    const rows = await dataSource.query(
-      'SELECT * FROM "exchange_application_password"',
-    ) as unknown[];
-    expect(JSON.stringify(rows)).not.toContain(issued.secret);
-    expect(JSON.stringify(audits)).not.toContain(issued.secret);
-
+    const rejected = await captureRejectedOperation(async () => {
+      await service.exchangeApiCredential({
+        apiCredential: issued.secret,
+        organizationId: "organization-1",
+      });
+    });
+    const rejectedExpired = await captureRejectedOperation(async () => {
+      await service.exchangeApiCredential({
+        apiCredential: expired.secret,
+        organizationId: "organization-1",
+      });
+    });
     await service.revokeApplicationPassword({
       applicationPasswordId: issued.credential.applicationPasswordId,
       organizationId: "organization-1",
@@ -331,6 +425,21 @@ describe("exchange and CalDAV credentials", () => {
       organizationId: "organization-1",
       principalId: "user-1",
     })).resolves.toBeUndefined();
+    const rows = await dataSource.query(
+      'SELECT * FROM "exchange_application_password"',
+    ) as unknown[];
+    const managementReads = await service.listApplicationPasswords({
+      organizationId: "organization-1",
+      principalId: "user-1",
+    });
+    expectRawCredentialsAbsent(
+      [issued.secret, expired.secret],
+      rows,
+      audits,
+      managementReads,
+      rejected,
+      rejectedExpired,
+    );
   });
 
   test("rejects raw API credentials on general endpoints and application passwords at exchange", async () => {
@@ -351,14 +460,38 @@ describe("exchange and CalDAV credentials", () => {
       credential: api.secret,
       organizationId: "organization-1",
     })).resolves.toBeUndefined();
-    await expect(service.exchangeApiCredential({
-      apiCredential: application.secret,
-      organizationId: "organization-1",
-    })).rejects.toThrow("API credential is invalid");
+    const rejected = await captureRejectedOperation(async () => {
+      await service.exchangeApiCredential({
+        apiCredential: application.secret,
+        organizationId: "organization-1",
+      });
+    });
+    expect(rejected).toMatchObject({
+      message: expect.stringContaining("API credential is invalid"),
+    });
     await expect(service.verifyCalDavBasic({
       applicationPassword: api.secret,
       organizationId: "organization-1",
       principalId: "service-1",
     })).resolves.toBeUndefined();
+    expectRawCredentialsAbsent(
+      [api.secret, application.secret],
+      await dataSource.query(
+        'SELECT * FROM "exchange_api_credential"',
+      ) as unknown[],
+      await dataSource.query(
+        'SELECT * FROM "exchange_application_password"',
+      ) as unknown[],
+      audits,
+      await service.listApiCredentials({
+        organizationId: "organization-1",
+        principalId: "service-1",
+      }),
+      await service.listApplicationPasswords({
+        organizationId: "organization-1",
+        principalId: "user-1",
+      }),
+      rejected,
+    );
   });
 });

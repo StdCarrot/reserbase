@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   cp,
+  lstat,
   mkdir,
   mkdtemp,
+  readFile,
+  readlink,
   readdir,
   rm,
-  stat,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -36,15 +38,16 @@ Promise.all(targets.map(([name, host, port]) => new Promise((resolve, reject) =>
 `;
 
 export const STAGE4_MINIMUM_OVERLAY_PATHS = Object.freeze([
-  "package.json",
-  "pnpm-lock.yaml",
-  "apps/reference-next/package.json",
-  "apps/reference-next/test/production-server.test.ts",
+  "examples/academy/src/public-operations.ts",
+  "examples/museum/src/public-operations.ts",
+  "examples/salon/src/public-operations.ts",
+  "packages/auth/test/default-credentials.integration.test.ts",
+  "packages/auth/test/exchange-credentials.integration.test.ts",
   "packages/testing/src/index.ts",
   "packages/testing/src/stage-4/identity-calendar-matrix.ts",
   "packages/testing/test/stage-4-identity-calendar.test.ts",
+  "packages/typeorm/test/migration-matrix.integration.test.ts",
   "scripts/verify-stage-4.mjs",
-  "tests/stage-4-browser.browser.ts",
   "tests/stage-4-verification.test.ts",
 ]);
 
@@ -59,6 +62,16 @@ const forbiddenMinimumNames = new Set([
   "dist",
   "node_modules",
 ]);
+const forbiddenDependencyNames = new Set([
+  "bun.lock",
+  "bun.lockb",
+  "package-lock.json",
+  "package.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+]);
+const databaseFilePattern = /\.(?:db|sqlite)(?:-(?:journal|shm|wal))?$/u;
+const localInstructionPattern = /^(?:AGENTS|CLAUDE|GEMINI)\.md$/iu;
 
 export class Stage4VerificationError extends Error {
   constructor(message, exitCode = 1) {
@@ -221,6 +234,74 @@ async function executeChecked(command, arguments_, cwd, environment) {
       execution.stderr,
     ].filter(Boolean).join("\n"), execution.exitCode);
   }
+  return execution;
+}
+
+export function validateStage4MinimumOverlayPaths(paths) {
+  const seen = new Set();
+  const validated = [];
+  for (const relativePath of paths) {
+    const segments = relativePath.split("/");
+    const name = segments.at(-1) ?? "";
+    const forbidden = (
+      relativePath === ""
+      || relativePath.startsWith("/")
+      || relativePath.includes("\\")
+      || segments.some((segment) => (
+        segment === ""
+        || segment === "."
+        || segment === ".."
+        || forbiddenMinimumNames.has(segment)
+        || segment === "generated"
+      ))
+      || forbiddenDependencyNames.has(name)
+      || localInstructionPattern.test(name)
+      || databaseFilePattern.test(name)
+    );
+    if (forbidden) {
+      throw new Stage4VerificationError(
+        `Minimum-runtime overlay contains forbidden path: ${relativePath}.`,
+      );
+    }
+    if (seen.has(relativePath)) {
+      throw new Stage4VerificationError(
+        `Minimum-runtime overlay contains duplicate path: ${relativePath}.`,
+      );
+    }
+    seen.add(relativePath);
+    validated.push(relativePath);
+  }
+  return Object.freeze(validated);
+}
+
+async function trackedDiffPaths(root, environment) {
+  const execution = await executeChecked(
+    "git",
+    ["diff", "--name-only", "--diff-filter=ACDMRTUXB", "-z", "HEAD", "--"],
+    root,
+    environment,
+  );
+  return execution.stdout.split("\0").filter(Boolean).sort();
+}
+
+function assertOverlayMatchesTrackedDiff(overlayPaths, trackedPaths) {
+  const overlay = [...overlayPaths].sort();
+  const tracked = [...trackedPaths].sort();
+  const overlaySet = new Set(overlay);
+  const trackedSet = new Set(tracked);
+  const missing = tracked.filter((path) => !overlaySet.has(path));
+  const unexpected = overlay.filter((path) => !trackedSet.has(path));
+  if (missing.length > 0 || unexpected.length > 0) {
+    throw new Stage4VerificationError([
+      "Minimum-runtime overlay manifest must equal the complete tracked diff.",
+      missing.length === 0
+        ? ""
+        : `Tracked diff paths missing from overlay manifest: ${missing.join(", ")}.`,
+      unexpected.length === 0
+        ? ""
+        : `Overlay manifest paths absent from tracked diff: ${unexpected.join(", ")}.`,
+    ].filter(Boolean).join("\n"));
+  }
 }
 
 async function assertMinimumSource(sourceDirectory) {
@@ -232,8 +313,7 @@ async function assertMinimumSource(sourceDirectory) {
         : `${relativeDirectory}/${entry.name}`;
       if (
         forbiddenMinimumNames.has(entry.name)
-        || entry.name.endsWith(".sqlite")
-        || entry.name.endsWith(".sqlite-journal")
+        || databaseFilePattern.test(entry.name)
       ) {
         violations.push(relativePath);
       } else if (entry.isDirectory()) {
@@ -249,7 +329,51 @@ async function assertMinimumSource(sourceDirectory) {
   }
 }
 
-async function prepareMinimumSource(environment) {
+async function minimumSourceDigest(sourceDirectory) {
+  const hash = createHash("sha256");
+  async function visit(directory, relativeDirectory = "") {
+    const entries = await readdir(directory, { withFileTypes: true });
+    entries.sort((left, right) => left.name < right.name
+      ? -1
+      : left.name > right.name
+        ? 1
+        : 0);
+    for (const entry of entries) {
+      const relativePath = relativeDirectory === ""
+        ? entry.name
+        : `${relativeDirectory}/${entry.name}`;
+      const absolutePath = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        hash.update(`directory\0${relativePath}\0`);
+        await visit(absolutePath, relativePath);
+      } else if (entry.isFile()) {
+        const contents = await readFile(absolutePath);
+        hash.update(`file\0${relativePath}\0${contents.byteLength}\0`);
+        hash.update(contents);
+      } else if (entry.isSymbolicLink()) {
+        const target = await readlink(absolutePath);
+        hash.update(`symlink\0${relativePath}\0${target}\0`);
+      } else {
+        const metadata = await lstat(absolutePath);
+        throw new Stage4VerificationError(
+          `Minimum-runtime source contains unsupported entry ${relativePath} (${metadata.mode}).`,
+        );
+      }
+    }
+  }
+  await visit(sourceDirectory);
+  return hash.digest("hex");
+}
+
+export async function prepareStage4MinimumSource(options = {}) {
+  const root = options.repositoryRoot ?? repositoryRoot;
+  const environment = { ...process.env, ...(options.environment ?? {}) };
+  const trackedPaths = await trackedDiffPaths(root, environment);
+  const overlayPaths = validateStage4MinimumOverlayPaths(
+    options.overlayPaths
+      ?? (trackedPaths.length === 0 ? [] : STAGE4_MINIMUM_OVERLAY_PATHS),
+  );
+  assertOverlayMatchesTrackedDiff(overlayPaths, trackedPaths);
   const temporaryDirectory = await mkdtemp(
     join(tmpdir(), "reserbase-stage-4-minimum-"),
   );
@@ -260,25 +384,35 @@ async function prepareMinimumSource(environment) {
     await executeChecked(
       "git",
       ["archive", "--format=tar", "--output", archivePath, "HEAD"],
-      repositoryRoot,
+      root,
       environment,
     );
     await executeChecked(
       "tar",
       ["-xf", archivePath, "-C", sourceDirectory],
-      repositoryRoot,
+      root,
       environment,
     );
-    for (const relativePath of STAGE4_MINIMUM_OVERLAY_PATHS) {
-      const sourcePath = resolve(repositoryRoot, relativePath);
-      await stat(sourcePath);
+    for (const relativePath of overlayPaths) {
+      const sourcePath = resolve(root, relativePath);
+      const sourceMetadata = await lstat(sourcePath);
+      if (!sourceMetadata.isFile()) {
+        throw new Stage4VerificationError(
+          `Minimum-runtime overlay source must be a regular file: ${relativePath}.`,
+        );
+      }
       const destinationPath = resolve(sourceDirectory, relativePath);
       await mkdir(dirname(destinationPath), { recursive: true });
-      await cp(sourcePath, destinationPath, { force: true });
+      await rm(destinationPath, { force: true });
+      await cp(sourcePath, destinationPath, {
+        errorOnExist: true,
+        force: false,
+      });
     }
     await rm(archivePath, { force: true });
     await assertMinimumSource(sourceDirectory);
-    return { sourceDirectory, temporaryDirectory };
+    const sourceDigest = await minimumSourceDigest(sourceDirectory);
+    return Object.freeze({ sourceDigest, sourceDirectory, temporaryDirectory });
   } catch (error) {
     await rm(temporaryDirectory, { force: true, recursive: true });
     throw error;
@@ -341,13 +475,20 @@ function minimumCommand(sourceDirectory, containerName, environment) {
 
 export async function verifyStage4MinimumRuntime(options = {}) {
   const environment = { ...process.env, ...(options.environment ?? {}) };
-  const prepared = await prepareMinimumSource(environment);
+  const prepared = await prepareStage4MinimumSource({
+    environment,
+    repositoryRoot,
+  });
   const containerName =
     `reserbase-stage-4-min-${randomBytes(12).toString("hex")}`;
   try {
-    return await runStage4Commands([
+    process.stdout.write(
+      `[Stage 4] Minimum-runtime source SHA-256: ${prepared.sourceDigest}.\n`,
+    );
+    const result = await runStage4Commands([
       minimumCommand(prepared.sourceDirectory, containerName, environment),
     ], { environment, repositoryRoot });
+    return Object.freeze({ ...result, sourceDigest: prepared.sourceDigest });
   } finally {
     await executeVerificationCommand({
       arguments: ["rm", "--force", containerName],

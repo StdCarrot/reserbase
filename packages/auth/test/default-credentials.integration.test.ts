@@ -53,6 +53,37 @@ function totpCode(secret: string, timestamp = Date.now()) {
   return String(binary % 1_000_000).padStart(6, "0");
 }
 
+function serializedError(error: unknown) {
+  if (!(error instanceof Error)) {
+    return error;
+  }
+  return {
+    ...Object.fromEntries(Object.entries(error)),
+    message: error.message,
+    name: error.name,
+    stack: error.stack,
+  };
+}
+
+async function captureRejectedOperation(operation: () => Promise<unknown>) {
+  try {
+    await operation();
+  } catch (error) {
+    return serializedError(error);
+  }
+  throw new TypeError("Expected the credential operation to reject.");
+}
+
+function expectRawCredentialsAbsent(
+  rawCredentials: readonly string[],
+  ...surfaces: readonly unknown[]
+) {
+  const serialized = JSON.stringify(surfaces);
+  for (const rawCredential of rawCredentials) {
+    expect(serialized).not.toContain(rawCredential);
+  }
+}
+
 describe("default credentials and sessions", () => {
   let dataSource: DataSource;
   let auditEvents: SecurityAuditEvent[];
@@ -121,13 +152,14 @@ describe("default credentials and sessions", () => {
         },
       },
     });
+    const rawPassword = `stage-4-password-${randomBytes(16).toString("hex")}`;
     await service.setPassword({
       principalId: "principal-1",
-      password: "credential-that-must-not-be-stored",
+      password: rawPassword,
     });
     await expect(service.verifyPassword({
       principalId: "principal-1",
-      password: "credential-that-must-not-be-stored",
+      password: rawPassword,
       rateLimitKey: "signin:principal-1:127.0.0.1",
     })).resolves.toBe(true);
     await expect(service.verifyPassword({
@@ -139,11 +171,25 @@ describe("default credentials and sessions", () => {
     const rows = await dataSource.query(
       'SELECT * FROM "default_auth_principal_credential"',
     ) as unknown[];
-    expect(JSON.stringify(rows)).not.toContain(
-      "credential-that-must-not-be-stored",
-    );
-    expect(JSON.stringify(auditEvents)).not.toContain(
-      "credential-that-must-not-be-stored",
+    const managementReads = {
+      multiFactor: await service.readMultiFactor({
+        principalId: "principal-1",
+      }),
+      sessions: await service.listSessions(),
+      users: await service.listUsers(),
+    };
+    const rejected = await captureRejectedOperation(async () => {
+      await service.setPassword({
+        principalId: "missing-principal",
+        password: rawPassword,
+      });
+    });
+    expectRawCredentialsAbsent(
+      [rawPassword],
+      rows,
+      auditEvents,
+      managementReads,
+      rejected,
     );
   });
 
@@ -151,10 +197,19 @@ describe("default credentials and sessions", () => {
     const service = createDefaultIdentityService({
       credentialProtectionKey,
       dataSource,
+      audit: {
+        async append(event) {
+          auditEvents.push(event);
+        },
+      },
     });
+    const initialPassword =
+      `stage-4-initial-${randomBytes(16).toString("hex")}`;
+    const replacementPassword =
+      `stage-4-reset-${randomBytes(16).toString("hex")}`;
     await service.setPassword({
       principalId: "principal-1",
-      password: "initial-password",
+      password: initialPassword,
     });
     const issued = await service.issueSession({
       principalId: "principal-1",
@@ -184,19 +239,42 @@ describe("default credentials and sessions", () => {
       organizationId: "organization-2",
     })).resolves.toBeUndefined();
 
-    const rows = await dataSource.query(
-      'SELECT * FROM "default_auth_auth_session"',
-    ) as unknown[];
-    expect(JSON.stringify(rows)).not.toContain(issued.token);
-
     await service.resetPassword({
       principalId: "principal-1",
-      password: "replacement-password",
+      password: replacementPassword,
     });
     await expect(service.resolveSession({
       token: issued.token,
       currentPermissionVersion: 4,
     })).resolves.toBeUndefined();
+
+    const credentialRows = await dataSource.query(
+      'SELECT * FROM "default_auth_principal_credential"',
+    ) as unknown[];
+    const sessionRows = await dataSource.query(
+      'SELECT * FROM "default_auth_auth_session"',
+    ) as unknown[];
+    const managementReads = {
+      multiFactor: await service.readMultiFactor({
+        principalId: "principal-1",
+      }),
+      sessions: await service.listSessions(),
+      users: await service.listUsers(),
+    };
+    const rejected = await captureRejectedOperation(async () => {
+      await service.resetPassword({
+        principalId: "missing-principal",
+        password: replacementPassword,
+      });
+    });
+    expectRawCredentialsAbsent(
+      [initialPassword, replacementPassword, issued.token],
+      credentialRows,
+      sessionRows,
+      auditEvents,
+      managementReads,
+      rejected,
+    );
   });
 
   test("resolves host-prefixed browser session cookies before the legacy cookie", async () => {
@@ -306,6 +384,7 @@ describe("default credentials and sessions", () => {
       count: 4,
     });
     expect(recovery).toHaveLength(4);
+    expect(new Set(recovery).size).toBe(4);
     await expect(service.consumeRecoveryCode({
       principalId: "principal-1",
       code: recovery[0]!,
@@ -333,10 +412,25 @@ describe("default credentials and sessions", () => {
       credentialProtectionKey: randomBytes(32),
       dataSource,
     });
-    await expect(wrongKeyService.verifyTotp({
-      principalId: "principal-1",
-      code: totpCode(enrollment.secret),
-    })).rejects.toThrow("Credential protection key does not match");
+    const rejected = await captureRejectedOperation(async () => {
+      await wrongKeyService.verifyTotp({
+        principalId: "principal-1",
+        code: totpCode(enrollment.secret),
+      });
+    });
+    expect(rejected).toMatchObject({
+      message: expect.stringContaining(
+        "Credential protection key does not match",
+      ),
+    });
+    expectRawCredentialsAbsent(
+      [enrollment.secret, ...recovery],
+      stored,
+      storedRecovery,
+      auditEvents,
+      await service.readMultiFactor({ principalId: "principal-1" }),
+      rejected,
+    );
 
     await service.resetMultiFactor({ principalId: "principal-1" });
     await expect(service.consumeRecoveryCode({

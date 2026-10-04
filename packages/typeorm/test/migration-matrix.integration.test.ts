@@ -1,4 +1,4 @@
-import type { DataSource } from "typeorm";
+import { TableColumn, type DataSource, type Table } from "typeorm";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -21,6 +21,289 @@ import type { MigrationConstructor } from "../src/migrations/migration-construct
 
 type MatrixDialect = "postgres" | "mysql-database" | "mysql-prefix" | "sqlite";
 type NamespaceVariant = "applied" | "changed";
+
+const stageFourCredentialStorage = [
+  {
+    entityName: "ReserbasePrincipalCredential",
+    columnNames: [
+      "credential_id",
+      "principal_id",
+      "kind",
+      "secret_hash",
+      "protected_secret",
+      "protection_key_id",
+      "status",
+      "last_used_counter",
+      "created_at",
+      "updated_at",
+      "revoked_at",
+    ],
+    columns: [
+      ["secret_hash", "", true],
+      ["protected_secret", "", true],
+      ["protection_key_id", "64", true],
+    ],
+  },
+  {
+    entityName: "ReserbaseAuthSession",
+    columnNames: [
+      "session_id",
+      "session_key",
+      "principal_id",
+      "organization_id",
+      "source",
+      "permission_version",
+      "created_at",
+      "expires_at",
+      "revoked_at",
+    ],
+    columns: [["session_key", "64", false]],
+    uniqueColumns: [["session_key"]],
+  },
+  {
+    entityName: "ReserbaseRecoveryCode",
+    columnNames: [
+      "recovery_code_id",
+      "principal_id",
+      "code_hash",
+      "created_at",
+      "used_at",
+      "revoked_at",
+    ],
+    columns: [["code_hash", "64", false]],
+    uniqueColumns: [["code_hash"]],
+  },
+  {
+    entityName: "ReserbaseProtocolRecord",
+    columnNames: [
+      "model",
+      "identifier_key",
+      "record_envelope",
+      "protection_key_id",
+      "payload",
+      "grant_id",
+      "user_code_key",
+      "uid_key",
+      "expires_at",
+      "consumed_at",
+    ],
+    columns: [
+      ["identifier_key", "43", false],
+      ["record_envelope", "", false],
+      ["protection_key_id", "43", false],
+      ["user_code_key", "43", true],
+      ["uid_key", "43", true],
+    ],
+    uniqueIndexColumns: [
+      ["model", "user_code_key"],
+      ["model", "uid_key"],
+    ],
+  },
+  {
+    entityName: "ReserbaseOAuthClient",
+    columnNames: [
+      "client_id",
+      "client_type",
+      "redirect_uris",
+      "grant_types",
+      "scopes",
+      "client_secret_hash",
+      "protected_client_secret",
+      "protection_key_id",
+      "created_at",
+      "updated_at",
+      "revoked_at",
+    ],
+    columns: [
+      ["client_secret_hash", "", true],
+      ["protected_client_secret", "", true],
+      ["protection_key_id", "64", true],
+    ],
+  },
+  {
+    entityName: "ReserbaseOAuthSigningKey",
+    columnNames: [
+      "key_id",
+      "public_jwk",
+      "protected_private_jwk",
+      "protection_key_id",
+      "created_at",
+      "activated_at",
+      "retire_after",
+      "revoked_at",
+    ],
+    columns: [
+      ["protected_private_jwk", "", false],
+      ["protection_key_id", "64", false],
+    ],
+  },
+  {
+    entityName: "ReserbaseExternalIdentityTransaction",
+    columnNames: [
+      "transaction_id",
+      "state_key",
+      "nonce_key",
+      "provider_id",
+      "redirect_uri",
+      "created_at",
+      "expires_at",
+      "consumed_at",
+    ],
+    columns: [
+      ["state_key", "64", false],
+      ["nonce_key", "64", false],
+    ],
+    uniqueColumns: [["state_key"]],
+  },
+  {
+    entityName: "ReserbaseApiCredential",
+    columnNames: [
+      "credential_id",
+      "organization_id",
+      "principal_id",
+      "subject_kind",
+      "label",
+      "secret_hash",
+      "scopes",
+      "created_at",
+      "expires_at",
+      "last_used_at",
+      "revoked_at",
+    ],
+    columns: [["secret_hash", "64", false]],
+  },
+  {
+    entityName: "ReserbaseApplicationPassword",
+    columnNames: [
+      "application_password_id",
+      "organization_id",
+      "principal_id",
+      "label",
+      "secret_hash",
+      "scopes",
+      "created_at",
+      "expires_at",
+      "last_used_at",
+      "revoked_at",
+    ],
+    columns: [["secret_hash", "64", false]],
+  },
+] as const;
+
+const forbiddenRawCredentialColumnNames = new Set([
+  "access_token",
+  "application_password",
+  "authorization_code",
+  "client_secret",
+  "id_token",
+  "nonce",
+  "password",
+  "private_jwk",
+  "raw_secret",
+  "recovery_code",
+  "refresh_token",
+  "secret",
+  "session_token",
+  "state",
+  "token",
+  "user_code",
+]);
+
+function sortedColumnSets(columnSets: readonly (readonly string[])[]) {
+  return columnSets
+    .map((columnNames) => [...columnNames].sort().join(","))
+    .sort();
+}
+
+function assertDeclaredCredentialColumns(
+  table: Table,
+  declaredColumnNames: readonly string[],
+) {
+  const declaredColumns = new Set(declaredColumnNames);
+  const actualColumnNames = table.columns.map(({ name }) => name);
+  const undeclaredColumnNames = actualColumnNames
+    .filter((name) => !declaredColumns.has(name))
+    .sort();
+  const missingColumnNames = declaredColumnNames
+    .filter((name) => !actualColumnNames.includes(name))
+    .sort();
+
+  if (undeclaredColumnNames.length > 0) {
+    throw new TypeError(
+      `Credential table ${table.name} contains undeclared columns: ${
+        undeclaredColumnNames.join(", ")
+      }.`,
+    );
+  }
+  if (missingColumnNames.length > 0) {
+    throw new TypeError(
+      `Credential table ${table.name} is missing declared columns: ${
+        missingColumnNames.join(", ")
+      }.`,
+    );
+  }
+}
+
+function assertStageFourCredentialStorage(tables: readonly Table[]) {
+  const actualRawColumns = tables.flatMap((table) =>
+    table.columns
+      .map(({ name }) => name)
+      .filter((name) => forbiddenRawCredentialColumnNames.has(name))
+      .map((name) => `${table.name}.${name}`)
+  );
+  expect(actualRawColumns).toEqual([]);
+
+  for (const [index, expectation] of stageFourCredentialStorage.entries()) {
+    const table = tables[index];
+    expect(table, expectation.entityName).toBeDefined();
+    assertDeclaredCredentialColumns(table!, expectation.columnNames);
+    const columns = expectation.columns.map(([name, length, isNullable]) => {
+      const column = table!.findColumnByName(name);
+      expect(column, `${table!.name}.${name}`).toBeDefined();
+      return [column!.name, column!.length, column!.isNullable] as const;
+    });
+    expect(columns).toEqual(expectation.columns);
+
+    if ("uniqueColumns" in expectation) {
+      const uniqueColumnSets = [
+        ...table!.uniques.map(({ columnNames }) => columnNames),
+        ...table!.indices
+          .filter(({ isUnique }) => isUnique)
+          .map(({ columnNames }) => columnNames),
+      ];
+      expect(sortedColumnSets(uniqueColumnSets)).toEqual(expect.arrayContaining(
+        sortedColumnSets(expectation.uniqueColumns),
+      ));
+    }
+    if ("uniqueIndexColumns" in expectation) {
+      expect(sortedColumnSets(
+        table!.indices
+          .filter(({ isUnique }) => isUnique)
+          .map(({ columnNames }) => columnNames),
+      )).toEqual(expect.arrayContaining(
+        sortedColumnSets(expectation.uniqueIndexColumns),
+      ));
+    }
+  }
+}
+
+async function stageFourCredentialTables(dataSource: DataSource) {
+  const queryRunner = dataSource.createQueryRunner();
+  try {
+    const tables: Table[] = [];
+    for (const { entityName } of stageFourCredentialStorage) {
+      const tablePath = dataSource.getRepository(entityName).metadata.tablePath;
+      const table = await queryRunner.getTable(tablePath);
+      if (table === undefined) {
+        throw new TypeError(`Credential table ${tablePath} does not exist.`);
+      }
+      tables.push(table);
+    }
+    return tables;
+  } finally {
+    await queryRunner.release();
+  }
+}
 const stageOneBaseTableNames = [
   "organization",
   "principal",
@@ -671,6 +954,47 @@ function mysqlMetadataStageOneConstraintNames(
 }
 
 describe("empty-database migration matrix", () => {
+  test("rejects undeclared columns in credential storage metadata", async () => {
+    const fixture = await createDatabaseFixture("sqlite");
+    const namespace = matrixNamespace(
+      "sqlite",
+      fixture.namespaceDatabaseName,
+      "applied",
+    );
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    let dataSource: DataSource | undefined;
+
+    try {
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000015",
+        ),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+
+      const tables = await stageFourCredentialTables(dataSource);
+      const unsafePrincipalCredentialTable = tables[0]!.clone();
+      unsafePrincipalCredentialTable.addColumn(new TableColumn({
+        name: "plaintext_password",
+        type: "text",
+      }));
+
+      expect(() => assertStageFourCredentialStorage([
+        unsafePrincipalCredentialTable,
+        ...tables.slice(1),
+      ])).toThrow(/plaintext_password/);
+    } finally {
+      try {
+        if (dataSource?.isInitialized) await dataSource.destroy();
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  }, 30_000);
+
   test.each<"mysql-database" | "mysql-prefix">([
     "mysql-database",
     "mysql-prefix",
@@ -1530,6 +1854,9 @@ describe("empty-database migration matrix", () => {
           tableName,
         )).resolves.toBe(true);
       }
+      assertStageFourCredentialStorage(
+        await stageFourCredentialTables(dataSource),
+      );
       const now = new Date("2026-07-23T12:00:00.000Z");
       await dataSource.getRepository("ReserbaseApiCredential").insert({
         credentialId: "migration-15-api",
@@ -1558,13 +1885,6 @@ describe("empty-database migration matrix", () => {
         lastUsedAt: null,
         revokedAt: null,
       });
-      const stored = JSON.stringify([
-        await dataSource.getRepository("ReserbaseApiCredential").find(),
-        await dataSource.getRepository(
-          "ReserbaseApplicationPassword",
-        ).find(),
-      ]);
-      expect(stored).not.toContain("raw-secret-marker");
       await expect(migrationTenState(dataSource, dialect)).resolves.toEqual(
         stateBeforeMigrationFifteen,
       );
