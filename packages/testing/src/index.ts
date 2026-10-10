@@ -129,5 +129,16 @@ export {
   type Stage41ExpectedClosureEvidence,
   type Stage41TaskCommitExpectation,
 } from "./stage-4-1/identity-calendar-closure-matrix.js";
+export {
+  STAGE_4_2_EXPECTED_STAGE_5_READINESS,
+  STAGE_4_2_PROCESS_TREE_CASES,
+  STAGE_4_2_RACE_WORKER_CASES,
+  STAGE_4_2_RELIABILITY_TASK_COMMITS,
+  assertStage42ExpectedStage5Readiness,
+  type Stage42ExpectedStage5Readiness,
+  type Stage42ReliabilityCase,
+  type Stage42ReliabilityTaskCommit,
+  type Stage42ReliabilityTaskId,
+} from "./stage-4-2/stage-5-readiness-matrix.js";
 
 export const packageName = "@reserbase/testing" as const;

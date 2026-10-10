@@ -1777,9 +1777,13 @@ export async function executeVerificationCommand(request, dependencies = {}) {
     return cleanupPromise;
   };
   const abort = () => {
-    interruptedBy = request.abortSignal?.reason === "SIGINT"
-      ? "SIGINT"
-      : "SIGTERM";
+    const reason = request.abortSignal?.reason;
+    if (typeof reason === "object"
+      && reason !== null
+      && reason.name === "TimeoutError") {
+      timedOut = true;
+    }
+    interruptedBy = reason === "SIGINT" ? "SIGINT" : "SIGTERM";
     void cleanup().catch(() => undefined);
   };
   request.abortSignal?.addEventListener("abort", abort, { once: true });

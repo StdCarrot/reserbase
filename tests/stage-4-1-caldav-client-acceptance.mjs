@@ -80,11 +80,14 @@ const expectedStatuses = Object.freeze({
   delete: 204,
 });
 
-function parseArguments(arguments_) {
+export function parseCalDavAcceptanceArguments(arguments_) {
   const values = new Map();
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
     if (argument === "--self-test") {
+      if (values.has("self-test")) {
+        throw new TypeError("Duplicate argument: --self-test");
+      }
       values.set("self-test", "1");
       continue;
     }
@@ -92,6 +95,9 @@ function parseArguments(arguments_) {
       const value = arguments_[index + 1];
       if (value === undefined || value.startsWith("--")) {
         throw new TypeError("Missing value for --signal-ownership-self-test");
+      }
+      if (values.has("signal-ownership-self-test")) {
+        throw new TypeError("Duplicate argument: --signal-ownership-self-test");
       }
       values.set("signal-ownership-self-test", value);
       index += 1;
@@ -104,8 +110,33 @@ function parseArguments(arguments_) {
     if (value === undefined || value.startsWith("--")) {
       throw new TypeError(`Missing value for ${argument}`);
     }
-    values.set(argument.slice(2), value);
+    const name = argument.slice(2);
+    if (values.has(name)) throw new TypeError(`Duplicate argument: ${argument}`);
+    values.set(name, value);
     index += 1;
+  }
+  if (values.has("self-test")) {
+    if (values.size !== 1) {
+      throw new TypeError("--self-test is an exclusive runner mode.");
+    }
+    return values;
+  }
+  if (values.has("signal-ownership-self-test")) {
+    if (values.size !== 1) {
+      throw new TypeError(
+        "--signal-ownership-self-test is an exclusive internal runner mode.",
+      );
+    }
+    return values;
+  }
+  const actualClientArguments = new Set(["adb-serial", "output-dir", "profile"]);
+  const unknown = [...values.keys()].find((name) => !actualClientArguments.has(name));
+  if (unknown !== undefined) throw new TypeError(`Unknown argument: --${unknown}`);
+  if (!values.has("profile")) {
+    throw new TypeError("Actual-client mode requires --profile.");
+  }
+  if (!values.has("output-dir")) {
+    throw new TypeError("Actual-client mode requires --output-dir.");
   }
   return values;
 }
@@ -1069,7 +1100,7 @@ if (
   process.argv[1] !== undefined
   && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  const arguments_ = parseArguments(process.argv.slice(2));
+  const arguments_ = parseCalDavAcceptanceArguments(process.argv.slice(2));
   if (arguments_.has("signal-ownership-self-test")) {
     await runActualClientSignalOwnershipSelfTest(
       arguments_.get("signal-ownership-self-test"),

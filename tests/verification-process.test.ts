@@ -662,6 +662,23 @@ async function processIsAlive(pid: number) {
 }
 
 async function processGroupIsAlive(processGroupId: number) {
+  if (process.platform !== "win32") {
+    try {
+      const { stdout } = await executeFile(
+        "ps",
+        ["-ax", "-o", "pgid=", "-o", "state="],
+        { encoding: "utf8" },
+      );
+      return stdout.split("\n").some((line) => {
+        const match = /^\s*(\d+)\s+(\S+)\s*$/u.exec(line);
+        return match?.[1] !== undefined
+          && Number(match[1]) === processGroupId
+          && match[2]?.startsWith("Z") === false;
+      });
+    } catch {
+      // Fall through to the portable signal probe when process inspection fails.
+    }
+  }
   try {
     process.kill(
       process.platform === "win32" ? processGroupId : -processGroupId,
@@ -795,12 +812,15 @@ test.each([
     const temporaryDirectory = await mkdtemp(join(fixtureRoot, "owned-"));
     const statePath = join(fixtureRoot, "state.json");
     const childStatePath = join(fixtureRoot, "child-state.json");
+    const controller = new AbortController();
     let retainedRegistry: string | undefined;
+    let resultPromise: ReturnType<typeof executeVerificationCommand> | undefined;
+    let settled = false;
     let state: OwnedProcessRegistrarState | undefined;
     try {
       const statePromise = waitForRegistrarState(statePath);
-      const startedAt = Date.now();
-      const resultPromise = executeVerificationCommand({
+      resultPromise = executeVerificationCommand({
+        abortSignal: controller.signal,
         arguments: [
           ownedProcessRegistrarFixturePath,
           statePath,
@@ -813,15 +833,20 @@ test.each([
         cwd: resolve(import.meta.dirname, ".."),
         environment: process.env,
         shutdownTimeoutMs: 50,
-        timeoutMs: 500,
       });
       state = await statePromise;
+      const interruptedAt = Date.now();
+      controller.abort(new DOMException(
+        "Registrar readiness reached the verifier timeout boundary.",
+        "TimeoutError",
+      ));
       const result = await resultPromise;
+      settled = true;
       retainedRegistry = /Registry retained at ([^\n]+)\./u.exec(
         result.registryDiagnostics ?? "",
       )?.[1];
 
-      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      expect(Date.now() - interruptedAt).toBeLessThan(2_000);
       expect(await processIsAlive(state.registrarPid)).toBe(false);
       expect(await processIsAlive(state.childPid)).toBe(false);
       expect(await processGroupIsAlive(state.childProcessGroupId)).toBe(false);
@@ -839,6 +864,15 @@ test.each([
       await expect(fetch(`http://127.0.0.1:${state.port}`)).rejects.toThrow();
       expect(await pathExists(temporaryDirectory)).toBe(false);
     } finally {
+      if (!settled && resultPromise !== undefined) {
+        if (!controller.signal.aborted) controller.abort("SIGTERM");
+        await Promise.race([
+          resultPromise,
+          new Promise<void>((resolveWait) => {
+            setTimeout(resolveWait, 2_000).unref();
+          }),
+        ]).catch(() => undefined);
+      }
       if (state !== undefined) {
         for (const processGroupId of new Set([
           state.childProcessGroupId,
@@ -869,12 +903,16 @@ test("retains starting evidence when exact owner-token discovery is uncertain", 
   const statePath = join(fixtureRoot, "state.json");
   const childStatePath = join(fixtureRoot, "child-state.json");
   const scanDiagnostic = "injected owner-token scan uncertainty";
+  const controller = new AbortController();
   let scanCount = 0;
   let retainedRegistry: string | undefined;
+  let resultPromise: ReturnType<typeof executeVerificationCommand> | undefined;
+  let settled = false;
   let state: OwnedProcessRegistrarState | undefined;
   try {
     const statePromise = waitForRegistrarState(statePath);
-    const result = await executeVerificationCommand({
+    resultPromise = executeVerificationCommand({
+      abortSignal: controller.signal,
       arguments: [
         ownedProcessRegistrarFixturePath,
         statePath,
@@ -887,7 +925,6 @@ test("retains starting evidence when exact owner-token discovery is uncertain", 
       cwd: resolve(import.meta.dirname, ".."),
       environment: process.env,
       shutdownTimeoutMs: 50,
-      timeoutMs: 500,
     }, {
       processIdentitiesWithOwnerToken() {
         scanCount += 1;
@@ -897,6 +934,12 @@ test("retains starting evidence when exact owner-token discovery is uncertain", 
       },
     });
     state = await statePromise;
+    controller.abort(new DOMException(
+      "Registrar readiness reached the verifier timeout boundary.",
+      "TimeoutError",
+    ));
+    const result = await resultPromise;
+    settled = true;
     retainedRegistry = /Registry retained at ([^\n]+)\./u.exec(
       result.registryDiagnostics ?? "",
     )?.[1];
@@ -911,6 +954,15 @@ test("retains starting evidence when exact owner-token discovery is uncertain", 
       (name) => name.startsWith(".starting-"),
     )).toBe(true);
   } finally {
+    if (!settled && resultPromise !== undefined) {
+      if (!controller.signal.aborted) controller.abort("SIGTERM");
+      await Promise.race([
+        resultPromise,
+        new Promise<void>((resolveWait) => {
+          setTimeout(resolveWait, 2_000).unref();
+        }),
+      ]).catch(() => undefined);
+    }
     if (state !== undefined) {
       for (const processGroupId of new Set([
         state.childProcessGroupId,
@@ -2163,10 +2215,12 @@ test.each([
     const fixtureRoot = await mkdtemp(join(tmpdir(), "reserbase-production-interrupt-"));
     const statePath = join(fixtureRoot, "state.json");
     const controller = new AbortController();
+    let resultPromise: ReturnType<typeof executeVerificationCommand> | undefined;
+    let settled = false;
     let state: ProductionHostFixtureState | undefined;
     try {
       const statePromise = waitForState(statePath) as Promise<ProductionHostFixtureState>;
-      const resultPromise = executeVerificationCommand({
+      resultPromise = executeVerificationCommand({
         abortSignal: controller.signal,
         arguments: [productionHostFixturePath, statePath, fixtureRoot, "wait"],
         command: process.execPath,
@@ -2178,9 +2232,14 @@ test.each([
           }
         },
         shutdownTimeoutMs: 100,
-        timeoutMs: signal === undefined ? 1_500 : undefined,
       });
       state = await statePromise;
+      if (signal === undefined) {
+        controller.abort(new DOMException(
+          "Production host readiness reached the verifier timeout boundary.",
+          "TimeoutError",
+        ));
+      }
       const result = await Promise.race([
         resultPromise,
         new Promise<never>((_resolve, reject) => {
@@ -2190,6 +2249,7 @@ test.each([
           ).unref();
         }),
       ]);
+      settled = true;
 
       expect(result).toMatchObject({
         cleanupDiagnostics: [],
@@ -2205,6 +2265,15 @@ test.each([
       expect(await pathExists(state.temporaryDirectory)).toBe(false);
       expect(await readdirWithoutOrdering(fixtureRoot)).toEqual(["state.json"]);
     } finally {
+      if (!settled && resultPromise !== undefined) {
+        if (!controller.signal.aborted) controller.abort("SIGTERM");
+        await Promise.race([
+          resultPromise,
+          new Promise<void>((resolveWait) => {
+            setTimeout(resolveWait, 2_000).unref();
+          }),
+        ]).catch(() => undefined);
+      }
       if (state !== undefined) {
         for (const processGroupId of new Set([
           state.listenerProcessGroupId,
