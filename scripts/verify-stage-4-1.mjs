@@ -18,8 +18,8 @@ import { pathToFileURL } from "node:url";
 import {
   captureRepositoryState,
   compareRepositoryStates,
-  executeVerificationCommand,
 } from "./verify-stage-2-1.mjs";
+import { executeVerificationCommand } from "./verification-process.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const minimumNodeVersion = "22.13.0";
@@ -741,13 +741,20 @@ export async function runStage41Commands(commands, options = {}) {
         label: command.label,
         signal: execution.signal,
       }));
-      if (execution.exitCode !== 0) {
+      const cleanupDiagnostics = execution.cleanupDiagnostics ?? [];
+      if (execution.exitCode !== 0 || cleanupDiagnostics.length > 0) {
+        const effectiveExitCode = execution.exitCode === 0
+          ? 1
+          : execution.exitCode;
         fail([
-          `${command.label} failed with exit code ${execution.exitCode}.`,
+          `${command.label} failed with exit code ${effectiveExitCode}.`,
           execution.signal === null ? "" : `Signal: ${execution.signal}.`,
           execution.stdout === "" ? "" : `stdout:\n${execution.stdout.trimEnd()}`,
           execution.stderr === "" ? "" : `stderr:\n${execution.stderr.trimEnd()}`,
-        ].filter(Boolean).join("\n"), execution.exitCode);
+          cleanupDiagnostics.length === 0
+            ? ""
+            : `Cleanup diagnostics:\n${cleanupDiagnostics.join("\n")}`,
+        ].filter(Boolean).join("\n"), effectiveExitCode);
       }
       if (command.evidence?.type === "vitest") {
         expected ??= await loadExpectedEvidence(root);

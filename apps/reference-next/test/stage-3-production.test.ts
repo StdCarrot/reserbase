@@ -3,12 +3,18 @@ import {
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
+
+import {
+  startOwnedProcess,
+  usingOwnedProcess,
+  type OwnedProcess,
+} from "../../../packages/testing/src/process/owned-process.js";
 
 const packageDirectory = fileURLToPath(new URL("..", import.meta.url));
 
@@ -61,93 +67,34 @@ async function availablePort() {
   });
 }
 
-function signalChild(
-  child: ChildProcessWithoutNullStreams,
-  signal: NodeJS.Signals,
-) {
-  try {
-    if (process.platform === "win32" || child.pid === undefined) {
-      child.kill(signal);
-    } else {
-      process.kill(-child.pid, signal);
-    }
-  } catch (error) {
-    if (
-      typeof error !== "object"
-      || error === null
-      || !("code" in error)
-      || error.code !== "ESRCH"
-    ) {
-      throw error;
-    }
-  }
-}
-
-async function stopChild(
-  child: ChildProcessWithoutNullStreams,
-  exited: Promise<ChildExit>,
-) {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    await exited;
-    return;
-  }
-
-  signalChild(child, "SIGTERM");
-  let timeoutId: NodeJS.Timeout | undefined;
-  const timeout = new Promise<"timeout">((resolveTimeout) => {
-    timeoutId = setTimeout(() => resolveTimeout("timeout"), 5_000);
-    timeoutId.unref();
-  });
-
-  try {
-    if (await Promise.race([
-      exited.then(() => "exited" as const),
-      timeout,
-    ]) === "timeout") {
-      signalChild(child, "SIGKILL");
-      await exited;
-    }
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
 async function waitUntilReady(
   origin: string,
-  child: ChildProcessWithoutNullStreams,
-  exited: Promise<ChildExit>,
-  output: CommandOutput,
+  child: OwnedProcess,
 ) {
-  const deadline = Date.now() + 30_000;
   let lastFailure = "No readiness response was received";
-
-  while (Date.now() < deadline) {
-    const outcome = await Promise.race([
-      fetch(`${origin}/api/reserbase/health`, {
-        signal: AbortSignal.timeout(1_000),
-      }).then(
-        (response) => ({ kind: "response" as const, response }),
-        (error: unknown) => ({ kind: "failure" as const, error }),
-      ),
-      exited.then(([code, signal]) => ({ kind: "exit" as const, code, signal })),
-    ]);
-    if (outcome.kind === "exit") {
-      throw new Error(
-        `Production host exited before readiness (code ${String(outcome.code)}, signal ${String(outcome.signal)}).\n${output.stdout}\n${output.stderr}`,
-      );
-    }
-    if (outcome.kind === "response" && outcome.response.ok) {
-      return;
-    }
-    lastFailure = outcome.kind === "response"
-      ? `HTTP ${outcome.response.status}`
-      : String(outcome.error);
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
+  try {
+    await child.waitUntilReady(async (signal) => {
+      try {
+        const response = await fetch(`${origin}/api/reserbase/health`, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(1_000)]),
+        });
+        await response.body?.cancel();
+        if (response.ok) return true;
+        lastFailure = `HTTP ${response.status}`;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        lastFailure = String(error);
+      }
+      return false;
+    }, {
+      description: "reference production readiness",
+      timeoutMs: 30_000,
+    });
+  } catch (error) {
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)} (${lastFailure}).\n${child.stdout}\n${child.stderr}`,
+    );
   }
-
-  throw new Error(
-    `Production host readiness timed out (${lastFailure}).\n${output.stdout}\n${output.stderr}`,
-  );
 }
 
 async function runAgentBrowser(
@@ -217,26 +164,21 @@ test("serves the localized Stage 3 administration surface in production", async 
   ));
   const port = await availablePort();
   const origin = `http://127.0.0.1:${port}`;
-  const child = spawn(
-    "pnpm",
-    ["start", "--hostname", "127.0.0.1", "--port", String(port)],
-    {
-      cwd: packageDirectory,
-      detached: process.platform !== "win32",
-      env: {
-        ...process.env,
-        NEXT_TELEMETRY_DISABLED: "1",
-        RESERBASE_DATABASE_PATH: join(temporaryDirectory, "reference.sqlite"),
-      },
-      stdio: "pipe",
+  const child = await startOwnedProcess({
+    args: ["start", "--hostname", "127.0.0.1", "--port", String(port)],
+    command: "pnpm",
+    cwd: packageDirectory,
+    environment: {
+      ...process.env,
+      NEXT_TELEMETRY_DISABLED: "1",
+      RESERBASE_DATABASE_PATH: join(temporaryDirectory, "reference.sqlite"),
     },
-  );
-  const exited = observeExit(child);
-  const output: CommandOutput = { stderr: "", stdout: "" };
-  captureOutput(child, output);
+    listenerPaths: [origin],
+    temporaryPaths: [temporaryDirectory],
+  });
 
-  try {
-    await waitUntilReady(origin, child, exited, output);
+  await usingOwnedProcess(child, async () => {
+    await waitUntilReady(origin, child);
     const health = await fetch(`${origin}/api/reserbase/health`);
     expect(health.status).toBe(200);
     await expect(health.json()).resolves.toEqual({
@@ -263,8 +205,5 @@ test("serves the localized Stage 3 administration surface in production", async 
       entries.at(-1),
       ["errors", "pageErrors", "entries"],
     )).toBe(false);
-  } finally {
-    await stopChild(child, exited);
-    await rm(temporaryDirectory, { force: true, recursive: true });
-  }
+  });
 }, 60_000);

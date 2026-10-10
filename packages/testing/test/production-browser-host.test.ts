@@ -1,6 +1,14 @@
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -26,6 +34,68 @@ async function pathExists(path: string) {
   }
 }
 
+type NestedFixtureState = Readonly<{
+  listenerPid: number;
+  listenerProcessGroupId: number;
+  outerPid: number;
+  port: number;
+}>;
+
+async function processIsAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (
+      typeof error === "object"
+      && error !== null
+      && "code" in error
+      && error.code === "ESRCH"
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function signalGroup(processGroupId: number, signal: NodeJS.Signals) {
+  try {
+    process.kill(
+      process.platform === "win32" ? processGroupId : -processGroupId,
+      signal,
+    );
+  } catch (error) {
+    if (
+      typeof error !== "object"
+      || error === null
+      || !("code" in error)
+      || error.code !== "ESRCH"
+    ) {
+      throw error;
+    }
+  }
+}
+
+async function waitForNestedFixtureState(path: string) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    try {
+      return JSON.parse(await readFile(path, "utf8")) as NestedFixtureState;
+    } catch (error) {
+      if (
+        typeof error !== "object"
+        || error === null
+        || !("code" in error)
+        || error.code !== "ENOENT"
+      ) {
+        throw error;
+      }
+    }
+    await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  }
+  throw new Error("The nested production fixture did not publish state.");
+}
+
 const buildCommand = Object.freeze({
   command: process.execPath,
   args: [
@@ -47,6 +117,23 @@ function startCommand(port: number) {
         "response.writeHead(404);response.end()})",
         "server.listen(port,'127.0.0.1',()=>{console.log('start-stdout');console.error('start-stderr')})",
         "process.on('SIGTERM',()=>server.close(()=>process.exit(0)))",
+      ].join(";"),
+    ],
+  });
+}
+
+function signalIgnoringStartCommand() {
+  return Object.freeze({
+    command: process.execPath,
+    args: [
+      "-e",
+      [
+        "const http=require('node:http')",
+        "const server=http.createServer((request,response)=>{",
+        "if(request.url==='/api/reserbase/health'){response.writeHead(200);response.end('ok');return}",
+        "response.writeHead(404);response.end()})",
+        "server.listen(Number(process.env.PORT),'127.0.0.1')",
+        "process.on('SIGTERM',()=>{})",
       ].join(";"),
     ],
   });
@@ -98,17 +185,26 @@ describe("production host harness", () => {
   test("tears down the server and temporary directory when the caller fails", async () => {
     const packageDirectory = await mkdtemp(join(tmpdir(), "reserbase-package-"));
     let temporaryDirectory = "";
+    let pid = 0;
+    let origin = "";
+    const expectedFailure = new Error("expected caller failure");
 
     try {
-      await expect(withProductionHost({
+      const failure = await withProductionHost({
         packageDirectory,
         scenario: "failure-host",
         buildCommand,
-        startCommand: ({ port }) => startCommand(port),
+        shutdownTimeoutMs: 100,
+        startCommand: () => signalIgnoringStartCommand(),
       }, async (host) => {
         temporaryDirectory = host.temporaryDirectory;
-        throw new Error("expected caller failure");
-      })).rejects.toThrow("expected caller failure");
+        pid = host.pid;
+        origin = host.origin;
+        throw expectedFailure;
+      }).catch((error: unknown) => error);
+      expect(failure).toBe(expectedFailure);
+      expect(await processIsAlive(pid)).toBe(false);
+      await expect(fetch(origin)).rejects.toThrow();
       expect(await pathExists(temporaryDirectory)).toBe(false);
     } finally {
       await rm(packageDirectory, { force: true, recursive: true });
@@ -135,6 +231,43 @@ describe("production host harness", () => {
       await rm(packageDirectory, { force: true, recursive: true });
     }
   });
+
+  test("closes a nested detached listener when readiness times out", async () => {
+    const packageDirectory = await mkdtemp(join(tmpdir(), "reserbase-package-"));
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "reserbase-host-timeout-"));
+    const statePath = join(fixtureRoot, "state.json");
+    const nestedFixture = resolve(
+      import.meta.dirname,
+      "../../../tests/fixtures/verification-process-child.mjs",
+    );
+    let state: NestedFixtureState | undefined;
+
+    try {
+      await expect(startProductionHost({
+        packageDirectory,
+        scenario: "nested-timeout-host",
+        buildCommand,
+        startCommand: ({ temporaryDirectory }) => ({
+          command: process.execPath,
+          args: [nestedFixture, statePath, temporaryDirectory, "wait", "0"],
+        }),
+        shutdownTimeoutMs: 100,
+        startupTimeoutMs: 200,
+        temporaryDirectoryRoot: fixtureRoot,
+      })).rejects.toThrow(/readiness timed out/iu);
+      state = await waitForNestedFixtureState(statePath);
+      expect(await processIsAlive(state.outerPid)).toBe(false);
+      expect(await processIsAlive(state.listenerPid)).toBe(false);
+      await expect(fetch(`http://127.0.0.1:${state.port}`)).rejects.toThrow();
+      expect(await readdir(fixtureRoot)).toEqual(["state.json"]);
+    } finally {
+      if (state !== undefined && await processIsAlive(state.listenerPid)) {
+        signalGroup(state.listenerProcessGroupId, "SIGKILL");
+      }
+      await rm(packageDirectory, { force: true, recursive: true });
+      await rm(fixtureRoot, { force: true, recursive: true });
+    }
+  }, 10_000);
 });
 
 async function createFakeAgentBrowser(directory: string) {

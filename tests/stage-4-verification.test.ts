@@ -1,10 +1,11 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -367,7 +368,250 @@ function vitestReport(
   };
 }
 
+async function stage4ProcessIsAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (
+      typeof error === "object"
+      && error !== null
+      && "code" in error
+      && error.code === "ESRCH"
+    ) return false;
+    throw error;
+  }
+}
+
+async function stage4ProcessGroupIsAlive(processGroupId: number) {
+  try {
+    process.kill(
+      process.platform === "win32" ? processGroupId : -processGroupId,
+      0,
+    );
+    return true;
+  } catch (error) {
+    if (
+      typeof error === "object"
+      && error !== null
+      && "code" in error
+      && error.code === "ESRCH"
+    ) return false;
+    throw error;
+  }
+}
+
 describe("Stage 4.1 exit verification", () => {
+  test.each(["SIGINT", "SIGTERM"] as const)(
+    "lets the actual CalDAV runner own %s without process residue",
+    async (signal) => {
+      await executeFile("pnpm", ["--filter", "@reserbase/testing", "build"], {
+        cwd: repositoryRoot,
+      });
+      const fixtureRoot = await mkdtemp(
+        join(tmpdir(), "reserbase-actual-client-signal-test-"),
+      );
+      const statePath = join(fixtureRoot, "state.json");
+      const child = spawn(process.execPath, [
+        resolve(repositoryRoot, "tests/stage-4-1-caldav-client-acceptance.mjs"),
+        "--signal-ownership-self-test",
+        statePath,
+      ], {
+        cwd: repositoryRoot,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      child.stdout.on("data", (chunk) => { output += chunk.toString(); });
+      child.stderr.on("data", (chunk) => { output += chunk.toString(); });
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (resolveExit, rejectExit) => {
+          child.once("error", rejectExit);
+          child.once("exit", (code, signal) => resolveExit({ code, signal }));
+        },
+      );
+      type SignalState = Readonly<{
+        ownedPid: number;
+        ownedProcessGroupId: number;
+        phase: "complete" | "ready";
+        temporaryDirectory: string;
+        wroteEvidenceAfterSignal?: boolean;
+      }>;
+      const waitForPhase = async (phase: SignalState["phase"]) => {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          try {
+            const state = JSON.parse(await readFile(statePath, "utf8")) as SignalState;
+            if (state.phase === phase) return state;
+          } catch (error) {
+            if (
+              typeof error !== "object"
+              || error === null
+              || !("code" in error)
+              || error.code !== "ENOENT"
+            ) throw error;
+          }
+          await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+        }
+        throw new Error(`Actual client signal state did not reach ${phase}: ${output}`);
+      };
+      let readyState: SignalState | undefined;
+
+      try {
+        readyState = await waitForPhase("ready");
+        const promptDeadline = Date.now() + 2_000;
+        while (!output.includes("press Enter or send SIGINT") && Date.now() < promptDeadline) {
+          await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+        }
+        expect(output).toContain("press Enter or send SIGINT");
+        const completionState = signal === "SIGINT"
+          ? waitForPhase("complete")
+          : undefined;
+        child.kill(signal);
+        const exit = await exited;
+        const completed = completionState === undefined
+          ? JSON.parse(await readFile(statePath, "utf8")) as SignalState
+          : await completionState;
+
+        expect(exit).toEqual(signal === "SIGINT"
+          ? { code: 0, signal: null }
+          : { code: null, signal: "SIGTERM" });
+        if (signal === "SIGINT") {
+          expect(completed).toMatchObject({
+            phase: "complete",
+            wroteEvidenceAfterSignal: true,
+          });
+        } else {
+          expect(completed.phase).toBe("ready");
+          expect("wroteEvidenceAfterSignal" in completed).toBe(false);
+        }
+        expect(await stage4ProcessIsAlive(completed.ownedPid)).toBe(false);
+        expect(await stage4ProcessGroupIsAlive(
+          completed.ownedProcessGroupId,
+        )).toBe(false);
+        await expect(stat(completed.temporaryDirectory)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        if (
+          readyState !== undefined
+          && await stage4ProcessGroupIsAlive(readyState.ownedProcessGroupId)
+        ) {
+          process.kill(
+            process.platform === "win32"
+              ? readyState.ownedProcessGroupId
+              : -readyState.ownedProcessGroupId,
+            "SIGKILL",
+          );
+        }
+        if (readyState !== undefined) {
+          await rm(readyState.temporaryDirectory, { force: true, recursive: true });
+        }
+        await rm(fixtureRoot, { force: true, recursive: true });
+      }
+    },
+    15_000,
+  );
+
+  test("hands the actual CalDAV client host to primary-preserving ownership", async () => {
+    const source = await readFile(resolve(
+      repositoryRoot,
+      "tests/stage-4-1-caldav-client-acceptance.mjs",
+    ), "utf8");
+    const actualRun = source.slice(
+      source.indexOf("async function actualRun"),
+      source.indexOf("const arguments_ ="),
+    );
+
+    expect(actualRun).toMatch(
+      /const \[\{\s*usingCleanup,\s*usingOwnedProcess,\s*validateStage41CalDavClientEvidence,?\s*\}, targets\]/u,
+    );
+    expect(actualRun).toMatch(
+      /const host = await startHost[\s\S]*await runActualClientHostOwnership\(\{[\s\S]*await waitForHealth[\s\S]*await waitForTester/u,
+    );
+    expect(actualRun).toMatch(
+      /await runActualClientHostOwnership\(\{[\s\S]*usingCleanup,[\s\S]*usingOwnedProcess,/u,
+    );
+    expect(actualRun).toContain("return runActualClientCleanupScope({");
+    expect(actualRun).not.toContain("stopHost");
+    expect(source).toMatch(
+      /async function startHost\(port, environment, processSignalHandling = "managed"\)/u,
+    );
+    expect(actualRun).toMatch(
+      /const host = await startHost\([\s\S]*?\}, "caller-sigint"\);/u,
+    );
+  });
+
+  test("preserves the actual CalDAV client failure when host cleanup fails", async () => {
+    const [{ usingCleanup, usingOwnedProcess }, runner] = await Promise.all([
+      import("../packages/testing/src/index.js"),
+      import("./stage-4-1-caldav-client-acceptance.mjs"),
+    ]);
+    const primaryError = new Error("actual client readiness failed") as Error & {
+      cleanupDiagnostics?: readonly string[];
+    };
+    let proxyClosed = false;
+
+    const failure = await runner.runActualClientHostOwnership({
+      async closeProxy() {
+        proxyClosed = true;
+        throw new Error("actual client proxy cleanup failed");
+      },
+      host: {
+        owned: {
+          async close() {
+            throw new Error("actual client host cleanup failed");
+          },
+        },
+      },
+      async run() {
+        throw primaryError;
+      },
+      usingCleanup,
+      usingOwnedProcess,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBe(primaryError);
+    expect(primaryError.cleanupDiagnostics).toEqual([
+      "actual client proxy cleanup failed",
+      "actual client host cleanup failed",
+    ]);
+    expect(proxyClosed).toBe(true);
+  });
+
+  test("preserves actual CalDAV client failure across runner cleanup", async () => {
+    const [{ usingCleanup }, runner] = await Promise.all([
+      import("../packages/testing/src/index.js"),
+      import("./stage-4-1-caldav-client-acceptance.mjs"),
+    ]);
+    const primaryError = new Error("actual client execution failed") as Error & {
+      cleanupDiagnostics?: readonly string[];
+    };
+
+    const failure = await runner.runActualClientCleanupScope({
+      async closeProxy() {
+        throw new Error("runner proxy cleanup failed");
+      },
+      async removeAndroidReverse() {
+        throw new Error("runner reverse cleanup failed");
+      },
+      async removeTemporaryDirectory() {
+        throw new Error("runner temporary cleanup failed");
+      },
+      async run() {
+        throw primaryError;
+      },
+      usingCleanup,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBe(primaryError);
+    expect(primaryError.cleanupDiagnostics).toEqual([
+      "runner proxy cleanup failed",
+      "runner reverse cleanup failed",
+      "runner temporary cleanup failed",
+    ]);
+  });
+
   test("declares the exact current and minimum command surfaces", () => {
     const current = currentStage41Commands("/temporary/reports");
     const labels = current.map(({ label }) => label);
@@ -760,6 +1004,7 @@ describe("Stage 4.1 exit verification", () => {
     const command = { label: "contract command", command: "fixture", arguments: [] };
     function dependencies(input: {
       readonly after?: string;
+      readonly cleanupDiagnostics?: readonly string[];
       readonly exitCode: number;
       readonly signal?: "SIGINT" | "SIGTERM";
     }) {
@@ -770,6 +1015,7 @@ describe("Stage 4.1 exit verification", () => {
         execute: async () => {
           if (input.signal !== undefined) listener?.(input.signal);
           return {
+            cleanupDiagnostics: input.cleanupDiagnostics ?? [],
             exitCode: input.exitCode,
             signal: input.signal ?? null,
             stderr: input.exitCode === 0 ? "" : "stderr evidence",
@@ -808,5 +1054,13 @@ describe("Stage 4.1 exit verification", () => {
       environment: {},
       repositoryRoot,
     })).rejects.toThrow(/changed repository state/iu);
+    await expect(runStage41Commands([command], {
+      dependencies: dependencies({
+        cleanupDiagnostics: ["registered listener remained occupied"],
+        exitCode: 0,
+      }),
+      environment: {},
+      repositoryRoot,
+    })).rejects.toThrow(/cleanup|listener|occupied/iu);
   });
 });

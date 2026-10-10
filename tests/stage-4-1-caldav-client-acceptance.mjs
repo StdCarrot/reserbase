@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -85,6 +86,15 @@ function parseArguments(arguments_) {
     const argument = arguments_[index];
     if (argument === "--self-test") {
       values.set("self-test", "1");
+      continue;
+    }
+    if (argument === "--signal-ownership-self-test") {
+      const value = arguments_[index + 1];
+      if (value === undefined || value.startsWith("--")) {
+        throw new TypeError("Missing value for --signal-ownership-self-test");
+      }
+      values.set("signal-ownership-self-test", value);
+      index += 1;
       continue;
     }
     if (!argument?.startsWith("--")) {
@@ -536,58 +546,51 @@ async function startProxy(port, upstreamOrigin, trace) {
   return server;
 }
 
-function startHost(port, environment) {
-  const child = spawn(
-    "pnpm",
-    ["--dir", "apps/reference-next", "start", "--hostname", "127.0.0.1", "--port", String(port)],
-    {
-      cwd: repositoryRoot,
-      detached: process.platform !== "win32",
-      env: { ...process.env, ...environment, NEXT_TELEMETRY_DISABLED: "1" },
-      stdio: "pipe",
+async function startHost(port, environment, processSignalHandling = "managed") {
+  const { startOwnedProcess } = await testingApi();
+  const origin = `http://127.0.0.1:${String(port)}`;
+  const owned = await startOwnedProcess({
+    args: [
+      "--dir",
+      "apps/reference-next",
+      "start",
+      "--hostname",
+      "127.0.0.1",
+      "--port",
+      String(port),
+    ],
+    command: "pnpm",
+    cwd: repositoryRoot,
+    environment: {
+      ...process.env,
+      ...environment,
+      NEXT_TELEMETRY_DISABLED: "1",
     },
-  );
-  let output = "";
-  const capture = (chunk) => { output = `${output}${chunk}`.slice(-100_000); };
-  child.stdout.on("data", capture);
-  child.stderr.on("data", capture);
-  return { child, output: () => output };
+    listenerPaths: [origin],
+    processSignalHandling,
+  });
+  return {
+    owned,
+    output: () => `${owned.stdout}\n${owned.stderr}`,
+  };
 }
 
 async function waitForHealth(origin, host) {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (host.child.exitCode !== null || host.child.signalCode !== null) {
-      throw new Error("Optimized reference host exited before readiness.");
-    }
+  await host.owned.waitUntilReady(async (signal) => {
     try {
-      const response = await fetch(`${origin}/api/reserbase/health`);
+      const response = await fetch(`${origin}/api/reserbase/health`, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(1_000)]),
+      });
       await response.body?.cancel();
-      if (response.ok) return;
-    } catch {
-      // The bounded readiness loop owns startup races.
+      return response.ok;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return false;
     }
-    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
-  }
-  throw new Error("Optimized reference host did not become ready.");
-}
-
-async function stopHost(host) {
-  if (host.child.exitCode !== null || host.child.signalCode !== null) return;
-  if (process.platform === "win32" || host.child.pid === undefined) host.child.kill("SIGTERM");
-  else {
-    try { process.kill(-host.child.pid, "SIGTERM"); } catch {}
-  }
-  await new Promise((resolveExit) => {
-    const timeout = setTimeout(() => {
-      try {
-        if (process.platform === "win32" || host.child.pid === undefined) host.child.kill("SIGKILL");
-        else process.kill(-host.child.pid, "SIGKILL");
-      } catch {}
-    }, 5_000);
-    host.child.once("exit", () => {
-      clearTimeout(timeout);
-      resolveExit();
-    });
+  }, {
+    description: "optimized reference host health",
+    pollIntervalMs: 100,
+    timeoutMs: 10_000,
   });
 }
 
@@ -634,6 +637,7 @@ function calendarInstant(value) {
 }
 
 async function exerciseRunnerLifecycle(directory) {
+  const { usingOwnedProcess } = await testingApi();
   const databasePath = join(directory, "runner-self-test.sqlite");
   const internalPort = await reservePort();
   const proxyPort = await reservePort();
@@ -693,87 +697,92 @@ async function exerciseRunnerLifecycle(directory) {
   let etag;
   try {
     proxy = await startProxy(proxyPort, internalOrigin, trace);
-    host = startHost(internalPort, {
+    host = await startHost(internalPort, {
       RESERBASE_CREDENTIAL_PROTECTION_KEY: credentialProtectionKey.toString("base64url"),
       RESERBASE_DATABASE_PATH: databasePath,
       RESERBASE_PUBLIC_ORIGIN: publicOrigin,
     });
-    await waitForHealth(internalOrigin, host);
-    for (const operation of operationIds) {
-      const request = (() => {
-        if (operation === "discovery") {
-          return { body: propfind, headers: { depth: "0" }, method: "PROPFIND", path: "/reserbase/dav" };
-        }
-        if (operation === "principal") {
-          return { body: propfind, headers: { depth: "0" }, method: "PROPFIND", path: principalPath };
-        }
-        if (operation === "home-set") {
-          return { body: propfind, headers: { depth: "1" }, method: "PROPFIND", path: homePath };
-        }
-        if (operation === "collection-list") {
-          return { body: propfind, headers: { depth: "1" }, method: "PROPFIND", path: collectionPath };
-        }
-        if (operation === "create") {
+    const activeHost = host;
+    const lifecycle = usingOwnedProcess(activeHost.owned, async () => {
+      await waitForHealth(internalOrigin, activeHost);
+      for (const operation of operationIds) {
+        const request = (() => {
+          if (operation === "discovery") {
+            return { body: propfind, headers: { depth: "0" }, method: "PROPFIND", path: "/reserbase/dav" };
+          }
+          if (operation === "principal") {
+            return { body: propfind, headers: { depth: "0" }, method: "PROPFIND", path: principalPath };
+          }
+          if (operation === "home-set") {
+            return { body: propfind, headers: { depth: "1" }, method: "PROPFIND", path: homePath };
+          }
+          if (operation === "collection-list") {
+            return { body: propfind, headers: { depth: "1" }, method: "PROPFIND", path: collectionPath };
+          }
+          if (operation === "create") {
+            return {
+              body: calendar(0, "Runner self-test booking"),
+              headers: { "if-none-match": "*" },
+              method: "PUT",
+              path: objectPath,
+            };
+          }
+          if (operation === "calendar-query") {
+            return { body: query, headers: { depth: "1" }, method: "REPORT", path: collectionPath };
+          }
+          if (operation === "calendar-multiget") {
+            return { body: multiget, headers: { depth: "1" }, method: "REPORT", path: collectionPath };
+          }
+          if (operation === "sync") {
+            return { body: sync, headers: { depth: "1" }, method: "REPORT", path: collectionPath };
+          }
+          if (operation === "update") {
+            return {
+              body: calendar(1, "Runner self-test booking updated"),
+              headers: { "if-match": etag },
+              method: "PUT",
+              path: objectPath,
+            };
+          }
           return {
-            body: calendar(0, "Runner self-test booking"),
-            headers: { "if-none-match": "*" },
-            method: "PUT",
-            path: objectPath,
-          };
-        }
-        if (operation === "calendar-query") {
-          return { body: query, headers: { depth: "1" }, method: "REPORT", path: collectionPath };
-        }
-        if (operation === "calendar-multiget") {
-          return { body: multiget, headers: { depth: "1" }, method: "REPORT", path: collectionPath };
-        }
-        if (operation === "sync") {
-          return { body: sync, headers: { depth: "1" }, method: "REPORT", path: collectionPath };
-        }
-        if (operation === "update") {
-          return {
-            body: calendar(1, "Runner self-test booking updated"),
+            body: undefined,
             headers: { "if-match": etag },
-            method: "PUT",
+            method: "DELETE",
             path: objectPath,
           };
+        })();
+        const response = await fetch(`${publicOrigin}${request.path}`, {
+          body: request.body,
+          headers: {
+            authorization,
+            ...(request.body === undefined
+              ? {}
+              : { "content-type": request.method === "PUT"
+                ? "text/calendar; charset=utf-8"
+                : "application/xml; charset=utf-8" }),
+            ...request.headers,
+          },
+          method: request.method,
+        });
+        await response.body?.cancel();
+        if (response.status !== expectedStatuses[operation]) {
+          throw new Error(
+            `CalDAV runner self-test ${operation} returned ${String(response.status)}.`,
+          );
         }
-        return {
-          body: undefined,
-          headers: { "if-match": etag },
-          method: "DELETE",
-          path: objectPath,
-        };
-      })();
-      const response = await fetch(`${publicOrigin}${request.path}`, {
-        body: request.body,
-        headers: {
-          authorization,
-          ...(request.body === undefined
-            ? {}
-            : { "content-type": request.method === "PUT"
-              ? "text/calendar; charset=utf-8"
-              : "application/xml; charset=utf-8" }),
-          ...request.headers,
-        },
-        method: request.method,
-      });
-      await response.body?.cancel();
-      if (response.status !== expectedStatuses[operation]) {
-        throw new Error(
-          `CalDAV runner self-test ${operation} returned ${String(response.status)}.`,
-        );
+        if (operation === "create" || operation === "update") {
+          etag = response.headers.get("etag") ?? undefined;
+          if (etag === undefined) throw new Error("CalDAV runner self-test ETag is missing.");
+        }
       }
-      if (operation === "create" || operation === "update") {
-        etag = response.headers.get("etag") ?? undefined;
-        if (etag === undefined) throw new Error("CalDAV runner self-test ETag is missing.");
-      }
-    }
+    });
+    host = undefined;
+    await lifecycle;
   } finally {
     if (proxy?.listening === true) {
       await new Promise((resolveClose) => proxy.close(resolveClose));
     }
-    if (host !== undefined) await stopHost(host);
+    if (host !== undefined) await host.owned.close();
   }
   const expectedTrace = traceForSelfTest();
   if (JSON.stringify(trace) !== JSON.stringify(expectedTrace)) {
@@ -857,6 +866,65 @@ async function waitForTester(durationValue) {
   ]);
 }
 
+export async function runActualClientHostOwnership(options) {
+  return options.usingOwnedProcess(
+    options.host.owned,
+    () => options.usingCleanup(options.run, [options.closeProxy]),
+  );
+}
+
+export async function runActualClientCleanupScope(options) {
+  return options.usingCleanup(options.run, [
+    options.closeProxy,
+    options.removeAndroidReverse,
+    options.removeTemporaryDirectory,
+  ]);
+}
+
+export async function runActualClientSignalOwnershipSelfTest(statePath) {
+  if (!isAbsolute(statePath)) {
+    throw new TypeError("Signal ownership self-test state path must be absolute.");
+  }
+  const { startOwnedProcess, usingOwnedProcess } = await testingApi();
+  const temporaryDirectory = await mkdtemp(
+    join(tmpdir(), "reserbase-actual-client-signal-"),
+  );
+  let owned;
+  try {
+    owned = await startOwnedProcess({
+      args: [
+        "--eval",
+        "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)",
+      ],
+      command: process.execPath,
+      cwd: repositoryRoot,
+      processSignalHandling: "caller-sigint",
+      shutdownTimeoutMs: 50,
+      temporaryPaths: [temporaryDirectory],
+    });
+    const state = {
+      ownedPid: owned.pid,
+      ownedProcessGroupId: owned.processGroupId,
+      phase: "ready",
+      temporaryDirectory,
+    };
+    const pendingStatePath = `${statePath}.${process.pid}.tmp`;
+    await writeFile(pendingStatePath, JSON.stringify(state));
+    await rename(pendingStatePath, statePath);
+    await usingOwnedProcess(owned, async () => waitForTester(undefined));
+    await new Promise((resolveWait) => setTimeout(resolveWait, 75));
+    await writeFile(pendingStatePath, JSON.stringify({
+      ...state,
+      phase: "complete",
+      wroteEvidenceAfterSignal: true,
+    }));
+    await rename(pendingStatePath, statePath);
+  } finally {
+    if (owned !== undefined) await owned.close().catch(() => undefined);
+    await rm(temporaryDirectory, { force: true, recursive: true });
+  }
+}
+
 async function actualRun(arguments_) {
   const profileId = arguments_.get("profile");
   if (!profileIds.includes(profileId)) {
@@ -875,7 +943,11 @@ async function actualRun(arguments_) {
     );
   }
   await run("pnpm", ["--filter", "@reserbase/reference-next", "build"]);
-  const [{ validateStage41CalDavClientEvidence }, targets] = await Promise.all([
+  const [{
+    usingCleanup,
+    usingOwnedProcess,
+    validateStage41CalDavClientEvidence,
+  }, targets] = await Promise.all([
     import("../packages/testing/dist/index.js"),
     reviewedTargets(),
   ]);
@@ -885,106 +957,123 @@ async function actualRun(arguments_) {
   if (!/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Stage 4.1 commit is invalid.");
   const temporaryDirectory = await mkdtemp(join(tmpdir(), "reserbase-stage-4-1-client-run-"));
   let proxy;
-  let host;
   let removeAndroidReverse;
-  try {
-    const databasePath = join(temporaryDirectory, "client.sqlite");
-    const internalPort = await reservePort();
-    const proxyPort = await reservePort();
-    const internalOrigin = `http://127.0.0.1:${internalPort}`;
-    const publicOrigin = `http://127.0.0.1:${proxyPort}`;
-    removeAndroidReverse = await configureDavx5PortReverse(
-      arguments_,
-      profileId,
-      proxyPort,
-    );
-    const credentialProtectionKey = randomBytes(32);
-    const credentials = await seedDatabase(
-      databasePath,
-      credentialProtectionKey,
-      publicOrigin,
-    );
-    const trace = [];
-    proxy = await startProxy(proxyPort, internalOrigin, trace);
-    host = startHost(internalPort, {
-      RESERBASE_CREDENTIAL_PROTECTION_KEY: credentialProtectionKey.toString("base64url"),
-      RESERBASE_DATABASE_PATH: databasePath,
-      RESERBASE_PUBLIC_ORIGIN: publicOrigin,
-    });
-    const startedAt = new Date().toISOString();
-    const importFile = `${profileId}.import.ics`;
-    await writeFile(join(outputDirectory, importFile), [
-      "BEGIN:VCALENDAR",
-      "VERSION:2.0",
-      "PRODID:-//Reserbase Stage 4.1 Acceptance//EN",
-      "BEGIN:VEVENT",
-      `UID:${profileId}-stage-4-1@example.test`,
-      "DTSTAMP:20260726T000000Z",
-      "SEQUENCE:0",
-      "DTSTART:20260801T090000Z",
-      "DTEND:20260801T100000Z",
-      "SUMMARY:Stage 4.1 acceptance booking",
-      "X-RESERBASE-SERVICE-OFFERING-ID:stage-4-1-client-offering",
-      "X-RESERBASE-PARTY-SIZE:1",
-      "END:VEVENT",
-      "END:VCALENDAR",
-      "",
-    ].join("\r\n"), { flag: "wx" });
-    try {
-      await waitForHealth(internalOrigin, host);
-      console.log(JSON.stringify({
-        caldavUrl: `${publicOrigin}/reserbase/dav`,
-        clientVersion: profile.clientVersion,
-        importFile: join(outputDirectory, importFile),
-        password: credentials.applicationPassword,
-        platform: profile.platform,
-        profileId,
-        username: `${credentials.organizationId}/${credentials.principalId}`,
-      }));
-      await waitForTester(arguments_.get("duration-ms"));
-    } finally {
-      await new Promise((resolveClose) => proxy.close(resolveClose));
-      await stopHost(host);
-    }
-    const finalBookingState = await inspectDatabase(databasePath);
-    const result = await writeResultBundle({
-      commit,
-      directory: outputDirectory,
-      finalBookingState,
-      finishedAt: new Date().toISOString(),
-      profile,
-      startedAt,
-      trace,
-    });
-    const aggregate = result.overall === "pass"
-      ? await aggregateIfComplete(
-          outputDirectory,
-          commit,
-          targets,
-          validateStage41CalDavClientEvidence,
-        )
-      : undefined;
-    console.log(JSON.stringify({
-      aggregateComplete: aggregate !== undefined,
-      overall: result.overall,
-      profileId,
-      resultFile: join(outputDirectory, `${profileId}.result.json`),
-      traceFile: join(outputDirectory, `${profileId}.trace.json`),
-    }));
-    if (result.overall !== "pass") process.exitCode = 1;
-  } finally {
+  const closeProxy = async () => {
     if (proxy?.listening === true) {
       await new Promise((resolveClose) => proxy.close(resolveClose));
     }
-    if (host !== undefined) await stopHost(host);
-    try {
+  };
+  return runActualClientCleanupScope({
+    closeProxy,
+    removeAndroidReverse: async () => {
       if (removeAndroidReverse !== undefined) await removeAndroidReverse();
-    } finally {
-      await rm(temporaryDirectory, { force: true, recursive: true });
-    }
-  }
+    },
+    removeTemporaryDirectory: () => rm(
+      temporaryDirectory,
+      { force: true, recursive: true },
+    ),
+    run: async () => {
+      const databasePath = join(temporaryDirectory, "client.sqlite");
+      const internalPort = await reservePort();
+      const proxyPort = await reservePort();
+      const internalOrigin = `http://127.0.0.1:${internalPort}`;
+      const publicOrigin = `http://127.0.0.1:${proxyPort}`;
+      removeAndroidReverse = await configureDavx5PortReverse(
+        arguments_,
+        profileId,
+        proxyPort,
+      );
+      const credentialProtectionKey = randomBytes(32);
+      const credentials = await seedDatabase(
+        databasePath,
+        credentialProtectionKey,
+        publicOrigin,
+      );
+      const trace = [];
+      proxy = await startProxy(proxyPort, internalOrigin, trace);
+      const startedAt = new Date().toISOString();
+      const importFile = `${profileId}.import.ics`;
+      const host = await startHost(internalPort, {
+        RESERBASE_CREDENTIAL_PROTECTION_KEY: credentialProtectionKey.toString("base64url"),
+        RESERBASE_DATABASE_PATH: databasePath,
+        RESERBASE_PUBLIC_ORIGIN: publicOrigin,
+      }, "caller-sigint");
+      await runActualClientHostOwnership({
+        closeProxy,
+        host,
+        run: async () => {
+          await writeFile(join(outputDirectory, importFile), [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//Reserbase Stage 4.1 Acceptance//EN",
+            "BEGIN:VEVENT",
+            `UID:${profileId}-stage-4-1@example.test`,
+            "DTSTAMP:20260726T000000Z",
+            "SEQUENCE:0",
+            "DTSTART:20260801T090000Z",
+            "DTEND:20260801T100000Z",
+            "SUMMARY:Stage 4.1 acceptance booking",
+            "X-RESERBASE-SERVICE-OFFERING-ID:stage-4-1-client-offering",
+            "X-RESERBASE-PARTY-SIZE:1",
+            "END:VEVENT",
+            "END:VCALENDAR",
+            "",
+          ].join("\r\n"), { flag: "wx" });
+          await waitForHealth(internalOrigin, host);
+          console.log(JSON.stringify({
+            caldavUrl: `${publicOrigin}/reserbase/dav`,
+            clientVersion: profile.clientVersion,
+            importFile: join(outputDirectory, importFile),
+            password: credentials.applicationPassword,
+            platform: profile.platform,
+            profileId,
+            username: `${credentials.organizationId}/${credentials.principalId}`,
+          }));
+          await waitForTester(arguments_.get("duration-ms"));
+        },
+        usingCleanup,
+        usingOwnedProcess,
+      });
+      const finalBookingState = await inspectDatabase(databasePath);
+      const result = await writeResultBundle({
+        commit,
+        directory: outputDirectory,
+        finalBookingState,
+        finishedAt: new Date().toISOString(),
+        profile,
+        startedAt,
+        trace,
+      });
+      const aggregate = result.overall === "pass"
+        ? await aggregateIfComplete(
+            outputDirectory,
+            commit,
+            targets,
+            validateStage41CalDavClientEvidence,
+          )
+        : undefined;
+      console.log(JSON.stringify({
+        aggregateComplete: aggregate !== undefined,
+        overall: result.overall,
+        profileId,
+        resultFile: join(outputDirectory, `${profileId}.result.json`),
+        traceFile: join(outputDirectory, `${profileId}.trace.json`),
+      }));
+      if (result.overall !== "pass") process.exitCode = 1;
+    },
+    usingCleanup,
+  });
 }
 
-const arguments_ = parseArguments(process.argv.slice(2));
-if (arguments_.has("self-test")) await selfTest();
-else await actualRun(arguments_);
+if (
+  process.argv[1] !== undefined
+  && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  const arguments_ = parseArguments(process.argv.slice(2));
+  if (arguments_.has("signal-ownership-self-test")) {
+    await runActualClientSignalOwnershipSelfTest(
+      arguments_.get("signal-ownership-self-test"),
+    );
+  } else if (arguments_.has("self-test")) await selfTest();
+  else await actualRun(arguments_);
+}

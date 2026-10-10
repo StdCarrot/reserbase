@@ -1,4 +1,3 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -19,6 +18,12 @@ import {
 import { NextRequest, type NextFetchEvent } from "next/server.js";
 import { DataSource } from "typeorm";
 import { describe, expect, test, vi } from "vitest";
+
+import {
+  startOwnedProcess,
+  usingOwnedProcess,
+  type OwnedProcess,
+} from "../../../packages/testing/src/process/owned-process.js";
 
 import {
   getReferenceDataSource,
@@ -135,98 +140,36 @@ function expectNoRawSecretExposure(
   ).toBe(false);
 }
 
-function observeChildExit(
-  child: ChildProcessWithoutNullStreams,
-): Promise<ChildExit> {
-  return new Promise((resolve) => {
-    child.once("exit", (code, signal) => resolve([code, signal]));
-  });
+function observeChildExit(child: OwnedProcess): Promise<ChildExit> {
+  return child.waitForExit().then(({ code, signal }) => [code, signal]);
 }
 
-function waitForOrigin(
-  child: ChildProcessWithoutNullStreams,
-  exited: Promise<ChildExit>,
-  output: { value: string },
-) {
-  return new Promise<string>((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      cleanup();
-      reject(new Error(`Next.js did not report a listening origin.\n${output.value}`));
-    }, 30_000);
-    const onData = (chunk: Buffer) => {
-      const match = output.value.match(/http:\/\/(?:localhost|127\.0\.0\.1):(\d+)/);
-
+async function waitForOrigin(child: OwnedProcess) {
+  let origin: string | undefined;
+  try {
+    await child.waitUntilReady(() => {
+      const match = `${child.stdout}\n${child.stderr}`.match(
+        /http:\/\/(?:localhost|127\.0\.0\.1):(\d+)/,
+      );
       if (match?.[1] !== undefined) {
-        cleanup();
-        resolve(`http://127.0.0.1:${match[1]}`);
+        origin = `http://127.0.0.1:${match[1]}`;
+        return true;
       }
-    };
-    void exited.then(([code, signal]) => {
-      cleanup();
-      reject(new Error(
-        `Next.js exited before listening (code ${String(code)}, signal ${String(signal)}).\n${output.value}`,
-      ));
+      return false;
+    }, {
+      description: "Next.js listening origin",
+      timeoutMs: 30_000,
     });
-    const cleanup = () => {
-      clearTimeout(timeout);
-      child.stdout.off("data", onData);
-      child.stderr.off("data", onData);
-    };
-
-    child.stdout.on("data", onData);
-    child.stderr.on("data", onData);
-  });
-}
-
-function signalProductionServer(
-  child: ChildProcessWithoutNullStreams,
-  signal: NodeJS.Signals,
-) {
-  try {
-    if (process.platform === "win32" || child.pid === undefined) {
-      child.kill(signal);
-    } else {
-      process.kill(-child.pid, signal);
-    }
   } catch (error) {
-    if (
-      typeof error !== "object"
-      || error === null
-      || !("code" in error)
-      || error.code !== "ESRCH"
-    ) {
-      throw error;
-    }
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `${message}\n${child.stdout}\n${child.stderr}`,
+    );
   }
-}
-
-async function stopProductionServer(
-  child: ChildProcessWithoutNullStreams,
-  exited: Promise<ChildExit>,
-) {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    await exited;
-    return;
+  if (origin === undefined) {
+    throw new Error(`Next.js did not report a listening origin.\n${child.stdout}\n${child.stderr}`);
   }
-
-  signalProductionServer(child, "SIGTERM");
-  let timeoutId: NodeJS.Timeout | undefined;
-  const timeout = new Promise<"timeout">((resolve) => {
-    timeoutId = setTimeout(() => resolve("timeout"), 5_000);
-    timeoutId.unref();
-  });
-
-  try {
-    if (await Promise.race([
-      exited.then(() => "exited" as const),
-      timeout,
-    ]) === "timeout") {
-      signalProductionServer(child, "SIGKILL");
-      await exited;
-    }
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  return origin;
 }
 
 async function startProductionServer(
@@ -245,31 +188,27 @@ async function startProductionServer(
     throw new TypeError("Production server port reservation failed.");
   }
   const origin = `http://127.0.0.1:${address.port}`;
-  const child = spawn(
-    "pnpm",
-    ["start", "--hostname", "127.0.0.1", "--port", String(address.port)],
-    {
-      cwd: new URL("..", import.meta.url),
-      detached: process.platform !== "win32",
-      env: {
-        ...process.env,
-        ...environment,
-        NEXT_TELEMETRY_DISABLED: "1",
-        RESERBASE_PUBLIC_ORIGIN: origin,
-      },
-      stdio: "pipe",
+  const child = await startOwnedProcess({
+    args: ["start", "--hostname", "127.0.0.1", "--port", String(address.port)],
+    command: "pnpm",
+    cwd: new URL("..", import.meta.url),
+    environment: {
+      ...process.env,
+      ...environment,
+      NEXT_TELEMETRY_DISABLED: "1",
+      RESERBASE_PUBLIC_ORIGIN: origin,
     },
-  );
+    listenerPaths: [origin],
+  });
   const exited = observeChildExit(child);
-  const output = { value: "" };
-  const capture = (chunk: Buffer) => {
-    output.value += chunk.toString();
+  const output = {
+    get value() {
+      return `${child.stdout}\n${child.stderr}`;
+    },
   };
-  child.stdout.on("data", capture);
-  child.stderr.on("data", capture);
 
   try {
-    const listeningOrigin = await waitForOrigin(child, exited, output);
+    const listeningOrigin = await waitForOrigin(child);
     if (listeningOrigin !== origin) {
       throw new Error("Next.js listening origin did not match its reservation.");
     }
@@ -285,8 +224,9 @@ async function startProductionServer(
     await readiness.body?.cancel();
     return { child, exited, origin, output };
   } catch (error) {
-    await stopProductionServer(child, exited);
-    throw error;
+    return usingOwnedProcess(child, async () => {
+      throw error instanceof Error ? error : new Error(String(error));
+    });
   }
 }
 
@@ -528,14 +468,17 @@ describe("reference host composition", () => {
 
 describe("production process lifecycle", () => {
   test("reuses an exit observation registered immediately after spawn", async () => {
-    const child = spawn(process.execPath, ["--eval", "process.exit(17)"], {
-      stdio: "pipe",
+    const child = await startOwnedProcess({
+      args: ["--eval", "setTimeout(() => process.exit(17), 50)"],
+      command: process.execPath,
+      cwd: import.meta.dirname,
     });
     const exited = observeChildExit(child);
 
-    await expect(exited).resolves.toEqual([17, null]);
-    await stopProductionServer(child, exited);
-    expect(child.exitCode).toBe(17);
+    await usingOwnedProcess(child, async () => {
+      await expect(exited).resolves.toEqual([17, null]);
+    });
+    await expect(child.waitForExit()).resolves.toMatchObject({ code: 17 });
   });
 });
 
@@ -546,7 +489,7 @@ describe("production Next.js server", () => {
     const audience = `${production.origin}/api/reserbase/v1`;
     const redirectUri = `${production.origin}/auth/callback`;
 
-    try {
+    await usingOwnedProcess(production.child, async () => {
       const discoveryResponse = await fetch(
         `${issuer}/.well-known/openid-configuration`,
         { signal: AbortSignal.timeout(10_000) },
@@ -592,9 +535,7 @@ describe("production Next.js server", () => {
           "u",
         ),
       );
-    } finally {
-      await stopProductionServer(production.child, production.exited);
-    }
+    });
   }, 45_000);
 
   test("fails startup when an explicit issuer disagrees with the public origin", async () => {
@@ -620,7 +561,7 @@ describe("production Next.js server", () => {
   test("serves DAV, REST health, and the ordinary page from one embedded host", async () => {
     const production = await startProductionServer();
 
-    try {
+    await usingOwnedProcess(production.child, async () => {
       const [
         davResponse,
         healthResponse,
@@ -693,13 +634,9 @@ describe("production Next.js server", () => {
       await expect(pageResponse.text()).resolves.toContain(
         "Reserbase reference host",
       );
-    } finally {
-      await stopProductionServer(production.child, production.exited);
-      expect(
-        production.child.exitCode !== null
-          || production.child.signalCode !== null,
-      ).toBe(true);
-    }
+    });
+    const [code, signal] = await production.exited;
+    expect(code !== null || signal !== null).toBe(true);
   }, 45_000);
 
   test("runs authenticated CalDAV discovery and booking writes in the production host", async () => {
@@ -716,6 +653,11 @@ describe("production Next.js server", () => {
         databasePath,
         credentialProtectionKey,
       );
+      const basePath = "/reserbase/dav";
+      const collectionPath = `${basePath}/calendars/${
+        credentials.principalId
+      }/bookings/`;
+      const objectPath = `${collectionPath}stage-4-booking.ics`;
       let issuedRawSecrets: readonly string[] = Object.freeze([]);
       const production = await startProductionServer({
         RESERBASE_CREDENTIAL_PROTECTION_KEY: Buffer.from(
@@ -723,373 +665,366 @@ describe("production Next.js server", () => {
         ).toString("base64url"),
         RESERBASE_DATABASE_PATH: databasePath,
       });
-      const authenticatedFetch = async (
-        input: string | URL | Request,
-        init?: RequestInit,
-      ) => {
-        const request = new Request(input, init);
-        return fetch(new Request(request, {
-          headers: new Headers([
-            ...request.headers,
-            ["cookie", `reserbase_session=${credentials.sessionToken}`],
-          ]),
-        }));
-      };
-      const client = createAdminPublicClient({
-        apiBaseUrl: `${production.origin}/api/reserbase/v1`,
-        organizationId: credentials.organizationId,
-        fetch: authenticatedFetch,
-      });
-      await expect(client.query("organization.read")).resolves.toMatchObject({
-        organizationId: credentials.organizationId,
-        displayName: "Stage 4 Protocol Organization",
-      });
-      const sdk = createReserbaseClient({
-        baseUrl: `${production.origin}/api/reserbase/v1`,
-        fetch: authenticatedFetch,
-      });
-      const lostCredential = await sdk.apiCredentialCreate({
-        organizationId: credentials.organizationId,
-        body: {
-          label: "Possibly orphaned response",
-          scopes: ["api:read"],
-          subjectKind: "USER",
-        },
-      });
-      const lostSecretMarker = requireRawSecret(
-        lostCredential.secret,
-        /^rb_api_/u,
-      );
-      const listedAfterLostResponse = await sdk.apiCredentialList({
-        organizationId: credentials.organizationId,
-      }) as readonly Readonly<{
-        credentialId: string;
-        label: string;
-      }>[];
-      expectNoRawSecretExposure(listedAfterLostResponse, [lostSecretMarker]);
-      const orphan = listedAfterLostResponse.find(({ label }) => (
-        label === "Possibly orphaned response"
-      ));
-      expect(orphan).toBeDefined();
-      await sdk.apiCredentialRevoke({
-        organizationId: credentials.organizationId,
-        path: { credentialId: orphan!.credentialId },
-        idempotencyKey: "revoke-possibly-orphaned-credential",
-      });
-      const replacementCredential = await sdk.apiCredentialCreate({
-        organizationId: credentials.organizationId,
-        body: {
-          label: "Usable replacement",
-          scopes: ["api:read"],
-          subjectKind: "USER",
-        },
-      });
-      const replacementApiSecret = requireRawSecret(
-        replacementCredential.secret,
-        /^rb_api_/u,
-      );
-      const exchangeResponse = await fetch(
-        `${production.origin}/api/reserbase/auth/exchange`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            apiCredential: replacementApiSecret,
+      await usingOwnedProcess(production.child, async () => {
+        const authenticatedFetch = async (
+          input: string | URL | Request,
+          init?: RequestInit,
+        ) => {
+          const request = new Request(input, init);
+          return fetch(new Request(request, {
+            headers: new Headers([
+              ...request.headers,
+              ["cookie", `reserbase_session=${credentials.sessionToken}`],
+            ]),
+          }));
+        };
+        const client = createAdminPublicClient({
+          apiBaseUrl: `${production.origin}/api/reserbase/v1`,
+          organizationId: credentials.organizationId,
+          fetch: authenticatedFetch,
+        });
+        await expect(client.query("organization.read")).resolves.toMatchObject({
+          organizationId: credentials.organizationId,
+          displayName: "Stage 4 Protocol Organization",
+        });
+        const sdk = createReserbaseClient({
+          baseUrl: `${production.origin}/api/reserbase/v1`,
+          fetch: authenticatedFetch,
+        });
+        const lostCredential = await sdk.apiCredentialCreate({
+          organizationId: credentials.organizationId,
+          body: {
+            label: "Possibly orphaned response",
+            scopes: ["api:read"],
+            subjectKind: "USER",
+          },
+        });
+        const lostSecretMarker = requireRawSecret(
+          lostCredential.secret,
+          /^rb_api_/u,
+        );
+        const listedAfterLostResponse = await sdk.apiCredentialList({
+          organizationId: credentials.organizationId,
+        }) as readonly Readonly<{
+          credentialId: string;
+          label: string;
+        }>[];
+        expectNoRawSecretExposure(listedAfterLostResponse, [lostSecretMarker]);
+        const orphan = listedAfterLostResponse.find(({ label }) => (
+          label === "Possibly orphaned response"
+        ));
+        expect(orphan).toBeDefined();
+        await sdk.apiCredentialRevoke({
+          organizationId: credentials.organizationId,
+          path: { credentialId: orphan!.credentialId },
+          idempotencyKey: "revoke-possibly-orphaned-credential",
+        });
+        const replacementCredential = await sdk.apiCredentialCreate({
+          organizationId: credentials.organizationId,
+          body: {
+            label: "Usable replacement",
+            scopes: ["api:read"],
+            subjectKind: "USER",
+          },
+        });
+        const replacementApiSecret = requireRawSecret(
+          replacementCredential.secret,
+          /^rb_api_/u,
+        );
+        const exchangeResponse = await fetch(
+          `${production.origin}/api/reserbase/auth/exchange`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              apiCredential: replacementApiSecret,
+              organizationId: credentials.organizationId,
+            }),
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+        expect(exchangeResponse.status).toBe(200);
+        await expect(exchangeResponse.json()).resolves.toMatchObject({
+          access_token: expect.any(String),
+          token_type: "Bearer",
+        });
+        const applicationPassword = await sdk.applicationPasswordCreate({
+          organizationId: credentials.organizationId,
+          body: { label: "Stage 4 production protocol" },
+        });
+        const applicationPasswordSecret = requireRawSecret(
+          applicationPassword.secret,
+          /^rb_cal_/u,
+        );
+        const authorization = `Basic ${Buffer.from(
+          `${credentials.organizationId}/${credentials.principalId}:${
+            applicationPasswordSecret
+          }`,
+        ).toString("base64")}`;
+        const oauthClient = await sdk.oauthClientCreate({
+          body: {
+            clientId: "stage-4-service-client",
+            clientType: "CONFIDENTIAL",
+            redirectUris: [],
+            grantTypes: ["client_credentials"],
+            scopes: ["api:read"],
+          },
+        });
+        const oauthClientSecret = requireRawSecret(
+          oauthClient.secret,
+          /^[A-Za-z0-9_-]{43}$/u,
+        );
+        issuedRawSecrets = Object.freeze([
+          lostSecretMarker,
+          replacementApiSecret,
+          applicationPasswordSecret,
+          oauthClientSecret,
+        ]);
+        const managementSurfaces = [
+          await sdk.apiCredentialList({
             organizationId: credentials.organizationId,
           }),
-          signal: AbortSignal.timeout(10_000),
-        },
-      );
-      expect(exchangeResponse.status).toBe(200);
-      await expect(exchangeResponse.json()).resolves.toMatchObject({
-        access_token: expect.any(String),
-        token_type: "Bearer",
-      });
-      const applicationPassword = await sdk.applicationPasswordCreate({
-        organizationId: credentials.organizationId,
-        body: { label: "Stage 4 production protocol" },
-      });
-      const applicationPasswordSecret = requireRawSecret(
-        applicationPassword.secret,
-        /^rb_cal_/u,
-      );
-      const authorization = `Basic ${Buffer.from(
-        `${credentials.organizationId}/${credentials.principalId}:${
-          applicationPasswordSecret
-        }`,
-      ).toString("base64")}`;
-      const oauthClient = await sdk.oauthClientCreate({
-        body: {
-          clientId: "stage-4-service-client",
-          clientType: "CONFIDENTIAL",
-          redirectUris: [],
-          grantTypes: ["client_credentials"],
-          scopes: ["api:read"],
-        },
-      });
-      const oauthClientSecret = requireRawSecret(
-        oauthClient.secret,
-        /^[A-Za-z0-9_-]{43}$/u,
-      );
-      issuedRawSecrets = Object.freeze([
-        lostSecretMarker,
-        replacementApiSecret,
-        applicationPasswordSecret,
-        oauthClientSecret,
-      ]);
-      const managementSurfaces = [
-        await sdk.apiCredentialList({
-          organizationId: credentials.organizationId,
-        }),
-        await sdk.applicationPasswordList({
-          organizationId: credentials.organizationId,
-        }),
-        await sdk.oauthClientList(),
-        await sdk.auditList({
-          organizationId: credentials.organizationId,
-          query: { limit: 100 },
-        }),
-      ];
-      expectNoRawSecretExposure(managementSurfaces, issuedRawSecrets);
-      const errorResponse = await authenticatedFetch(
-        `${production.origin}/api/reserbase/v1/credentials/api/missing-credential`,
-        {
-          method: "DELETE",
-          headers: {
-            "idempotency-key": "missing-credential-error-surface",
-            "x-organization-id": credentials.organizationId,
-          },
-          signal: AbortSignal.timeout(10_000),
-        },
-      );
-      expect(errorResponse.status).toBe(404);
-      expectNoRawSecretExposure(
-        await errorResponse.text(),
-        issuedRawSecrets,
-      );
-      const oauthTokenResponse = await fetch(
-        `${production.origin}/api/reserbase/auth/token`,
-        {
-          method: "POST",
-          headers: {
-            authorization: `Basic ${Buffer.from(
-              `${oauthClient.resource.clientId}:${oauthClientSecret}`,
-            ).toString("base64")}`,
-            "content-type": "application/x-www-form-urlencoded",
-          },
-          body: new URLSearchParams({
-            grant_type: "client_credentials",
-            resource: `${production.origin}/api/reserbase/v1`,
-            scope: "api:read",
+          await sdk.applicationPasswordList({
+            organizationId: credentials.organizationId,
           }),
-          signal: AbortSignal.timeout(5_000),
-        },
-      );
-      const oauthTokenBody = await oauthTokenResponse.text();
-      expect(oauthTokenResponse.status, oauthTokenBody).toBe(200);
-      expect(JSON.parse(oauthTokenBody)).toMatchObject({
-        access_token: expect.any(String),
-        token_type: "Bearer",
-      });
-      const basePath = "/reserbase/dav";
-      const collectionPath = `${basePath}/calendars/${
-        credentials.principalId
-      }/bookings/`;
-      const objectPath = `${collectionPath}stage-4-booking.ics`;
-      const calendarObject = [
-      "BEGIN:VCALENDAR",
-      "VERSION:2.0",
-      "PRODID:-//Reserbase Stage 4//EN",
-      "BEGIN:VEVENT",
-      "UID:stage-4-booking@example.test",
-      "DTSTAMP:20260724T000000Z",
-      "SEQUENCE:0",
-      "DTSTART:20260801T090000Z",
-      "DTEND:20260801T100000Z",
-      "SUMMARY:Stage 4 production booking",
-      "X-RESERBASE-SERVICE-OFFERING-ID:calendar-offering",
-      "X-RESERBASE-PARTY-SIZE:1",
-      "END:VEVENT",
-      "END:VCALENDAR",
-      "",
-    ].join("\r\n");
-
-      try {
-        const profileManifest = await loadProductionClientProfiles();
-        const fixtureValues = Object.freeze({
-          basePath,
-          collectionHref: collectionPath,
-          credential: "normalized-application-password",
-          homeHref: `${basePath}/calendars/${credentials.principalId}/`,
-          objectHref: objectPath,
-          origin: production.origin,
-          principalHref: `${basePath}/principals/${credentials.principalId}/`,
+          await sdk.oauthClientList(),
+          await sdk.auditList({
+            organizationId: credentials.organizationId,
+            query: { limit: 100 },
+          }),
+        ];
+        expectNoRawSecretExposure(managementSurfaces, issuedRawSecrets);
+        const errorResponse = await authenticatedFetch(
+          `${production.origin}/api/reserbase/v1/credentials/api/missing-credential`,
+          {
+            method: "DELETE",
+            headers: {
+              "idempotency-key": "missing-credential-error-surface",
+              "x-organization-id": credentials.organizationId,
+            },
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+        expect(errorResponse.status).toBe(404);
+        expectNoRawSecretExposure(
+          await errorResponse.text(),
+          issuedRawSecrets,
+        );
+        const oauthTokenResponse = await fetch(
+          `${production.origin}/api/reserbase/auth/token`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Basic ${Buffer.from(
+                `${oauthClient.resource.clientId}:${oauthClientSecret}`,
+              ).toString("base64")}`,
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            body: new URLSearchParams({
+              grant_type: "client_credentials",
+              resource: `${production.origin}/api/reserbase/v1`,
+              scope: "api:read",
+            }),
+            signal: AbortSignal.timeout(5_000),
+          },
+        );
+        const oauthTokenBody = await oauthTokenResponse.text();
+        expect(oauthTokenResponse.status, oauthTokenBody).toBe(200);
+        expect(JSON.parse(oauthTokenBody)).toMatchObject({
+          access_token: expect.any(String),
+          token_type: "Bearer",
         });
-        for (const profile of profileManifest.profiles) {
-          for (const fixture of profile.requests.filter(
-            (request) => request.productionReplay,
-          )) {
-            const fixtureBody = await loadProductionClientRequestBody(fixture);
-            const fixtureHeaders = Object.fromEntries(Object.entries(
-              fixture.headers,
-            ).map(([name, value]) => [
-              name,
-              substituteClientProfileFixture(value, fixtureValues),
-            ]));
-            fixtureHeaders.authorization = authorization;
-            const path = substituteClientProfileFixture(
-              fixture.path,
-              fixtureValues,
-            );
-            const response = await fetch(`${production.origin}${path}`, {
-              method: fixture.method,
-              headers: fixtureHeaders,
-              ...(fixtureBody === undefined
-                ? {}
-                : {
-                    body: substituteClientProfileFixture(
-                      fixtureBody,
-                      fixtureValues,
-                    ),
-                  }),
-              signal: AbortSignal.timeout(10_000),
-            });
-            const responseBody = await response.text();
-            expect(
-              response.status,
-              `${profile.clientName} ${fixture.id}`,
-            ).toBe(fixture.expected.status);
-            for (const header of fixture.expected.headers) {
-              expect(
-                response.headers.get(header.name),
-                `${profile.clientName} ${fixture.id} ${header.name}`,
-              ).toMatch(new RegExp(substituteClientProfileFixture(
-                header.pattern,
+        const calendarObject = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Reserbase Stage 4//EN",
+        "BEGIN:VEVENT",
+        "UID:stage-4-booking@example.test",
+        "DTSTAMP:20260724T000000Z",
+        "SEQUENCE:0",
+        "DTSTART:20260801T090000Z",
+        "DTEND:20260801T100000Z",
+        "SUMMARY:Stage 4 production booking",
+        "X-RESERBASE-SERVICE-OFFERING-ID:calendar-offering",
+        "X-RESERBASE-PARTY-SIZE:1",
+        "END:VEVENT",
+        "END:VCALENDAR",
+        "",
+      ].join("\r\n");
+
+          const profileManifest = await loadProductionClientProfiles();
+          const fixtureValues = Object.freeze({
+            basePath,
+            collectionHref: collectionPath,
+            credential: "normalized-application-password",
+            homeHref: `${basePath}/calendars/${credentials.principalId}/`,
+            objectHref: objectPath,
+            origin: production.origin,
+            principalHref: `${basePath}/principals/${credentials.principalId}/`,
+          });
+          for (const profile of profileManifest.profiles) {
+            for (const fixture of profile.requests.filter(
+              (request) => request.productionReplay,
+            )) {
+              const fixtureBody = await loadProductionClientRequestBody(fixture);
+              const fixtureHeaders = Object.fromEntries(Object.entries(
+                fixture.headers,
+              ).map(([name, value]) => [
+                name,
+                substituteClientProfileFixture(value, fixtureValues),
+              ]));
+              fixtureHeaders.authorization = authorization;
+              const path = substituteClientProfileFixture(
+                fixture.path,
                 fixtureValues,
-              ), "u"));
-            }
-            for (const text of fixture.expected.bodyIncludes) {
-              expect(responseBody, `${profile.clientName} ${fixture.id}`)
-                .toContain(substituteClientProfileFixture(text, fixtureValues));
+              );
+              const response = await fetch(`${production.origin}${path}`, {
+                method: fixture.method,
+                headers: fixtureHeaders,
+                ...(fixtureBody === undefined
+                  ? {}
+                  : {
+                      body: substituteClientProfileFixture(
+                        fixtureBody,
+                        fixtureValues,
+                      ),
+                    }),
+                signal: AbortSignal.timeout(10_000),
+              });
+              const responseBody = await response.text();
+              expect(
+                response.status,
+                `${profile.clientName} ${fixture.id}`,
+              ).toBe(fixture.expected.status);
+              for (const header of fixture.expected.headers) {
+                expect(
+                  response.headers.get(header.name),
+                  `${profile.clientName} ${fixture.id} ${header.name}`,
+                ).toMatch(new RegExp(substituteClientProfileFixture(
+                  header.pattern,
+                  fixtureValues,
+                ), "u"));
+              }
+              for (const text of fixture.expected.bodyIncludes) {
+                expect(responseBody, `${profile.clientName} ${fixture.id}`)
+                  .toContain(substituteClientProfileFixture(text, fixtureValues));
+              }
             }
           }
+
+        const created = await fetch(`${production.origin}${objectPath}`, {
+          method: "PUT",
+          headers: {
+            authorization,
+            "content-type": "text/calendar; charset=utf-8",
+            "if-none-match": "*",
+          },
+          body: calendarObject,
+          signal: AbortSignal.timeout(10_000),
+        });
+        const createdBody = await created.text();
+        const createdEtag = created.headers.get("etag");
+        expect(
+          created.status,
+          `${createdBody}\n${production.output.value}`,
+        ).toBe(201);
+        expect(createdEtag).toMatch(/^"[A-Za-z0-9_-]{43}"$/u);
+
+        for (const [reportName, reportBody] of [
+          [
+            "calendar-query",
+            '<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" '
+              + 'xmlns:D="DAV:"><D:prop><D:getetag/></D:prop>'
+              + "</C:calendar-query>",
+          ],
+          [
+            "calendar-multiget",
+            '<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" '
+              + 'xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><D:href>'
+              + objectPath
+              + "</D:href></C:calendar-multiget>",
+          ],
+        ] as const) {
+          const report = await fetch(`${production.origin}${collectionPath}`, {
+            method: "REPORT",
+            headers: {
+              authorization,
+              "content-type": "application/xml",
+            },
+            body: reportBody,
+            signal: AbortSignal.timeout(10_000),
+          });
+          expect(report.status, reportName).toBe(207);
+          expect(await report.text(), reportName).toContain(objectPath);
         }
 
-      const created = await fetch(`${production.origin}${objectPath}`, {
-        method: "PUT",
-        headers: {
-          authorization,
-          "content-type": "text/calendar; charset=utf-8",
-          "if-none-match": "*",
-        },
-        body: calendarObject,
-        signal: AbortSignal.timeout(10_000),
-      });
-      const createdBody = await created.text();
-      const createdEtag = created.headers.get("etag");
-      expect(
-        created.status,
-        `${createdBody}\n${production.output.value}`,
-      ).toBe(201);
-      expect(createdEtag).toMatch(/^"[A-Za-z0-9_-]{43}"$/u);
+        const stale = await fetch(`${production.origin}${objectPath}`, {
+          method: "PUT",
+          headers: {
+            authorization,
+            "content-type": "text/calendar",
+            "if-match": "\"stale\"",
+          },
+          body: calendarObject.replace("SEQUENCE:0", "SEQUENCE:1"),
+          signal: AbortSignal.timeout(10_000),
+        });
+        expect(stale.status).toBe(412);
 
-      for (const [reportName, reportBody] of [
-        [
-          "calendar-query",
-          '<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" '
-            + 'xmlns:D="DAV:"><D:prop><D:getetag/></D:prop>'
-            + "</C:calendar-query>",
-        ],
-        [
-          "calendar-multiget",
-          '<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" '
-            + 'xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><D:href>'
-            + objectPath
-            + "</D:href></C:calendar-multiget>",
-        ],
-      ] as const) {
-        const report = await fetch(`${production.origin}${collectionPath}`, {
+        const replacement = calendarObject
+          .replace("SEQUENCE:0", "SEQUENCE:1")
+          .replace("DTSTART:20260801T090000Z", "DTSTART:20260801T110000Z")
+          .replace("DTEND:20260801T100000Z", "DTEND:20260801T120000Z");
+        const updated = await fetch(`${production.origin}${objectPath}`, {
+          method: "PUT",
+          headers: {
+            authorization,
+            "content-type": "text/calendar",
+            "if-match": createdEtag!,
+          },
+          body: replacement,
+          signal: AbortSignal.timeout(10_000),
+        });
+        const updatedEtag = updated.headers.get("etag");
+        expect(updated.status).toBe(204);
+        expect(updatedEtag).not.toBe(createdEtag);
+
+        const read = await fetch(`${production.origin}${objectPath}`, {
+          headers: { authorization },
+          signal: AbortSignal.timeout(10_000),
+        });
+        expect(read.status).toBe(200);
+        expect(await read.text()).toBe(replacement);
+
+        const deleted = await fetch(`${production.origin}${objectPath}`, {
+          method: "DELETE",
+          headers: {
+            authorization,
+            "if-match": updatedEtag!,
+          },
+          signal: AbortSignal.timeout(10_000),
+        });
+        expect(deleted.status).toBe(204);
+        expect((await fetch(`${production.origin}${objectPath}`, {
+          headers: { authorization },
+          signal: AbortSignal.timeout(10_000),
+        })).status).toBe(404);
+
+        const sync = await fetch(`${production.origin}${collectionPath}`, {
           method: "REPORT",
           headers: {
             authorization,
             "content-type": "application/xml",
           },
-          body: reportBody,
+          body: '<D:sync-collection xmlns:D="DAV:"><D:sync-token/>'
+            + "<D:prop><D:getetag/></D:prop></D:sync-collection>",
           signal: AbortSignal.timeout(10_000),
         });
-        expect(report.status, reportName).toBe(207);
-        expect(await report.text(), reportName).toContain(objectPath);
-      }
-
-      const stale = await fetch(`${production.origin}${objectPath}`, {
-        method: "PUT",
-        headers: {
-          authorization,
-          "content-type": "text/calendar",
-          "if-match": "\"stale\"",
-        },
-        body: calendarObject.replace("SEQUENCE:0", "SEQUENCE:1"),
-        signal: AbortSignal.timeout(10_000),
+        const syncBody = await sync.text();
+        expect(sync.status).toBe(207);
+        expect(syncBody).toContain(objectPath);
+        expect(syncBody).toContain("HTTP/1.1 404 Not Found");
       });
-      expect(stale.status).toBe(412);
-
-      const replacement = calendarObject
-        .replace("SEQUENCE:0", "SEQUENCE:1")
-        .replace("DTSTART:20260801T090000Z", "DTSTART:20260801T110000Z")
-        .replace("DTEND:20260801T100000Z", "DTEND:20260801T120000Z");
-      const updated = await fetch(`${production.origin}${objectPath}`, {
-        method: "PUT",
-        headers: {
-          authorization,
-          "content-type": "text/calendar",
-          "if-match": createdEtag!,
-        },
-        body: replacement,
-        signal: AbortSignal.timeout(10_000),
-      });
-      const updatedEtag = updated.headers.get("etag");
-      expect(updated.status).toBe(204);
-      expect(updatedEtag).not.toBe(createdEtag);
-
-      const read = await fetch(`${production.origin}${objectPath}`, {
-        headers: { authorization },
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(read.status).toBe(200);
-      expect(await read.text()).toBe(replacement);
-
-      const deleted = await fetch(`${production.origin}${objectPath}`, {
-        method: "DELETE",
-        headers: {
-          authorization,
-          "if-match": updatedEtag!,
-        },
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(deleted.status).toBe(204);
-      expect((await fetch(`${production.origin}${objectPath}`, {
-        headers: { authorization },
-        signal: AbortSignal.timeout(10_000),
-      })).status).toBe(404);
-
-      const sync = await fetch(`${production.origin}${collectionPath}`, {
-        method: "REPORT",
-        headers: {
-          authorization,
-          "content-type": "application/xml",
-        },
-        body: '<D:sync-collection xmlns:D="DAV:"><D:sync-token/>'
-          + "<D:prop><D:getetag/></D:prop></D:sync-collection>",
-        signal: AbortSignal.timeout(10_000),
-      });
-      const syncBody = await sync.text();
-      expect(sync.status).toBe(207);
-      expect(syncBody).toContain(objectPath);
-      expect(syncBody).toContain("HTTP/1.1 404 Not Found");
-      } finally {
-        await stopProductionServer(production.child, production.exited);
-        expectNoRawSecretExposure(production.output.value, issuedRawSecrets);
-      }
+      expectNoRawSecretExposure(production.output.value, issuedRawSecrets);
 
       const inspection = stage4DataSource(databasePath);
       await inspection.initialize();

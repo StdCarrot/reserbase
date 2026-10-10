@@ -34,6 +34,23 @@ export {
   type ProductionHostOptions,
 } from "./browser/production-host.js";
 export {
+  OWNED_PROCESS_ANCESTRY_ENV,
+  OWNED_PROCESS_PARENT_ENV,
+  OWNED_PROCESS_REGISTRY_ENV,
+  OWNED_PROCESS_TOKEN_ENV,
+  OWNED_PROCESS_TREE_ROOT_ENV,
+  OwnedProcessCleanupError,
+  attachOwnedProcessCleanupDiagnostics,
+  startOwnedProcess,
+  usingCleanup,
+  usingOwnedProcess,
+  withOwnedProcess,
+  type OwnedProcess,
+  type OwnedProcessExit,
+  type OwnedProcessOptions,
+  type OwnedProcessReadinessOptions,
+} from "./process/owned-process.js";
+export {
   runAgentBrowserSmoke,
   type AgentBrowserCommandEvidence,
   type AgentBrowserSmokeEvidence,
