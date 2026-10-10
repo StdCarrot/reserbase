@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   chmod,
   cp,
@@ -13,7 +14,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { createServer } from "node:net";
+import { isAbsolute, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { describe, expect, test } from "vitest";
@@ -45,9 +48,8 @@ import {
 } from "../scripts/verify-stage-4-1.mjs";
 import {
   STAGE42_CHANGED_PATHS,
-  STAGE42_CLIENT_EVIDENCE_ARTIFACTS,
   STAGE42_RELIABILITY_TASK_COMMITS,
-  assertStage42ActualClientOutput,
+  assertStage42CalDavProfileOutput,
   assertStage42ChangedPaths,
   assertStage42CommitHistory,
   assertStage42RepositoryObservation,
@@ -57,9 +59,7 @@ import {
   currentStage42Commands,
   minimumSourceStage42Commands,
   minimumStage42Command,
-  prepareStage42ClientEvidence,
   prepareStage42MinimumSource,
-  requireStage42ClientEvidencePath,
   runStage42MinimumContainer,
   runStage42Commands,
   stage42RepositoryFamilyBoundary,
@@ -393,250 +393,7 @@ function vitestReport(
   };
 }
 
-async function stage4ProcessIsAlive(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    if (
-      typeof error === "object"
-      && error !== null
-      && "code" in error
-      && error.code === "ESRCH"
-    ) return false;
-    throw error;
-  }
-}
-
-async function stage4ProcessGroupIsAlive(processGroupId: number) {
-  try {
-    process.kill(
-      process.platform === "win32" ? processGroupId : -processGroupId,
-      0,
-    );
-    return true;
-  } catch (error) {
-    if (
-      typeof error === "object"
-      && error !== null
-      && "code" in error
-      && error.code === "ESRCH"
-    ) return false;
-    throw error;
-  }
-}
-
 describe("Stage 4.1 exit verification", () => {
-  test.each(["SIGINT", "SIGTERM"] as const)(
-    "lets the actual CalDAV runner own %s without process residue",
-    async (signal) => {
-      await executeFile("pnpm", ["--filter", "@reserbase/testing", "build"], {
-        cwd: repositoryRoot,
-      });
-      const fixtureRoot = await mkdtemp(
-        join(tmpdir(), "reserbase-actual-client-signal-test-"),
-      );
-      const statePath = join(fixtureRoot, "state.json");
-      const child = spawn(process.execPath, [
-        resolve(repositoryRoot, "tests/stage-4-1-caldav-client-acceptance.mjs"),
-        "--signal-ownership-self-test",
-        statePath,
-      ], {
-        cwd: repositoryRoot,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let output = "";
-      child.stdout.on("data", (chunk) => { output += chunk.toString(); });
-      child.stderr.on("data", (chunk) => { output += chunk.toString(); });
-      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-        (resolveExit, rejectExit) => {
-          child.once("error", rejectExit);
-          child.once("exit", (code, signal) => resolveExit({ code, signal }));
-        },
-      );
-      type SignalState = Readonly<{
-        ownedPid: number;
-        ownedProcessGroupId: number;
-        phase: "complete" | "ready";
-        temporaryDirectory: string;
-        wroteEvidenceAfterSignal?: boolean;
-      }>;
-      const waitForPhase = async (phase: SignalState["phase"]) => {
-        const deadline = Date.now() + 5_000;
-        while (Date.now() < deadline) {
-          try {
-            const state = JSON.parse(await readFile(statePath, "utf8")) as SignalState;
-            if (state.phase === phase) return state;
-          } catch (error) {
-            if (
-              typeof error !== "object"
-              || error === null
-              || !("code" in error)
-              || error.code !== "ENOENT"
-            ) throw error;
-          }
-          await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-        }
-        throw new Error(`Actual client signal state did not reach ${phase}: ${output}`);
-      };
-      let readyState: SignalState | undefined;
-
-      try {
-        readyState = await waitForPhase("ready");
-        const promptDeadline = Date.now() + 2_000;
-        while (!output.includes("press Enter or send SIGINT") && Date.now() < promptDeadline) {
-          await new Promise((resolveWait) => setTimeout(resolveWait, 10));
-        }
-        expect(output).toContain("press Enter or send SIGINT");
-        const completionState = signal === "SIGINT"
-          ? waitForPhase("complete")
-          : undefined;
-        child.kill(signal);
-        const exit = await exited;
-        const completed = completionState === undefined
-          ? JSON.parse(await readFile(statePath, "utf8")) as SignalState
-          : await completionState;
-
-        expect(exit).toEqual(signal === "SIGINT"
-          ? { code: 0, signal: null }
-          : { code: null, signal: "SIGTERM" });
-        if (signal === "SIGINT") {
-          expect(completed).toMatchObject({
-            phase: "complete",
-            wroteEvidenceAfterSignal: true,
-          });
-        } else {
-          expect(completed.phase).toBe("ready");
-          expect("wroteEvidenceAfterSignal" in completed).toBe(false);
-        }
-        expect(await stage4ProcessIsAlive(completed.ownedPid)).toBe(false);
-        expect(await stage4ProcessGroupIsAlive(
-          completed.ownedProcessGroupId,
-        )).toBe(false);
-        await expect(stat(completed.temporaryDirectory)).rejects.toMatchObject({
-          code: "ENOENT",
-        });
-      } finally {
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-        if (
-          readyState !== undefined
-          && await stage4ProcessGroupIsAlive(readyState.ownedProcessGroupId)
-        ) {
-          process.kill(
-            process.platform === "win32"
-              ? readyState.ownedProcessGroupId
-              : -readyState.ownedProcessGroupId,
-            "SIGKILL",
-          );
-        }
-        if (readyState !== undefined) {
-          await rm(readyState.temporaryDirectory, { force: true, recursive: true });
-        }
-        await rm(fixtureRoot, { force: true, recursive: true });
-      }
-    },
-    15_000,
-  );
-
-  test("hands the actual CalDAV client host to primary-preserving ownership", async () => {
-    const source = await readFile(resolve(
-      repositoryRoot,
-      "tests/stage-4-1-caldav-client-acceptance.mjs",
-    ), "utf8");
-    const actualRun = source.slice(
-      source.indexOf("async function actualRun"),
-      source.indexOf("const arguments_ ="),
-    );
-
-    expect(actualRun).toMatch(
-      /const \[\{\s*usingCleanup,\s*usingOwnedProcess,\s*validateStage41CalDavClientEvidence,?\s*\}, targets\]/u,
-    );
-    expect(actualRun).toMatch(
-      /const host = await startHost[\s\S]*await runActualClientHostOwnership\(\{[\s\S]*await waitForHealth[\s\S]*await waitForTester/u,
-    );
-    expect(actualRun).toMatch(
-      /await runActualClientHostOwnership\(\{[\s\S]*usingCleanup,[\s\S]*usingOwnedProcess,/u,
-    );
-    expect(actualRun).toContain("return runActualClientCleanupScope({");
-    expect(actualRun).not.toContain("stopHost");
-    expect(source).toMatch(
-      /async function startHost\(port, environment, processSignalHandling = "managed"\)/u,
-    );
-    expect(actualRun).toMatch(
-      /const host = await startHost\([\s\S]*?\}, "caller-sigint"\);/u,
-    );
-  });
-
-  test("preserves the actual CalDAV client failure when host cleanup fails", async () => {
-    const [{ usingCleanup, usingOwnedProcess }, runner] = await Promise.all([
-      import("../packages/testing/src/index.js"),
-      import("./stage-4-1-caldav-client-acceptance.mjs"),
-    ]);
-    const primaryError = new Error("actual client readiness failed") as Error & {
-      cleanupDiagnostics?: readonly string[];
-    };
-    let proxyClosed = false;
-
-    const failure = await runner.runActualClientHostOwnership({
-      async closeProxy() {
-        proxyClosed = true;
-        throw new Error("actual client proxy cleanup failed");
-      },
-      host: {
-        owned: {
-          async close() {
-            throw new Error("actual client host cleanup failed");
-          },
-        },
-      },
-      async run() {
-        throw primaryError;
-      },
-      usingCleanup,
-      usingOwnedProcess,
-    }).catch((error: unknown) => error);
-
-    expect(failure).toBe(primaryError);
-    expect(primaryError.cleanupDiagnostics).toEqual([
-      "actual client proxy cleanup failed",
-      "actual client host cleanup failed",
-    ]);
-    expect(proxyClosed).toBe(true);
-  });
-
-  test("preserves actual CalDAV client failure across runner cleanup", async () => {
-    const [{ usingCleanup }, runner] = await Promise.all([
-      import("../packages/testing/src/index.js"),
-      import("./stage-4-1-caldav-client-acceptance.mjs"),
-    ]);
-    const primaryError = new Error("actual client execution failed") as Error & {
-      cleanupDiagnostics?: readonly string[];
-    };
-
-    const failure = await runner.runActualClientCleanupScope({
-      async closeProxy() {
-        throw new Error("runner proxy cleanup failed");
-      },
-      async removeAndroidReverse() {
-        throw new Error("runner reverse cleanup failed");
-      },
-      async removeTemporaryDirectory() {
-        throw new Error("runner temporary cleanup failed");
-      },
-      async run() {
-        throw primaryError;
-      },
-      usingCleanup,
-    }).catch((error: unknown) => error);
-
-    expect(failure).toBe(primaryError);
-    expect(primaryError.cleanupDiagnostics).toEqual([
-      "runner proxy cleanup failed",
-      "runner reverse cleanup failed",
-      "runner temporary cleanup failed",
-    ]);
-  });
-
   test("declares the exact current and minimum command surfaces", () => {
     const current = currentStage41Commands("/temporary/reports");
     const labels = current.map(({ label }) => label);
@@ -1108,7 +865,45 @@ const stage42ExpectedCases = Object.freeze([
 ]);
 
 describe("Stage 4.2 exit verification", () => {
-  test("declares distinct runner self-test and actual-client command surfaces", async () => {
+  test("rejects database endpoints that accept TCP without answering a query", async () => {
+    const sockets = new Set<import("node:net").Socket>();
+    const server = createServer((socket) => {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Database preflight fixture did not bind a TCP port.");
+    }
+    const preflight = currentStage42Commands("/temporary/reports").find(
+      ({ label }) => label === "Require healthy PostgreSQL and MySQL endpoints",
+    );
+    if (preflight === undefined) throw new Error("Database preflight command is missing.");
+
+    try {
+      await expect(executeFile(preflight.command, preflight.arguments, {
+        cwd: repositoryRoot,
+        env: {
+          ...process.env,
+          RESERBASE_MYSQL_HOST: "127.0.0.1",
+          RESERBASE_MYSQL_PORT: String(address.port),
+          RESERBASE_MYSQL_USER: "root",
+          RESERBASE_POSTGRES_HOST: "127.0.0.1",
+          RESERBASE_POSTGRES_PORT: String(address.port),
+          RESERBASE_POSTGRES_USER: "postgres",
+        },
+        timeout: 12_000,
+      })).rejects.toThrow();
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      server.close();
+      await once(server, "close");
+    }
+  }, 15_000);
+
+  test("runs the repository-owned CalDAV profile harness without external client modes", async () => {
     const manifest = JSON.parse(
       await readFile(resolve(repositoryRoot, "package.json"), "utf8"),
     ) as { scripts: Record<string, string> };
@@ -1126,15 +921,20 @@ describe("Stage 4.2 exit verification", () => {
       "Build the optimized reference host",
       "Run exhaustive optimized reference evidence with JSON results",
       "Check package boundaries",
-      "Run the CalDAV acceptance runner self-test",
+      "Run hermetic CalDAV client-profile acceptance",
       "Run real Stage 4 interaction browser acceptance",
-      "Validate aggregate actual-client evidence",
     ]);
-    const runner = current.find(({ label }) => label.includes("runner self-test"));
-    const client = current.find(({ label }) => label.includes("actual-client evidence"));
+    const profileHarness = current.find(({ label }) => (
+      label.includes("CalDAV client-profile")
+    ));
 
     expect(manifest.scripts["test:stage-4-1:caldav-runner-self-test"]).toBe(
       "node tests/stage-4-1-caldav-client-acceptance.mjs --self-test",
+    );
+    expect(manifest.scripts["test:stage-4-2:caldav-profiles"]).toBe(
+      "pnpm --filter @reserbase/testing build && "
+        + "pnpm --filter @reserbase/reference-next build && "
+        + "node tests/stage-4-2-caldav-profile-acceptance.mjs",
     );
     expect(manifest.scripts["verify:stage-4-2"]).toBe(
       "node scripts/verify-stage-4-2.mjs",
@@ -1142,115 +942,680 @@ describe("Stage 4.2 exit verification", () => {
     expect(manifest.scripts["verify:stage-4-2:minimum"]).toBe(
       "node scripts/verify-stage-4-2.mjs --minimum",
     );
-    expect(runner).toMatchObject({
-      arguments: ["test:stage-4-1:caldav-runner-self-test"],
-      command: "pnpm",
-    });
-    expect(client).toMatchObject({
-      arguments: ["scripts/verify-stage-4-2.mjs", "--validate-client-evidence"],
+    expect(profileHarness).toMatchObject({
+      arguments: [
+        "tests/stage-4-2-caldav-profile-acceptance.mjs",
+        "--evidence-dir",
+        "/temporary/reports/caldav-profiles",
+      ],
       command: process.execPath,
     });
 
-    const runnerSource = await readFile(resolve(
-      repositoryRoot,
+    const runtimePaths = [
+      "scripts/verify-stage-4-2.mjs",
       "tests/stage-4-1-caldav-client-acceptance.mjs",
-    ), "utf8");
-    expect(runnerSource).toMatch(/--profile/u);
-    expect(runnerSource).toMatch(/--output-dir/u);
-    expect(runnerSource).toMatch(/--adb-serial/u);
+      "tests/stage-4-2-caldav-profile-acceptance.mjs",
+      "packages/testing/src/stage-4-2/caldav-client-profiles.ts",
+      "packages/testing/src/stage-4-2/stage-5-readiness-matrix.ts",
+      "packages/testing/src/index.ts",
+      "package.json",
+    ];
+    const sources = await Promise.all(runtimePaths.map(async (path) => ({
+      path,
+      source: await readFile(resolve(repositoryRoot, path), "utf8"),
+    })));
+    const forbidden = [
+      "RESERBASE_STAGE4_2_" + "CLIENT_EVIDENCE",
+      "--" + "adb-serial",
+      "--" + "profile",
+      "--" + "output-dir",
+      "/" + "Applications",
+      "graphical " + "automation",
+      "emula" + "tor",
+      "." + "apk",
+    ];
+    for (const { path, source } of sources) {
+      for (const value of forbidden) {
+        expect(source, `${path} contains forbidden runtime boundary ${value}`)
+          .not.toContain(value);
+      }
+      expect(source, `${path} invokes the Android bridge command`)
+        .not.toMatch(new RegExp(`\\b${"a" + "db"}\\b`, "iu"));
+    }
   });
 
-  test("rejects ambiguous or expanded CalDAV runner modes before work starts", async () => {
+  test("retains only the hermetic Stage 4.1 runner self-test mode", async () => {
     const runner = await import("./stage-4-1-caldav-client-acceptance.mjs") as {
       parseCalDavAcceptanceArguments: (
         arguments_: readonly string[],
       ) => ReadonlyMap<string, string>;
     };
-    expect([...runner.parseCalDavAcceptanceArguments([
-      "--profile", "apple-calendar",
-      "--output-dir", "/temporary/client-evidence",
-    ])]).toEqual([
-      ["profile", "apple-calendar"],
-      ["output-dir", "/temporary/client-evidence"],
-    ]);
+    expect([...runner.parseCalDavAcceptanceArguments(["--self-test"])])
+      .toEqual([["self-test", "1"]]);
+    expect(() => runner.parseCalDavAcceptanceArguments([]))
+      .toThrow(/self-test|required|mode/iu);
     expect(() => runner.parseCalDavAcceptanceArguments([
-      "--self-test",
-      "--profile", "apple-calendar",
-      "--output-dir", "/temporary/client-evidence",
-    ])).toThrow(/exclusive|mode|self-test/iu);
-    expect(() => runner.parseCalDavAcceptanceArguments([
-      "--profile", "apple-calendar",
-    ])).toThrow(/output-dir|required/iu);
-    expect(() => runner.parseCalDavAcceptanceArguments([
-      "--profile", "apple-calendar",
-      "--output-dir", "/temporary/client-evidence",
-      "--unreviewed-option", "value",
+      "--self-test", "--profile", "apple-calendar",
     ])).toThrow(/unknown argument/iu);
   });
 
-  test("fails the aggregate evidence preflight before command construction", async () => {
-    const fixtureRoot = await mkdtemp(join(tmpdir(), "stage-4-2-evidence-path-"));
-    const fixtureRepository = join(fixtureRoot, "repository");
-    const externalDirectory = join(fixtureRoot, "external-evidence");
-    const externalManifest = join(externalDirectory, "manifest.json");
+  test("supports script-owned no-argument evidence and verifier-owned explicit evidence", async () => {
+    const runner = await import("./stage-4-2-caldav-profile-acceptance.mjs") as {
+      parseCalDavProfileArguments(arguments_: readonly string[]): Readonly<{
+        evidenceDirectory?: string;
+        mode: "explicit" | "script-owned";
+      }>;
+    };
+    expect(runner.parseCalDavProfileArguments([])).toEqual({
+      mode: "script-owned",
+    });
+    expect(runner.parseCalDavProfileArguments([
+      "--evidence-dir",
+      "/temporary/stage-4-2-evidence",
+    ])).toEqual({
+      evidenceDirectory: "/temporary/stage-4-2-evidence",
+      mode: "explicit",
+    });
+    expect(() => runner.parseCalDavProfileArguments(["--evidence-dir"]))
+      .toThrow(/evidence|usage|value/iu);
+  });
+
+  test("preserves a caller-owned explicit evidence directory on preflight failure", async () => {
+    const runner = await import("./stage-4-2-caldav-profile-acceptance.mjs");
+    const fixtureRoot = await mkdtemp(join(
+      tmpdir(),
+      "reserbase-stage-4-2-explicit-owner-",
+    ));
+    const evidenceDirectory = join(fixtureRoot, "caller-evidence");
+    const sentinel = join(evidenceDirectory, "caller-owned.txt");
     try {
-      await mkdir(fixtureRepository);
-      await mkdir(externalDirectory);
-      await writeFile(externalManifest, "{}\n");
-      const environment = {
-        RESERBASE_STAGE4_2_CLIENT_EVIDENCE: externalManifest,
-        RESERBASE_STAGE4_2_REPOSITORY_BOUNDARY: fixtureRepository,
-      };
-      expect(requireStage42ClientEvidencePath(
-        environment,
-        fixtureRepository,
-      )).toBe(await realpath(externalManifest));
-      expect(() => requireStage42ClientEvidencePath(
-        { RESERBASE_STAGE4_2_REPOSITORY_BOUNDARY: fixtureRepository },
-        fixtureRepository,
-      )).toThrow(/RESERBASE_STAGE4_2_CLIENT_EVIDENCE/iu);
-      expect(() => requireStage42ClientEvidencePath({
-        ...environment,
-        RESERBASE_STAGE4_2_CLIENT_EVIDENCE: "relative/manifest.json",
-      }, fixtureRepository)).toThrow(/absolute/iu);
-      expect(() => requireStage42ClientEvidencePath({
-        ...environment,
-        RESERBASE_STAGE4_2_CLIENT_EVIDENCE: join(fixtureRoot, "missing.json"),
-      }, fixtureRepository)).toThrow(/exist|regular|manifest/iu);
+      await mkdir(evidenceDirectory);
+      await writeFile(sentinel, "preserve\n");
+      await expect(runner.runCalDavProfileAcceptance({
+        evidenceDirectory,
+        environment: { RESERBASE_STAGE4_2_COMMIT: "invalid" },
+      })).rejects.toThrow(/commit/iu);
+      await expect(readFile(sentinel, "utf8")).resolves.toBe("preserve\n");
+    } finally {
+      await rm(fixtureRoot, { force: true, recursive: true });
+    }
+  });
 
-      const internalManifest = join(fixtureRepository, "manifest.json");
-      await writeFile(internalManifest, "{}\n");
-      expect(() => requireStage42ClientEvidencePath({
-        ...environment,
-        RESERBASE_STAGE4_2_CLIENT_EVIDENCE: internalManifest,
-      }, fixtureRepository)).toThrow(/outside|repository/iu);
+  test("removes a profile directory when setup fails before host ownership", async () => {
+    const [{ usingCleanup }, runner] = await Promise.all([
+      import("../packages/testing/src/index.js"),
+      import("./stage-4-2-caldav-profile-acceptance.mjs"),
+    ]);
+    const fixtureRoot = await mkdtemp(join(
+      tmpdir(),
+      "reserbase-stage-4-2-setup-cleanup-",
+    ));
+    const primary = new Error("profile seed setup failed");
+    let profileDirectory: string | undefined;
+    try {
+      const failure = await runner.runCalDavProfileLifecycle({
+        dependencies: {
+          async assertTemporaryDirectoryRemoved(directory: string) {
+            await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+          },
+          async createTemporaryDirectory() {
+            profileDirectory = await mkdtemp(join(fixtureRoot, "profile-"));
+            return profileDirectory;
+          },
+          async prepare() {
+            throw primary;
+          },
+          async removeTemporaryDirectory(directory: string) {
+            await rm(directory, { force: true, recursive: true });
+          },
+          async run() {
+            throw new Error("operation must not run");
+          },
+          async startHost() {
+            throw new Error("host must not start");
+          },
+        },
+        usingCleanup,
+      }).catch((error: unknown) => error);
 
-      const outsideLinkToRepository = join(fixtureRoot, "linked-repository");
-      await symlink(fixtureRepository, outsideLinkToRepository, "dir");
-      expect(() => requireStage42ClientEvidencePath({
-        ...environment,
-        RESERBASE_STAGE4_2_CLIENT_EVIDENCE: join(
-          outsideLinkToRepository,
-          "manifest.json",
-        ),
-      }, fixtureRepository)).toThrow(/outside|repository/iu);
+      expect(failure).toBe(primary);
+      expect(profileDirectory).toBeDefined();
+      await expect(stat(profileDirectory!)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await rm(fixtureRoot, { force: true, recursive: true });
+    }
+  });
 
-      const internalLinkToExternal = join(fixtureRepository, "external-link");
-      await symlink(externalDirectory, internalLinkToExternal, "dir");
-      expect(() => requireStage42ClientEvidencePath({
-        ...environment,
-        RESERBASE_STAGE4_2_CLIENT_EVIDENCE: join(
-          internalLinkToExternal,
-          "manifest.json",
-        ),
-      }, fixtureRepository)).toThrow(/outside|repository/iu);
+  test.each(["SIGINT", "SIGTERM"] as const)(
+    "removes the real profile directory when %s interrupts held preparation",
+    async (signal) => {
+      const fixtureRoot = await mkdtemp(join(
+        tmpdir(),
+        "reserbase-stage-4-2-profile-signal-",
+      ));
+      const runnerUrl = pathToFileURL(resolve(
+        repositoryRoot,
+        "tests/stage-4-2-caldav-profile-acceptance.mjs",
+      )).href;
+      const child = spawn(process.execPath, [
+        "--input-type=module",
+        "--eval",
+        [
+          `import { runCalDavProfileLifecycle } from ${JSON.stringify(runnerUrl)}`,
+          "import { lstat, mkdtemp, rm } from 'node:fs/promises'",
+          "import { join } from 'node:path'",
+          "const root = process.argv[1]",
+          "const usingCleanup = async (run, cleanups) => {",
+          "  let result; let primary",
+          "  try { result = await run() } catch (error) { primary = error }",
+          "  for (const cleanup of cleanups) { await cleanup() }",
+          "  if (primary !== undefined) throw primary",
+          "  return result",
+          "}",
+          "await runCalDavProfileLifecycle({",
+          "  dependencies: {",
+          "    async assertTemporaryDirectoryRemoved(directory) {",
+          "      await lstat(directory).then(() => { throw new Error('retained') }, (error) => {",
+          "        if (error?.code !== 'ENOENT') throw error",
+          "      })",
+          "    },",
+          "    createTemporaryDirectory: () => mkdtemp(join(root, 'profile-')),",
+          "    prepare: () => new Promise(() => { setInterval(() => {}, 1_000) }),",
+          "    removeTemporaryDirectory: (directory) => rm(directory, { force: true, recursive: true }),",
+          "    run: () => { throw new Error('operation must not run') },",
+          "    startHost: () => { throw new Error('host must not start') },",
+          "  },",
+          "  usingCleanup,",
+          "})",
+        ].join("\n"),
+        fixtureRoot,
+      ], {
+        cwd: repositoryRoot,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const stderr = [] as Buffer[];
+      child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+      const exit = once(child, "exit") as Promise<[
+        number | null,
+        NodeJS.Signals | null,
+      ]>;
+      let exited = false;
+      child.once("exit", () => { exited = true; });
+      try {
+        const deadline = Date.now() + 5_000;
+        let entries: string[] = [];
+        while (entries.length === 0 && Date.now() < deadline) {
+          entries = await readdir(fixtureRoot);
+          if (entries.length === 0) {
+            await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+          }
+        }
+        expect(entries).toHaveLength(1);
+        expect(entries[0]).toMatch(/^profile-/u);
+        expect(child.kill(signal)).toBe(true);
 
-      const directoryManifest = join(fixtureRoot, "manifest-directory");
-      await mkdir(directoryManifest);
-      expect(() => requireStage42ClientEvidencePath({
-        ...environment,
-        RESERBASE_STAGE4_2_CLIENT_EVIDENCE: directoryManifest,
-      }, fixtureRepository)).toThrow(/regular|manifest/iu);
+        const [code, observedSignal] = await Promise.race([
+          exit,
+          new Promise<never>((_resolve, reject) => {
+            setTimeout(
+              () => reject(new Error("profile signal fixture did not exit")),
+              5_000,
+            ).unref();
+          }),
+        ]);
+        expect({ code, signal: observedSignal }).toEqual({ code: null, signal });
+        expect(await readdir(fixtureRoot)).toEqual([]);
+      } catch (error) {
+        const diagnostic = Buffer.concat(stderr).toString("utf8");
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)}\n${diagnostic}`,
+          { cause: error },
+        );
+      } finally {
+        if (!exited) child.kill("SIGKILL");
+        await rm(fixtureRoot, { force: true, recursive: true });
+      }
+    },
+    15_000,
+  );
+
+  test.each(["SIGINT", "SIGTERM"] as const)(
+    "removes the no-argument script-owned root when %s interrupts a real profile",
+    async (signal) => {
+      const fixtureRoot = await mkdtemp(join(
+        tmpdir(),
+        "reserbase-stage-4-2-script-signal-",
+      ));
+      const child = spawn(process.execPath, [
+        resolve(repositoryRoot, "tests/stage-4-2-caldav-profile-acceptance.mjs"),
+      ], {
+        cwd: repositoryRoot,
+        env: {
+          ...process.env,
+          RESERBASE_STAGE4_2_COMMIT: "a".repeat(40),
+          TEMP: fixtureRoot,
+          TMP: fixtureRoot,
+          TMPDIR: fixtureRoot,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const stdout = [] as Buffer[];
+      const stderr = [] as Buffer[];
+      child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+      child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+      const exit = once(child, "exit") as Promise<[
+        number | null,
+        NodeJS.Signals | null,
+      ]>;
+      let exited = false;
+      child.once("exit", () => { exited = true; });
+      let outerRoot: string | undefined;
+      try {
+        const deadline = Date.now() + 10_000;
+        let profileDirectoryObserved = false;
+        while (!profileDirectoryObserved && Date.now() < deadline && !exited) {
+          const entries = await readdir(fixtureRoot);
+          const outerName = entries.find((name) => (
+            name.startsWith("reserbase-stage-4-2-profile-script-")
+          ));
+          if (outerName !== undefined) outerRoot = join(fixtureRoot, outerName);
+          profileDirectoryObserved = entries.some((name) => (
+            name.startsWith("reserbase-stage-4-2-apple-calendar-")
+          ));
+          if (outerRoot === undefined || !profileDirectoryObserved) {
+            await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+          }
+        }
+        expect(outerRoot).toBeDefined();
+        expect(profileDirectoryObserved).toBe(true);
+        expect(child.kill(signal)).toBe(true);
+
+        const [code, observedSignal] = await Promise.race([
+          exit,
+          new Promise<never>((_resolve, reject) => {
+            setTimeout(
+              () => reject(new Error("no-argument signal fixture did not exit")),
+              10_000,
+            ).unref();
+          }),
+        ]);
+        expect({ code, signal: observedSignal }).toEqual({ code: null, signal });
+        await expect(stat(outerRoot!)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await readdir(fixtureRoot)).toEqual([]);
+      } catch (error) {
+        throw new Error([
+          error instanceof Error ? error.message : String(error),
+          Buffer.concat(stdout).toString("utf8"),
+          Buffer.concat(stderr).toString("utf8"),
+        ].filter(Boolean).join("\n"), { cause: error });
+      } finally {
+        if (!exited) {
+          child.kill("SIGTERM");
+          await Promise.race([
+            exit,
+            new Promise<void>((resolveWait) => {
+              setTimeout(resolveWait, 2_000).unref();
+            }),
+          ]).catch(() => undefined);
+        }
+        if (!exited) child.kill("SIGKILL");
+        await rm(fixtureRoot, { force: true, recursive: true });
+      }
+    },
+    20_000,
+  );
+
+  test("preserves an operational failure and host cleanup diagnostics while removing its directory", async () => {
+    const [{ usingCleanup }, runner] = await Promise.all([
+      import("../packages/testing/src/index.js"),
+      import("./stage-4-2-caldav-profile-acceptance.mjs"),
+    ]);
+    const fixtureRoot = await mkdtemp(join(
+      tmpdir(),
+      "reserbase-stage-4-2-operation-cleanup-",
+    ));
+    const primary = new Error("profile operation failed") as Error & {
+      cleanupDiagnostics?: readonly string[];
+    };
+    let profileDirectory: string | undefined;
+    let hostTemporaryDirectory: string | undefined;
+    try {
+      const failure = await runner.runCalDavProfileLifecycle({
+        dependencies: {
+          async assertTemporaryDirectoryRemoved(directory: string) {
+            await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+          },
+          async createTemporaryDirectory() {
+            profileDirectory = await mkdtemp(join(fixtureRoot, "profile-"));
+            return profileDirectory;
+          },
+          async prepare() {
+            return { prepared: true };
+          },
+          async removeTemporaryDirectory(directory: string) {
+            await rm(directory, { force: true, recursive: true });
+          },
+          async run() {
+            throw primary;
+          },
+          async startHost(_setup: unknown, directory: string) {
+            hostTemporaryDirectory = directory;
+            return {
+              async close() {
+                throw new Error("profile host cleanup failed");
+              },
+            };
+          },
+        },
+        usingCleanup,
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBe(primary);
+      expect(primary.cleanupDiagnostics).toEqual([
+        "profile host cleanup failed",
+      ]);
+      expect(hostTemporaryDirectory).toBe(profileDirectory);
+      await expect(stat(profileDirectory!)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await rm(fixtureRoot, { force: true, recursive: true });
+    }
+  });
+
+  test("binds harness output to the exact source commit and result IDs", () => {
+    const expectedCommit = "a".repeat(40);
+    const expectedIds = [
+      "caldav-profile:apple-calendar:pass",
+      "caldav-profile:thunderbird:pass",
+      "caldav-profile:davx5:pass",
+    ];
+    const output = `${JSON.stringify({
+      caseId: "M4.2-T04-CALDAV-CLIENT-PROFILES",
+      profileResultIds: expectedIds,
+      sourceCommit: expectedCommit,
+      status: "pass",
+    })}\n`;
+    expect(assertStage42CalDavProfileOutput(
+      output,
+      expectedCommit,
+      expectedIds,
+    )).toEqual(expectedIds);
+    expect(() => assertStage42CalDavProfileOutput(
+      output,
+      "b".repeat(40),
+      expectedIds,
+    )).toThrow(/commit/iu);
+    expect(() => assertStage42CalDavProfileOutput(
+      output.replace("davx5", "renamed"),
+      expectedCommit,
+      expectedIds,
+    )).toThrow(/identifier|profile/iu);
+  });
+
+  test("derives and retains one secret-safe CalDAV gate summary from validated evidence", async () => {
+    const verifier = await import("../scripts/verify-stage-4-2.mjs") as unknown as {
+      assertStage42CalDavGateSummary(
+        input: unknown,
+        options: Readonly<{
+          expectedCommit: string;
+          expectedProfiles: readonly Readonly<{
+            profileDigest: string;
+            profileId: string;
+          }>[];
+        }>,
+      ): unknown;
+      summarizeStage42CalDavProfileEvidence(input: unknown): unknown;
+    };
+    const expectedCommit = "a".repeat(40);
+    const profileIds = ["apple-calendar", "thunderbird", "davx5"];
+    const resultIds = profileIds.map((profileId) => (
+      `caldav-profile:${profileId}:pass`
+    ));
+    const profileResults = profileIds.map((profileId, index) => ({
+      applicationPassword: {
+        applicationPasswordId:
+          `00000000-0000-4000-8000-00000000000${String(index + 1)}`,
+        scopes: ["calendar:read", "calendar:write"],
+        secretFingerprint: String(index + 10).repeat(64).slice(0, 64),
+      },
+      cleanup: { hostClosed: true, temporaryDirectoryRemoved: true },
+      profileDigest: String(index + 1).repeat(64),
+      profileId,
+      requests: Array.from({ length: 13 }, () => ({})),
+      resultId: resultIds[index],
+      traceDigest: String(index + 4).repeat(64),
+    }));
+    const evidence = { profileResults, schemaVersion: 1, sourceCommit: expectedCommit };
+    const expectedProfiles = profileResults.map(({ profileDigest, profileId }) => ({
+      profileDigest,
+      profileId,
+    }));
+    const summary = verifier.summarizeStage42CalDavProfileEvidence(evidence);
+    expect(verifier.assertStage42CalDavGateSummary(summary, {
+      expectedCommit,
+      expectedProfiles,
+    })).toEqual({
+      aggregateResultId: "M4.2-T04-CALDAV-CLIENT-PROFILES",
+      credentialUniqueness: {
+        credentialFingerprintCount: 3,
+        issuedCredentialCount: 3,
+      },
+      profiles: profileResults.map((profile) => ({
+        cleanup: profile.cleanup,
+        profileDigest: profile.profileDigest,
+        profileId: profile.profileId,
+        requestCount: 13,
+        traceDigest: profile.traceDigest,
+      })),
+      scenario: "stage-4-2-caldav-profile-summary",
+      sourceCommit: expectedCommit,
+    });
+    expect(JSON.stringify(summary)).not.toMatch(
+      /applicationPasswordId|secretFingerprint|rb_cal_|credential secret/iu,
+    );
+
+    const changed = structuredClone(summary) as {
+      profiles: Array<{ profileDigest: string }>;
+    };
+    changed.profiles[0]!.profileDigest = "f".repeat(64);
+    expect(() => verifier.assertStage42CalDavGateSummary(changed, {
+      expectedCommit,
+      expectedProfiles,
+    })).toThrow(/profile|digest/iu);
+    const secret = structuredClone(summary) as Record<string, unknown>;
+    secret.rawSecret = "rb_cal_forbidden";
+    expect(() => verifier.assertStage42CalDavGateSummary(secret, {
+      expectedCommit,
+      expectedProfiles,
+    })).toThrow(/field|secret|summary/iu);
+  });
+
+  test("returns and emits the CalDAV summary from the same validated gate run", async () => {
+    const expectedCommit = "a".repeat(40);
+    const profileIds = ["apple-calendar", "thunderbird", "davx5"];
+    const resultIds = profileIds.map((profileId) => (
+      `caldav-profile:${profileId}:pass`
+    ));
+    const profileResults = profileIds.map((profileId, index) => ({
+      applicationPassword: {
+        applicationPasswordId:
+          `00000000-0000-4000-8000-00000000000${String(index + 1)}`,
+        scopes: ["calendar:read", "calendar:write"],
+        secretFingerprint: String(index + 10).repeat(64).slice(0, 64),
+      },
+      cleanup: { hostClosed: true, temporaryDirectoryRemoved: true },
+      profileDigest: String(index + 1).repeat(64),
+      profileId,
+      requests: Array.from({ length: 13 }, () => ({})),
+      resultId: resultIds[index],
+      traceDigest: String(index + 4).repeat(64),
+    }));
+    const evidence = { profileResults, schemaVersion: 1, sourceCommit: expectedCommit };
+    const writes: string[] = [];
+    const state = {
+      trackedDiff: Buffer.from("same"),
+      trackedObjectIds: Buffer.from("same"),
+      untrackedPaths: Buffer.from("same"),
+    };
+    const result = await runStage42Commands([{
+      arguments: [],
+      command: "profile-fixture",
+      evidence: {
+        evidencePath: "/temporary/profile-evidence.json",
+        type: "caldav-profiles",
+      },
+      label: "profile summary fixture",
+    }], {
+      dependencies: {
+        captureState: async () => state,
+        execute: async () => ({
+          cleanupDiagnostics: [],
+          exitCode: 0,
+          signal: null,
+          stderr: "",
+          stdout: `${JSON.stringify({
+            caseId: "M4.2-T04-CALDAV-CLIENT-PROFILES",
+            profileResultIds: resultIds,
+            sourceCommit: expectedCommit,
+            status: "pass",
+          })}\n`,
+        }),
+        loadExpectedEvidence: async () => ({
+          caldavClientProfileResultIds: resultIds,
+        }),
+        signals: { subscribe: () => () => undefined },
+        validateCalDavProfileEvidence: async () => ({
+          evidence,
+          profiles: profileResults.map(({ profileDigest, profileId }) => ({
+            profileDigest,
+            profileId,
+          })),
+        }),
+        writeStderr: () => undefined,
+        writeStdout: (value: string) => writes.push(value),
+      },
+      environment: { RESERBASE_STAGE4_2_COMMIT: expectedCommit },
+      repositoryRoot,
+    });
+    expect(result.caldavProfileSummary).toMatchObject({
+      aggregateResultId: "M4.2-T04-CALDAV-CLIENT-PROFILES",
+      sourceCommit: expectedCommit,
+    });
+    const summaries = writes.flatMap((value) => value.split("\n")).flatMap((line) => {
+      try {
+        const parsed = JSON.parse(line) as { scenario?: string };
+        return parsed.scenario === "stage-4-2-caldav-profile-summary"
+          ? [parsed]
+          : [];
+      } catch {
+        return [];
+      }
+    });
+    expect(summaries).toEqual([result.caldavProfileSummary]);
+    expect(writes.join("")).not.toMatch(/rb_cal_|applicationPasswordId|secretFingerprint/iu);
+  });
+
+  test("runs the standalone profile package command from generated-artifact-free source", async () => {
+    const fixtureRoot = await mkdtemp(join(
+      tmpdir(),
+      "reserbase-stage-4-2-standalone-clean-",
+    ));
+    const archive = join(fixtureRoot, "source.tar");
+    const source = join(fixtureRoot, "source");
+    try {
+      const minimumSourceRoot = process.env.RESERBASE_STAGE4_2_SOURCE_ROOT;
+      if (minimumSourceRoot !== undefined) {
+        if (!isAbsolute(minimumSourceRoot)) {
+          throw new TypeError(
+            "RESERBASE_STAGE4_2_SOURCE_ROOT must be an absolute path",
+          );
+        }
+        await cp(minimumSourceRoot, source, { recursive: true });
+      } else {
+        await mkdir(source);
+        await executeFile("git", [
+          "archive", "--format=tar", "--output", archive, "HEAD",
+        ], { cwd: repositoryRoot });
+        await executeFile("tar", ["-xf", archive, "-C", source]);
+      }
+      await cp(
+        resolve(repositoryRoot, "package.json"),
+        resolve(source, "package.json"),
+      );
+      await expect(stat(resolve(source, "packages/testing/dist")))
+        .rejects.toMatchObject({ code: "ENOENT" });
+      await expect(stat(resolve(source, "apps/reference-next/.next")))
+        .rejects.toMatchObject({ code: "ENOENT" });
+      await executeFile("pnpm", ["install", "--offline", "--frozen-lockfile"], {
+        cwd: source,
+        env: { ...process.env, CI: "1" },
+        maxBuffer: 10 * 1024 * 1024,
+      });
+      const execution = await executeFile(
+        "pnpm",
+        ["test:stage-4-2:caldav-profiles"],
+        {
+          cwd: source,
+          env: {
+            ...process.env,
+            RESERBASE_STAGE4_2_COMMIT: "a".repeat(40),
+          },
+          maxBuffer: 10 * 1024 * 1024,
+        },
+      );
+      expect(execution.stdout).toContain("M4.2-T04-CALDAV-CLIENT-PROFILES");
+      await expect(stat(resolve(source, "packages/testing/dist/index.js")))
+        .resolves.toBeDefined();
+      await expect(stat(resolve(source, "apps/reference-next/.next")))
+        .resolves.toBeDefined();
+    } finally {
+      await rm(fixtureRoot, { force: true, recursive: true });
+    }
+  }, 120_000);
+
+  test.each([
+    { arguments: [] as string[], mode: "no-argument" },
+    { arguments: ["--evidence-dir"] as string[], mode: "explicit" },
+  ])("executes validation through a repository symlink in $mode mode", async ({
+    arguments: prefix,
+  }) => {
+    const fixtureRoot = await mkdtemp(join(
+      tmpdir(),
+      "reserbase-stage-4-2-symlink-entry-",
+    ));
+    const runtimeRoot = join(fixtureRoot, "runtime");
+    const link = join(fixtureRoot, "profile-runner.mjs");
+    const evidenceDirectory = join(fixtureRoot, "caller-evidence");
+    try {
+      await mkdir(runtimeRoot);
+      await symlink(
+        resolve(repositoryRoot, "tests/stage-4-2-caldav-profile-acceptance.mjs"),
+        link,
+      );
+      const arguments_ = prefix.length === 0
+        ? []
+        : [...prefix, evidenceDirectory];
+      const outcome = await executeFile(process.execPath, [link, ...arguments_], {
+        cwd: repositoryRoot,
+        env: {
+          ...process.env,
+          RESERBASE_STAGE4_2_COMMIT: "invalid",
+          TEMP: runtimeRoot,
+          TMP: runtimeRoot,
+          TMPDIR: runtimeRoot,
+        },
+      }).then(
+        (value) => ({ code: 0, ...value }),
+        (error: { code?: number; stderr?: string; stdout?: string }) => ({
+          code: error.code,
+          stderr: error.stderr ?? "",
+          stdout: error.stdout ?? "",
+        }),
+      );
+      expect(outcome.code).toBe(1);
+      expect(outcome.stderr).toMatch(/source commit|commit is invalid/iu);
+      expect(outcome.stdout).toBe("");
+      expect(await readdir(runtimeRoot)).toEqual([]);
+      await expect(stat(evidenceDirectory)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await rm(fixtureRoot, { force: true, recursive: true });
     }
@@ -1303,11 +1668,19 @@ describe("Stage 4.2 exit verification", () => {
   });
 
   test("requires exact reliability commits, closure subject, and changed paths", () => {
-    const closure = {
-      commit: "0123456789abcdef0123456789abcdef01234567",
+    const priorClosure = {
+      commit: "92a6f5f80cad180ade918e968dd6060de4eb6315",
       subject: "test: close stage 4.2 acceptance",
     };
-    const valid = [...STAGE42_RELIABILITY_TASK_COMMITS, closure];
+    const closure = {
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      subject: "test(caldav): add hermetic client profile acceptance",
+    };
+    const valid = [
+      ...STAGE42_RELIABILITY_TASK_COMMITS,
+      priorClosure,
+      closure,
+    ];
     expect(assertStage42CommitHistory(valid)).toEqual(valid);
     expect(() => assertStage42CommitHistory(valid.slice(0, -1)))
       .toThrow(/closure|history/iu);
@@ -1325,6 +1698,13 @@ describe("Stage 4.2 exit verification", () => {
     expect(STAGE42_CHANGED_PATHS).toContain(
       "tests/stage-4-1-caldav-client-acceptance.mjs",
     );
+    expect(STAGE42_CHANGED_PATHS).toEqual(expect.arrayContaining([
+      "packages/testing/src/process/owned-process.ts",
+      "packages/testing/src/stage-4-2/caldav-client-profiles.ts",
+      "packages/testing/test/owned-process.test.ts",
+      "packages/testing/test/stage-4-2-caldav-client-profiles.test.ts",
+      "tests/stage-4-2-caldav-profile-acceptance.mjs",
+    ]));
     expect(() => assertStage42ChangedPaths([
       ...STAGE42_CHANGED_PATHS,
       "packages/notifications/src/outbox.ts",
@@ -1334,14 +1714,18 @@ describe("Stage 4.2 exit verification", () => {
     )).toThrow(/required path/iu);
   });
 
-  test("rejects dirty state, operation drift, migration 18, and client commit drift", () => {
+  test("rejects dirty state, operation drift, and migration 18", () => {
     const expected = {
       changedPaths: STAGE42_CHANGED_PATHS,
       commitHistory: [
         ...STAGE42_RELIABILITY_TASK_COMMITS,
         {
-          commit: "0123456789abcdef0123456789abcdef01234567",
+          commit: "92a6f5f80cad180ade918e968dd6060de4eb6315",
           subject: "test: close stage 4.2 acceptance",
+        },
+        {
+          commit: "0123456789abcdef0123456789abcdef01234567",
+          subject: "test(caldav): add hermetic client profile acceptance",
         },
       ],
       migrationIds: stage41Expected.migrationIds,
@@ -1368,89 +1752,6 @@ describe("Stage 4.2 exit verification", () => {
       ...valid,
       migrationIds: [...valid.migrationIds, "0000000000018-delivery-outbox"],
     }, expected)).toThrow(/migration 18|Stage 5/iu);
-
-    expect(assertStage42ActualClientOutput(
-      `${JSON.stringify({
-        actualClientResultIds: [
-          "actual-client:apple-calendar:pass",
-          "actual-client:thunderbird:pass",
-          "actual-client:davx5:pass",
-        ],
-        commit: "a".repeat(40),
-      })}\n`,
-      "a".repeat(40),
-      [
-        "actual-client:apple-calendar:pass",
-        "actual-client:thunderbird:pass",
-        "actual-client:davx5:pass",
-      ],
-    )).toHaveLength(3);
-    expect(() => assertStage42ActualClientOutput(
-      `${JSON.stringify({
-        actualClientResultIds: [
-          "actual-client:apple-calendar:pass",
-          "actual-client:thunderbird:pass",
-          "actual-client:davx5:pass",
-        ],
-        commit: "b".repeat(40),
-      })}\n`,
-      "a".repeat(40),
-      stage41Expected.browserFlowResultIds,
-    )).toThrow(/another commit|identifiers/iu);
-    expect(() => assertStage42ActualClientOutput(
-      `${JSON.stringify({
-        actualClientResultIds: [
-          "actual-client:apple-calendar:pass",
-          "actual-client:thunderbird:pass",
-          "actual-client:renamed:pass",
-        ],
-        commit: "a".repeat(40),
-      })}\n`,
-      "a".repeat(40),
-      [
-        "actual-client:apple-calendar:pass",
-        "actual-client:thunderbird:pass",
-        "actual-client:davx5:pass",
-      ],
-    )).toThrow(/identifiers/iu);
-  });
-
-  test("copies exactly seven reviewed artifacts to a read-only directory", async () => {
-    const source = await mkdtemp(join(tmpdir(), "stage-4-2-client-source-"));
-    let prepared: Awaited<ReturnType<typeof prepareStage42ClientEvidence>>
-      | undefined;
-    try {
-      await Promise.all(STAGE42_CLIENT_EVIDENCE_ARTIFACTS.map((name) => (
-        writeFile(join(source, name), "{}\n")
-      )));
-      prepared = await prepareStage42ClientEvidence(join(source, "manifest.json"));
-      expect((await readdir(prepared.temporaryDirectory)).sort()).toEqual(
-        [...STAGE42_CLIENT_EVIDENCE_ARTIFACTS].sort(),
-      );
-      for (const name of STAGE42_CLIENT_EVIDENCE_ARTIFACTS) {
-        expect((await stat(join(prepared.temporaryDirectory, name))).mode & 0o777)
-          .toBe(0o444);
-      }
-      expect((await stat(prepared.temporaryDirectory)).mode & 0o777).toBe(0o555);
-    } finally {
-      if (prepared !== undefined) {
-        await chmod(prepared.temporaryDirectory, 0o755);
-        await rm(prepared.temporaryDirectory, { force: true, recursive: true });
-      }
-      await rm(source, { force: true, recursive: true });
-    }
-
-    const extra = await mkdtemp(join(tmpdir(), "stage-4-2-client-extra-"));
-    try {
-      await Promise.all(STAGE42_CLIENT_EVIDENCE_ARTIFACTS.map((name) => (
-        writeFile(join(extra, name), "{}\n")
-      )));
-      await writeFile(join(extra, "unreviewed.json"), "{}\n");
-      await expect(prepareStage42ClientEvidence(join(extra, "manifest.json")))
-        .rejects.toThrow(/unreviewed|exactly seven/iu);
-    } finally {
-      await rm(extra, { force: true, recursive: true });
-    }
   });
 
   test("archives only the exact clean gate commit without overlays", async () => {
@@ -1677,11 +1978,10 @@ describe("Stage 4.2 exit verification", () => {
     }
   });
 
-  test("declares the minimum clean-archive command and reviewed evidence mount", () => {
+  test("declares the minimum clean-archive command without external evidence mounts", () => {
     const minimum = minimumStage42Command(
       "/temporary/source",
       "stage-4-2-minimum-test",
-      "/temporary/evidence/manifest.json",
       "0123456789abcdef0123456789abcdef01234567",
       {
         RESERBASE_MYSQL_PASSWORD: "mysql-secret-value",
@@ -1690,8 +1990,6 @@ describe("Stage 4.2 exit verification", () => {
     );
     expect(minimum.arguments).toEqual(expect.arrayContaining([
       "/temporary/source:/source:ro",
-      "/temporary/evidence:/client-evidence:ro",
-      "RESERBASE_STAGE4_2_CLIENT_EVIDENCE=/client-evidence/manifest.json",
       "RESERBASE_STAGE4_2_COMMIT=0123456789abcdef0123456789abcdef01234567",
       "RESERBASE_STAGE4_2_REPOSITORY_BOUNDARY=/workspace",
       "RESERBASE_STAGE4_2_SOURCE_ROOT=/source",
@@ -1711,9 +2009,11 @@ describe("Stage 4.2 exit verification", () => {
       expect.stringMatching(/agent-browser|browser acceptance|commit history/iu),
     ]));
     expect(minimumLabels).toEqual(expect.arrayContaining([
-      expect.stringMatching(/runner self-test/iu),
-      expect.stringMatching(/actual-client evidence/iu),
+      expect.stringMatching(/hermetic CalDAV client-profile acceptance/iu),
     ]));
+    expect(minimum.arguments.join("\n")).not.toMatch(
+      /client-evidence|RESERBASE_STAGE4_2_CLIENT_EVIDENCE/iu,
+    );
   });
 
   test("proves minimum container absence and preserves cleanup failures", async () => {
@@ -1771,7 +2071,7 @@ describe("Stage 4.2 exit verification", () => {
     });
   });
 
-  test("validates the exact gate scope before minimum evidence and source preparation", async () => {
+  test("validates the exact gate scope before minimum source preparation", async () => {
     const source = await readFile(
       resolve(repositoryRoot, "scripts/verify-stage-4-2.mjs"),
       "utf8",
@@ -1780,15 +2080,14 @@ describe("Stage 4.2 exit verification", () => {
       source.indexOf("async function verifyMinimum()"),
       source.indexOf("const isMain"),
     );
-    const evidencePreflight = minimum.indexOf("requireStage42ClientEvidencePath");
     const scopeValidation = minimum.indexOf("await validateRepositoryScope");
-    const evidencePreparation = minimum.indexOf("prepareStage42ClientEvidence");
     const sourcePreparation = minimum.indexOf("prepareStage42MinimumSource");
 
-    expect(evidencePreflight).toBeGreaterThanOrEqual(0);
-    expect(scopeValidation).toBeGreaterThan(evidencePreflight);
-    expect(evidencePreparation).toBeGreaterThan(scopeValidation);
-    expect(sourcePreparation).toBeGreaterThan(evidencePreparation);
+    expect(scopeValidation).toBeGreaterThanOrEqual(0);
+    expect(sourcePreparation).toBeGreaterThan(scopeValidation);
+    expect(minimum).not.toMatch(
+      /requireStage42ClientEvidencePath|prepareStage42ClientEvidence/iu,
+    );
   });
 
   test("fails successful commands when owned cleanup is incomplete", async () => {
@@ -1818,6 +2117,69 @@ describe("Stage 4.2 exit verification", () => {
       environment: {},
       repositoryRoot,
     })).rejects.toThrow(/cleanup|listener|occupied/iu);
+  });
+
+  test("reports failed Vitest tuples before temporary evidence is removed", async () => {
+    const fixtureRoot = await mkdtemp(join(
+      tmpdir(),
+      "reserbase-stage-4-2-vitest-failure-",
+    ));
+    const reportPath = join(fixtureRoot, "unit.json");
+    const state = {
+      trackedDiff: Buffer.from("same"),
+      trackedObjectIds: Buffer.from("same"),
+      untrackedPaths: Buffer.from("same"),
+    };
+    await writeFile(reportPath, JSON.stringify({
+      success: false,
+      testResults: [{
+        assertionResults: [{
+          ancestorTitles: ["owned process lifecycle"],
+          failureMessages: ["sensitive assertion detail"],
+          status: "failed",
+          title: "closes the exact process group",
+        }],
+        name: resolve(
+          repositoryRoot,
+          "packages/testing/test/owned-process.test.ts",
+        ),
+      }],
+    }));
+
+    try {
+      const failure = await runStage42Commands([{
+        arguments: [],
+        command: "fixture",
+        evidence: { project: "unit", reportPath, type: "vitest" },
+        label: "unit diagnostic contract",
+      }], {
+        dependencies: {
+          captureState: async () => state,
+          execute: async () => ({
+            cleanupDiagnostics: [],
+            exitCode: 1,
+            signal: null,
+            stderr: "",
+            stdout: "",
+          }),
+          signals: { subscribe: () => () => undefined },
+          writeStderr: () => undefined,
+          writeStdout: () => undefined,
+        },
+        environment: {},
+        repositoryRoot,
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toMatch(
+        /packages\/testing\/test\/owned-process\.test\.ts[\s\S]+owned process lifecycle > closes the exact process group/iu,
+      );
+      expect((failure as Error).message).not.toContain(
+        "sensitive assertion detail",
+      );
+    } finally {
+      await rm(fixtureRoot, { force: true, recursive: true });
+    }
   });
 
   test("preserves Stage 4.2 command, signal, and repository-hygiene failures", async () => {

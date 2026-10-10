@@ -39,6 +39,16 @@ export const OWNED_PROCESS_TREE_ROOT_ENV =
   "RESERBASE_VERIFICATION_PROCESS_TREE_ROOT";
 export const OWNED_PROCESS_ANCESTRY_ENV =
   "RESERBASE_VERIFICATION_PROCESS_ANCESTRY";
+export const OWNED_PROCESS_SCAN_ARGUMENTS = Object.freeze({
+  darwin: Object.freeze([
+    "eww", "-ax", "-o", "pid=", "-o", "pgid=", "-o", "lstart=",
+    "-o", "command=",
+  ]),
+  linux: Object.freeze([
+    "eww", "-e", "-o", "pid=", "-o", "pgid=", "-o", "lstart=",
+    "-o", "command=",
+  ]),
+});
 
 export interface OwnedProcessOptions {
   readonly command: string;
@@ -141,6 +151,7 @@ type OwnedProcessDependencies = Readonly<{
   afterClosingMarker?: (signal: AbortSignal) => void | Promise<void>;
   beforeRegistryCommit?: (entry: RegistryEntry) => void | Promise<void>;
   inspectProcess?: typeof inspectProcess;
+  observeInitializationOwner?: (owned: OwnedProcess) => void;
   processIdentitiesWithOwnerToken?: typeof processIdentitiesWithOwnerToken;
   processGroupHasOwnerToken?: typeof processGroupHasOwnerToken;
   terminateNewProcessGroup?: typeof terminateNewProcessGroup;
@@ -292,14 +303,23 @@ function processIdentitiesWithOwnerToken(
   ownerToken: string,
 ): OwnerTokenIdentityScan {
   const expectedToken = `${OWNED_PROCESS_TOKEN_ENV}=${ownerToken}`;
+  const scanArguments = process.platform === "darwin"
+    || process.platform === "linux"
+    ? OWNED_PROCESS_SCAN_ARGUMENTS[process.platform]
+    : undefined;
+  if (scanArguments === undefined) {
+    return Object.freeze({
+      diagnostics: Object.freeze([
+        `Owner-token process scan is unsupported on ${process.platform}`,
+      ]),
+      identities: Object.freeze([]),
+    });
+  }
   let processLines: string[];
   try {
     processLines = execFileSync(
       "ps",
-      [
-        "eww", "-ax", "-o", "pid=", "-o", "pgid=", "-o", "lstart=",
-        "-o", "command=",
-      ],
+      scanArguments,
       { encoding: "utf8", maxBuffer: 32 * 1_024 * 1_024 },
     ).split("\n");
   } catch (error) {
@@ -2018,6 +2038,7 @@ async function startOwnedProcessWithSignalPolicy(
       throw new Error("Owned process registration has not committed");
     },
   });
+  dependencies.observeInitializationOwner?.(initializationGuardian);
   registerSignalHandlers(
     initializationGuardian,
     processSignalHandling,

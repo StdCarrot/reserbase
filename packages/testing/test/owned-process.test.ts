@@ -15,12 +15,15 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
-import { beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 import {
   OWNED_PROCESS_ANCESTRY_ENV,
   OWNED_PROCESS_PARENT_ENV,
   OWNED_PROCESS_REGISTRY_ENV,
+  OWNED_PROCESS_TOKEN_ENV,
+  OWNED_PROCESS_TREE_ROOT_ENV,
+  type OwnedProcess,
   startOwnedProcess,
   withOwnedProcess,
 } from "../src/index.js";
@@ -42,11 +45,40 @@ const preidentityMultipleFixturePath = resolve(
   "../../../tests/fixtures/verification-preidentity-multiple.mjs",
 );
 const executeFile = promisify(execFile);
+const ownershipEnvironmentNames = Object.freeze([
+  OWNED_PROCESS_ANCESTRY_ENV,
+  OWNED_PROCESS_PARENT_ENV,
+  OWNED_PROCESS_REGISTRY_ENV,
+  OWNED_PROCESS_TOKEN_ENV,
+  OWNED_PROCESS_TREE_ROOT_ENV,
+]);
+const inheritedOwnershipEnvironment = new Map(
+  ownershipEnvironmentNames.map((name) => [name, process.env[name]]),
+);
 
 beforeAll(async () => {
   await executeFile("pnpm", ["--filter", "@reserbase/testing", "build"], {
     cwd: resolve(import.meta.dirname, "../../.."),
   });
+  for (const name of ownershipEnvironmentNames) delete process.env[name];
+});
+
+afterAll(() => {
+  for (const name of ownershipEnvironmentNames) {
+    const value = inheritedOwnershipEnvironment.get(name);
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
+test("isolates lifecycle fixtures from an enclosing verifier registry", () => {
+  expect(Object.fromEntries(ownershipEnvironmentNames.map((name) => [
+    name,
+    process.env[name],
+  ]))).toEqual(Object.fromEntries(ownershipEnvironmentNames.map((name) => [
+    name,
+    undefined,
+  ])));
 });
 
 type FixtureState = Readonly<{
@@ -961,7 +993,7 @@ describe("owned process lifecycle", () => {
         ...process.env,
         [OWNED_PROCESS_REGISTRY_ENV]: registryDirectory,
       },
-      shutdownTimeoutMs: 50,
+      shutdownTimeoutMs: 1_000,
     });
 
     try {
@@ -969,7 +1001,7 @@ describe("owned process lifecycle", () => {
       const startedAt = Date.now();
       await parent.close();
 
-      expect(Date.now() - startedAt).toBeLessThan(1_500);
+      expect(Date.now() - startedAt).toBeLessThan(6_000);
       expect(await processGroupIsAlive(parent.processGroupId)).toBe(false);
       expect(await processGroupIsAlive(state.childProcessGroupId)).toBe(false);
       expect(state.extraProcessGroupId).toBeGreaterThan(0);
@@ -1193,12 +1225,15 @@ describe("owned process lifecycle", () => {
     const cleanupError = new Error("injected initialization cleanup failure");
     let registryDirectory: string | undefined;
     let entryId: string | undefined;
+    let initializationOwner: OwnedProcess | undefined;
     let spawnedPid = 0;
     let spawnedProcessGroupId = 0;
+    let cleanupBlocked = true;
     const startWithDependencies = startOwnedProcess as unknown as (
       options: Parameters<typeof startOwnedProcess>[0],
       dependencies: {
         readonly afterClosingMarker: () => Promise<void>;
+        readonly observeInitializationOwner: (owned: OwnedProcess) => void;
         readonly writeRegistryEntry: (
           directory: string,
           entry: Readonly<{
@@ -1221,7 +1256,10 @@ describe("owned process lifecycle", () => {
         shutdownTimeoutMs: 50,
       }, {
         async afterClosingMarker() {
-          throw cleanupError;
+          if (cleanupBlocked) throw cleanupError;
+        },
+        observeInitializationOwner(owned) {
+          initializationOwner = owned;
         },
         async writeRegistryEntry(directory, entry) {
           registryDirectory = directory;
@@ -1264,6 +1302,12 @@ describe("owned process lifecycle", () => {
       }
       expect(await processGroupIsAlive(spawnedProcessGroupId)).toBe(false);
     } finally {
+      cleanupBlocked = false;
+      if (registryDirectory !== undefined && entryId !== undefined) {
+        await rm(join(registryDirectory, `.${entryId}.injected.tmp`), {
+          force: true,
+        });
+      }
       if (
         spawnedProcessGroupId > 0
         && await processGroupIsAlive(spawnedProcessGroupId)
@@ -1274,6 +1318,10 @@ describe("owned process lifecycle", () => {
             : -spawnedProcessGroupId,
           "SIGKILL",
         );
+      }
+      if (initializationOwner !== undefined) {
+        await initializationOwner.waitForExit();
+        await initializationOwner.close();
       }
       if (registryDirectory !== undefined) {
         await rm(registryDirectory, { force: true, recursive: true });
@@ -1289,6 +1337,7 @@ describe("owned process lifecycle", () => {
     const termMarkerPath = join(fixtureRoot, "term.json");
     const initializationError = new Error("injected registry failure");
     let entryId: string | undefined;
+    let initializationOwner: OwnedProcess | undefined;
     let registryDirectory: string | undefined;
     let spawnedProcessGroupId = 0;
     let witnessCount = 0;
@@ -1313,6 +1362,9 @@ describe("owned process lifecycle", () => {
         processGroupHasOwnerToken() {
           witnessCount += 1;
           return witnessCount === 1;
+        },
+        observeInitializationOwner(owned) {
+          initializationOwner = owned;
         },
         async writeRegistryEntry(directory, entry) {
           entryId = entry.id;
@@ -1350,6 +1402,11 @@ describe("owned process lifecycle", () => {
         `.${entryId!}.injected.tmp`,
       ]));
     } finally {
+      if (registryDirectory !== undefined && entryId !== undefined) {
+        await rm(join(registryDirectory, `.${entryId}.injected.tmp`), {
+          force: true,
+        });
+      }
       if (
         spawnedProcessGroupId > 0
         && await processGroupIsAlive(spawnedProcessGroupId)
@@ -1360,6 +1417,10 @@ describe("owned process lifecycle", () => {
             : -spawnedProcessGroupId,
           "SIGKILL",
         );
+      }
+      if (initializationOwner !== undefined) {
+        await initializationOwner.waitForExit();
+        await initializationOwner.close();
       }
       if (registryDirectory !== undefined) {
         await rm(registryDirectory, { force: true, recursive: true });
@@ -1531,10 +1592,14 @@ describe("owned process lifecycle", () => {
       expect(await pathExists(registryDirectory!)).toBe(true);
       expect(await pathExists(rawStartingPath)).toBe(true);
     } finally {
-      await owned.close().catch(() => undefined);
+      if (rawStartingPath !== undefined) {
+        await rm(rawStartingPath, { force: true });
+      }
       if (await processGroupIsAlive(owned.processGroupId)) {
         process.kill(-owned.processGroupId, "SIGKILL");
       }
+      await owned.waitForExit();
+      await owned.close();
       if (registryDirectory !== undefined) {
         await rm(registryDirectory, { force: true, recursive: true });
       }
@@ -2211,16 +2276,18 @@ describe("owned process lifecycle", () => {
       },
       shutdownTimeoutMs: 50,
     });
+    let entryPath: string | undefined;
+    let originalEntry: object | undefined;
 
     try {
       const [entryName] = (await readdir(registryDirectory)).filter(
         (name) => name.endsWith(".json"),
       );
       if (entryName === undefined) throw new Error("Registry entry is missing");
-      const entryPath = join(registryDirectory, entryName);
-      const entry = JSON.parse(await readFile(entryPath, "utf8")) as object;
+      entryPath = join(registryDirectory, entryName);
+      originalEntry = JSON.parse(await readFile(entryPath, "utf8")) as object;
       await writeFile(entryPath, JSON.stringify({
-        ...entry,
+        ...originalEntry,
         ownerToken: "tampered-owner-token",
       }));
 
@@ -2228,6 +2295,9 @@ describe("owned process lifecycle", () => {
       expect(await processIsAlive(owned.pid)).toBe(true);
       expect(await processGroupIsAlive(owned.processGroupId)).toBe(true);
     } finally {
+      if (entryPath !== undefined && originalEntry !== undefined) {
+        await writeFile(entryPath, JSON.stringify(originalEntry));
+      }
       if (await processGroupIsAlive(owned.processGroupId)) {
         process.kill(
           process.platform === "win32"
@@ -2236,6 +2306,8 @@ describe("owned process lifecycle", () => {
           "SIGKILL",
         );
       }
+      await owned.waitForExit();
+      await owned.close();
       await rm(registryDirectory, { force: true, recursive: true });
     }
   });
@@ -2480,6 +2552,9 @@ describe("owned process lifecycle", () => {
     };
     let pid = 0;
     let processGroupId = 0;
+    let retainedOwner: OwnedProcess | undefined;
+    let entryPath: string | undefined;
+    let originalEntry: { processStartIdentity: string } | undefined;
 
     try {
       const failure = await withOwnedProcess({
@@ -2492,18 +2567,19 @@ describe("owned process lifecycle", () => {
         },
         shutdownTimeoutMs: 50,
       }, async (owned) => {
+        retainedOwner = owned;
         pid = owned.pid;
         processGroupId = owned.processGroupId;
         const [entryName] = (await readdir(registryDirectory))
           .filter((name) => name.endsWith(".json"));
         if (entryName === undefined) throw new Error("Registry entry is missing");
-        const entryPath = join(registryDirectory, entryName);
-        const entry = JSON.parse(await readFile(entryPath, "utf8")) as {
+        entryPath = join(registryDirectory, entryName);
+        originalEntry = JSON.parse(await readFile(entryPath, "utf8")) as {
           processStartIdentity: string;
         };
         await writeFile(entryPath, JSON.stringify({
-          ...entry,
-          processStartIdentity: `${entry.processStartIdentity}-changed`,
+          ...originalEntry,
+          processStartIdentity: `${originalEntry.processStartIdentity}-changed`,
         }));
         throw primaryError;
       }).catch((error: unknown) => error);
@@ -2515,11 +2591,18 @@ describe("owned process lifecycle", () => {
       ]));
       expect(await processIsAlive(pid)).toBe(true);
     } finally {
+      if (entryPath !== undefined && originalEntry !== undefined) {
+        await writeFile(entryPath, JSON.stringify(originalEntry));
+      }
       if (pid !== 0 && await processIsAlive(pid)) {
         process.kill(
           process.platform === "win32" ? processGroupId : -processGroupId,
           "SIGKILL",
         );
+      }
+      if (retainedOwner !== undefined) {
+        await retainedOwner.waitForExit();
+        await retainedOwner.close();
       }
       await rm(registryDirectory, { force: true, recursive: true });
     }

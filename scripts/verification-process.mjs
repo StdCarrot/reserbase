@@ -33,6 +33,16 @@ export const VERIFICATION_PROCESS_TREE_ROOT_ENV =
   "RESERBASE_VERIFICATION_PROCESS_TREE_ROOT";
 export const VERIFICATION_PROCESS_ANCESTRY_ENV =
   "RESERBASE_VERIFICATION_PROCESS_ANCESTRY";
+export const VERIFICATION_PROCESS_SCAN_ARGUMENTS = Object.freeze({
+  darwin: Object.freeze([
+    "eww", "-ax", "-o", "pid=", "-o", "pgid=", "-o", "lstart=",
+    "-o", "command=",
+  ]),
+  linux: Object.freeze([
+    "eww", "-e", "-o", "pid=", "-o", "pgid=", "-o", "lstart=",
+    "-o", "command=",
+  ]),
+});
 
 const DEFAULT_DIAGNOSTIC_TAIL_BYTES = 64 * 1_024;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5_000;
@@ -136,14 +146,20 @@ function processGroupHasOwnerToken(processGroupId, ownerToken) {
 
 function processIdentitiesWithOwnerToken(ownerToken) {
   const expectedToken = `${VERIFICATION_PROCESS_TOKEN_ENV}=${ownerToken}`;
+  const scanArguments = VERIFICATION_PROCESS_SCAN_ARGUMENTS[process.platform];
+  if (scanArguments === undefined) {
+    return Object.freeze({
+      diagnostics: Object.freeze([
+        `Owner-token process scan is unsupported on ${process.platform}`,
+      ]),
+      identities: Object.freeze([]),
+    });
+  }
   let processLines;
   try {
     processLines = execFileSync(
       "ps",
-      [
-        "eww", "-ax", "-o", "pid=", "-o", "pgid=", "-o", "lstart=",
-        "-o", "command=",
-      ],
+      scanArguments,
       { encoding: "utf8", maxBuffer: 32 * 1_024 * 1_024 },
     ).split("\n");
   } catch (error) {

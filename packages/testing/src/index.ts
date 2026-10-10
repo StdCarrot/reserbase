@@ -130,6 +130,28 @@ export {
   type Stage41TaskCommitExpectation,
 } from "./stage-4-1/identity-calendar-closure-matrix.js";
 export {
+  STAGE_4_2_CALDAV_CLIENT_PROFILE_DIGESTS,
+  STAGE_4_2_CALDAV_CLIENT_PROFILE_IDS,
+  STAGE_4_2_CALDAV_CLIENT_RESULT_IDS,
+  assertStage42CalDavClientProfiles,
+  assertStage42CalDavProfileEvidence,
+  digestStage42CalDavTrace,
+  type Stage42CalDavApplicationPasswordEvidence,
+  type Stage42CalDavBookingState,
+  type Stage42CalDavCalendarObjectState,
+  type Stage42CalDavClientProfile,
+  type Stage42CalDavClientProfileId,
+  type Stage42CalDavObservedResponse,
+  type Stage42CalDavObservedState,
+  type Stage42CalDavProfileEvidence,
+  type Stage42CalDavProfileResultEvidence,
+  type Stage42CalDavRequestEvidence,
+  type Stage42CalDavResolvedRequest,
+  type Stage42CalDavResponseHeaderAssertion,
+  type Stage42CalDavStateAssertion,
+  type Stage42CalDavSyncChangeState,
+} from "./stage-4-2/caldav-client-profiles.js";
+export {
   STAGE_4_2_EXPECTED_STAGE_5_READINESS,
   STAGE_4_2_PROCESS_TREE_CASES,
   STAGE_4_2_RACE_WORKER_CASES,

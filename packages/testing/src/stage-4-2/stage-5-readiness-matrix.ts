@@ -3,6 +3,10 @@ import {
   assertStage41ExpectedClosureEvidence,
   type Stage41ExpectedClosureEvidence,
 } from "../stage-4-1/identity-calendar-closure-matrix.js";
+import {
+  STAGE_4_2_CALDAV_CLIENT_PROFILE_DIGESTS,
+  STAGE_4_2_CALDAV_CLIENT_RESULT_IDS,
+} from "./caldav-client-profiles.js";
 
 export type Stage42ReliabilityTaskId = "M4.2-T01" | "M4.2-T02";
 
@@ -159,6 +163,10 @@ export const STAGE_4_2_PROCESS_TREE_CASES = Object.freeze([
 ] satisfies readonly Stage42ReliabilityCase[]);
 
 export interface Stage42ExpectedStage5Readiness {
+  readonly caldavClientProfileDigests:
+    typeof STAGE_4_2_CALDAV_CLIENT_PROFILE_DIGESTS;
+  readonly caldavClientProfileResultIds:
+    typeof STAGE_4_2_CALDAV_CLIENT_RESULT_IDS;
   readonly processTreeCases: readonly Stage42ReliabilityCase[];
   readonly raceWorkerCases: readonly Stage42ReliabilityCase[];
   readonly reliabilityTaskCommits: readonly Stage42ReliabilityTaskCommit[];
@@ -167,6 +175,8 @@ export interface Stage42ExpectedStage5Readiness {
 }
 
 export const STAGE_4_2_EXPECTED_STAGE_5_READINESS = Object.freeze({
+  caldavClientProfileDigests: STAGE_4_2_CALDAV_CLIENT_PROFILE_DIGESTS,
+  caldavClientProfileResultIds: STAGE_4_2_CALDAV_CLIENT_RESULT_IDS,
   processTreeCases: STAGE_4_2_PROCESS_TREE_CASES,
   raceWorkerCases: STAGE_4_2_RACE_WORKER_CASES,
   reliabilityTaskCommits: STAGE_4_2_RELIABILITY_TASK_COMMITS,
@@ -231,6 +241,8 @@ export function assertStage42ExpectedStage5Readiness(
     return invalid("readiness evidence must be a data object");
   }
   exactObjectKeys(input, [
+    "caldavClientProfileDigests",
+    "caldavClientProfileResultIds",
     "processTreeCases",
     "raceWorkerCases",
     "reliabilityTaskCommits",
@@ -239,6 +251,15 @@ export function assertStage42ExpectedStage5Readiness(
   ], "readiness evidence fields are incomplete or unknown");
   const candidate = input as Partial<Stage42ExpectedStage5Readiness>;
   if (candidate.schemaVersion !== 1) return invalid("schema version is unknown");
+
+  if (
+    JSON.stringify(candidate.caldavClientProfileDigests)
+      !== JSON.stringify(STAGE_4_2_CALDAV_CLIENT_PROFILE_DIGESTS)
+  ) return invalid("CalDAV client-profile digests changed");
+  if (
+    JSON.stringify(candidate.caldavClientProfileResultIds)
+      !== JSON.stringify(STAGE_4_2_CALDAV_CLIENT_RESULT_IDS)
+  ) return invalid("CalDAV client-profile result identifiers changed");
 
   assertStage41ExpectedClosureEvidence(candidate.stage41);
   const raceWorkerCases = assertCaseArray(

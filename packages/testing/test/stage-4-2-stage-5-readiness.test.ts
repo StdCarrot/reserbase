@@ -2,6 +2,10 @@ import { describe, expect, test } from "vitest";
 
 import * as testingPackage from "../src/index.js";
 import {
+  STAGE_4_2_CALDAV_CLIENT_PROFILE_DIGESTS,
+  STAGE_4_2_CALDAV_CLIENT_RESULT_IDS,
+} from "../src/stage-4-2/caldav-client-profiles.js";
+import {
   STAGE_4_1_EXPECTED_CLOSURE_EVIDENCE,
 } from "../src/stage-4-1/identity-calendar-closure-matrix.js";
 import {
@@ -13,6 +17,8 @@ import {
 } from "../src/stage-4-2/stage-5-readiness-matrix.js";
 
 type MutableReadiness = {
+  caldavClientProfileDigests: Record<string, string>;
+  caldavClientProfileResultIds: string[];
   processTreeCases: Array<Record<string, unknown>>;
   raceWorkerCases: Array<Record<string, unknown>>;
   reliabilityTaskCommits: Array<Record<string, unknown>>;
@@ -35,6 +41,12 @@ describe("Stage 4.2 Stage 5 readiness matrix", () => {
     expect(readiness.processTreeCases).toBe(STAGE_4_2_PROCESS_TREE_CASES);
     expect(readiness.reliabilityTaskCommits).toBe(
       STAGE_4_2_RELIABILITY_TASK_COMMITS,
+    );
+    expect(readiness.caldavClientProfileDigests).toBe(
+      STAGE_4_2_CALDAV_CLIENT_PROFILE_DIGESTS,
+    );
+    expect(readiness.caldavClientProfileResultIds).toBe(
+      STAGE_4_2_CALDAV_CLIENT_RESULT_IDS,
     );
     expect(readiness.schemaVersion).toBe(1);
     expect(Object.isFrozen(readiness)).toBe(true);
@@ -160,5 +172,22 @@ describe("Stage 4.2 Stage 5 readiness matrix", () => {
     stage5.stage5Delivery = {};
     expect(() => assertStage42ExpectedStage5Readiness(stage5))
       .toThrow(/fields are incomplete or unknown/iu);
+  });
+
+  test("rejects missing, reordered, or altered client-profile evidence", () => {
+    const missing = mutableReadiness();
+    missing.caldavClientProfileResultIds.pop();
+    expect(() => assertStage42ExpectedStage5Readiness(missing))
+      .toThrow(/CalDAV|profile|result/iu);
+
+    const reordered = mutableReadiness();
+    reordered.caldavClientProfileResultIds.reverse();
+    expect(() => assertStage42ExpectedStage5Readiness(reordered))
+      .toThrow(/CalDAV|profile|result/iu);
+
+    const changedDigest = mutableReadiness();
+    changedDigest.caldavClientProfileDigests.davx5 = "f".repeat(64);
+    expect(() => assertStage42ExpectedStage5Readiness(changedDigest))
+      .toThrow(/CalDAV|profile|digest/iu);
   });
 });

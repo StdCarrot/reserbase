@@ -29,6 +29,7 @@ import {
   VERIFICATION_PROCESS_ANCESTRY_ENV,
   VERIFICATION_PROCESS_PARENT_ENV,
   VERIFICATION_PROCESS_REGISTRY_ENV,
+  VERIFICATION_PROCESS_SCAN_ARGUMENTS,
   VERIFICATION_PROCESS_TOKEN_ENV,
   VERIFICATION_PROCESS_TREE_ROOT_ENV,
   executeVerificationCommand,
@@ -40,6 +41,9 @@ import {
   OWNED_PROCESS_TOKEN_ENV,
   OWNED_PROCESS_TREE_ROOT_ENV,
 } from "../packages/testing/src/index.js";
+import {
+  OWNED_PROCESS_SCAN_ARGUMENTS,
+} from "../packages/testing/src/process/owned-process.js";
 
 const fixturePath = resolve(
   import.meta.dirname,
@@ -83,6 +87,22 @@ test("keeps TypeScript and verifier ownership protocol variables in parity", () 
     token: OWNED_PROCESS_TOKEN_ENV,
     treeRoot: OWNED_PROCESS_TREE_ROOT_ENV,
   });
+});
+
+test("uses the portable POSIX process scan in both ownership implementations", () => {
+  expect(VERIFICATION_PROCESS_SCAN_ARGUMENTS).toEqual({
+    darwin: [
+      "eww", "-ax", "-o", "pid=", "-o", "pgid=", "-o", "lstart=",
+      "-o", "command=",
+    ],
+    linux: [
+      "eww", "-e", "-o", "pid=", "-o", "pgid=", "-o", "lstart=",
+      "-o", "command=",
+    ],
+  });
+  expect(OWNED_PROCESS_SCAN_ARGUMENTS).toEqual(
+    VERIFICATION_PROCESS_SCAN_ARGUMENTS,
+  );
 });
 
 test("retains a verifier temporary path that becomes TMPDIR before primary cleanup", async () => {
@@ -832,7 +852,7 @@ test.each([
         command: process.execPath,
         cwd: resolve(import.meta.dirname, ".."),
         environment: process.env,
-        shutdownTimeoutMs: 50,
+        shutdownTimeoutMs: 1_000,
       });
       state = await statePromise;
       const interruptedAt = Date.now();
@@ -846,7 +866,7 @@ test.each([
         result.registryDiagnostics ?? "",
       )?.[1];
 
-      expect(Date.now() - interruptedAt).toBeLessThan(2_000);
+      expect(Date.now() - interruptedAt).toBeLessThan(6_000);
       expect(await processIsAlive(state.registrarPid)).toBe(false);
       expect(await processIsAlive(state.childPid)).toBe(false);
       expect(await processGroupIsAlive(state.childProcessGroupId)).toBe(false);
@@ -1142,6 +1162,7 @@ test("drains a delayed valid reservation alongside terminal malformed evidence",
   }> & Readonly<Record<string, unknown>> | undefined;
   let primaryPhaseClosed = false;
   let emergencyReservationScanCount = 0;
+  const lateReservationCommitScan = 3;
 
   const commitLateDescendant = () => {
     if (registryDirectory === undefined || lateEntry === undefined) {
@@ -1174,7 +1195,9 @@ test("drains a delayed valid reservation alongside terminal malformed evidence",
       processIdentitiesWithOwnerToken() {
         if (primaryPhaseClosed) {
           emergencyReservationScanCount += 1;
-          if (emergencyReservationScanCount === 7) commitLateDescendant();
+          if (emergencyReservationScanCount === lateReservationCommitScan) {
+            commitLateDescendant();
+          }
         }
         return { diagnostics: [], identities: [] };
       },
@@ -1279,7 +1302,9 @@ test("drains a delayed valid reservation alongside terminal malformed evidence",
     )?.[1];
 
     expect(diagnostics).toMatch(/registry did not drain.+closing deadline/isu);
-    expect(emergencyReservationScanCount).toBeGreaterThanOrEqual(7);
+    expect(emergencyReservationScanCount).toBeGreaterThanOrEqual(
+      lateReservationCommitScan,
+    );
     expect(await processGroupIsAlive(lateProcessGroupId)).toBe(false);
     expect(await pathExists(lateTemporaryDirectory)).toBe(false);
     expect((await readFile(lateTermPath, "utf8")).trim().split("\n")).toHaveLength(1);

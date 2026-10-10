@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 
 import { createHash, randomBytes } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import {
-  chmod,
-  cp,
   lstat,
   mkdir,
   mkdtemp,
@@ -14,7 +12,7 @@ import {
   rm,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
@@ -32,7 +30,11 @@ const minimumNodeVersion = "22.13.0";
 const pnpmVersion = "10.34.5";
 const stage41GateCommit = "100c54897edfb1ae86b30083f3591ce44ca6c42a";
 const stage4OperationBaselineCommit = "fe780218c25a083e06976a3bdb2d2d357564d248";
-const closureSubject = "test: close stage 4.2 acceptance";
+const priorClosureCommit = Object.freeze({
+  commit: "92a6f5f80cad180ade918e968dd6060de4eb6315",
+  subject: "test: close stage 4.2 acceptance",
+});
+const closureSubject = "test(caldav): add hermetic client profile acceptance";
 
 export const STAGE42_RELIABILITY_TASK_COMMITS = Object.freeze([
   Object.freeze({
@@ -48,23 +50,18 @@ export const STAGE42_RELIABILITY_TASK_COMMITS = Object.freeze([
 export const STAGE42_CHANGED_PATHS = Object.freeze([
   "package.json",
   "packages/testing/src/index.ts",
+  "packages/testing/src/process/owned-process.ts",
+  "packages/testing/src/stage-4-2/caldav-client-profiles.ts",
   "packages/testing/src/stage-4-2/stage-5-readiness-matrix.ts",
+  "packages/testing/test/owned-process.test.ts",
+  "packages/testing/test/stage-4-2-caldav-client-profiles.test.ts",
   "packages/testing/test/stage-4-2-stage-5-readiness.test.ts",
   "scripts/verification-process.mjs",
   "scripts/verify-stage-4-2.mjs",
   "tests/stage-4-1-caldav-client-acceptance.mjs",
+  "tests/stage-4-2-caldav-profile-acceptance.mjs",
   "tests/stage-4-verification.test.ts",
   "tests/verification-process.test.ts",
-]);
-
-export const STAGE42_CLIENT_EVIDENCE_ARTIFACTS = Object.freeze([
-  "manifest.json",
-  "apple-calendar.result.json",
-  "apple-calendar.trace.json",
-  "thunderbird.result.json",
-  "thunderbird.trace.json",
-  "davx5.result.json",
-  "davx5.trace.json",
 ]);
 
 const forbiddenSourceNames = new Set([
@@ -90,22 +87,55 @@ const minimumGeneratedDirectoryNames = new Set([
   "node_modules",
 ]);
 const databasePreflight = String.raw`
-const net = require("node:net");
-const targets = [
-  ["PostgreSQL", process.env.RESERBASE_POSTGRES_HOST, process.env.RESERBASE_POSTGRES_PORT],
-  ["MySQL", process.env.RESERBASE_MYSQL_HOST, process.env.RESERBASE_MYSQL_PORT],
-];
-Promise.all(targets.map(([name, host, port]) => new Promise((resolve, reject) => {
-  if (!host || !port) return reject(new Error(name + " Stage 4.2 endpoint is not configured"));
+const { Client } = require("pg");
+const mysql = require("mysql2/promise");
+function endpoint(name, prefix, defaultUser) {
+  const host = process.env[prefix + "_HOST"];
+  const port = process.env[prefix + "_PORT"];
+  if (!host || !port) throw new Error(name + " Stage 4.2 endpoint is not configured");
   const parsedPort = Number(port);
   if (!Number.isSafeInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-    return reject(new Error(name + " Stage 4.2 endpoint port is invalid"));
+    throw new Error(name + " Stage 4.2 endpoint port is invalid");
   }
-  const socket = net.createConnection({ host, port: parsedPort });
-  const timeout = setTimeout(() => socket.destroy(new Error(name + " Stage 4.2 endpoint timed out")), 5000);
-  socket.once("connect", () => { clearTimeout(timeout); socket.end(); resolve(); });
-  socket.once("error", reject);
-}))).then(() => console.log("PostgreSQL and MySQL Stage 4.2 endpoints are reachable."));
+  return {
+    host,
+    password: process.env[prefix + "_PASSWORD"],
+    port: parsedPort,
+    user: process.env[prefix + "_USER"] || defaultUser,
+  };
+}
+async function checkPostgres() {
+  const target = endpoint("PostgreSQL", "RESERBASE_POSTGRES", "postgres");
+  const client = new Client({
+    ...target,
+    connectionTimeoutMillis: 5000,
+    database: "postgres",
+    query_timeout: 5000,
+  });
+  try {
+    await client.connect();
+    await client.query("SELECT 1");
+  } catch (error) {
+    throw new Error("PostgreSQL Stage 4.2 query preflight failed", { cause: error });
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+async function checkMySql() {
+  const target = endpoint("MySQL", "RESERBASE_MYSQL", "root");
+  let connection;
+  try {
+    connection = await mysql.createConnection({ ...target, connectTimeout: 5000 });
+    await connection.query({ sql: "SELECT 1", timeout: 5000 });
+  } catch (error) {
+    throw new Error("MySQL Stage 4.2 query preflight failed", { cause: error });
+  } finally {
+    connection?.destroy();
+  }
+}
+Promise.all([checkPostgres(), checkMySql()]).then(() => {
+  console.log("PostgreSQL and MySQL Stage 4.2 query preflights passed.");
+});
 `;
 
 export class Stage42VerificationError extends Error {
@@ -129,62 +159,9 @@ function sorted(values) {
   return [...values].sort((left, right) => left.localeCompare(right));
 }
 
-function pathIsWithin(parent, candidate) {
-  const path = relative(parent, candidate);
-  return path === "" || (!path.startsWith("..") && !isAbsolute(path));
-}
-
-export function requireStage42ClientEvidencePath(
-  environment,
-  root = repositoryRoot,
-) {
-  const manifestPath = environment.RESERBASE_STAGE4_2_CLIENT_EVIDENCE;
-  if (typeof manifestPath !== "string" || !isAbsolute(manifestPath)) {
-    fail(
-      "RESERBASE_STAGE4_2_CLIENT_EVIDENCE must name an absolute aggregate evidence manifest.",
-    );
-  }
-  const repositoryBoundary = environment.RESERBASE_STAGE4_2_REPOSITORY_BOUNDARY;
-  if (
-    typeof repositoryBoundary !== "string"
-    || !isAbsolute(repositoryBoundary)
-  ) {
-    fail(
-      "RESERBASE_STAGE4_2_REPOSITORY_BOUNDARY must name the absolute repository-family boundary.",
-    );
-  }
-  try {
-    const lexicalManifest = resolve(manifestPath);
-    const lexicalBoundaries = [resolve(root), resolve(repositoryBoundary)];
-    if (lexicalBoundaries.some((boundary) => (
-      pathIsWithin(boundary, lexicalManifest)
-    ))) {
-      fail("Stage 4.2 client evidence must remain outside the repository family.");
-    }
-    const resolvedManifest = realpathSync(lexicalManifest);
-    const resolvedBoundaries = lexicalBoundaries.map((boundary) => (
-      realpathSync(boundary)
-    ));
-    if (resolvedBoundaries.some((boundary) => (
-      pathIsWithin(boundary, resolvedManifest)
-    ))) {
-      fail("Stage 4.2 client evidence must remain outside the repository family.");
-    }
-    if (!statSync(resolvedManifest).isFile()) {
-      fail("Stage 4.2 client evidence manifest must be an existing regular file.");
-    }
-    return resolvedManifest;
-  } catch (error) {
-    if (error instanceof Stage42VerificationError) throw error;
-    fail(
-      `Stage 4.2 client evidence manifest must be an existing regular file: ${error instanceof Error ? error.message : String(error)}.`,
-    );
-  }
-}
-
 export function assertStage42CommitHistory(records) {
-  if (!Array.isArray(records) || records.length !== 3) {
-    fail("Stage 4.2 commit history must contain two reliability commits and the closure commit.");
+  if (!Array.isArray(records) || records.length !== 4) {
+    fail("Stage 4.2 commit history must contain the reliability, closure, and client-profile commits.");
   }
   for (let index = 0; index < STAGE42_RELIABILITY_TASK_COMMITS.length; index += 1) {
     const actual = records[index];
@@ -194,6 +171,11 @@ export function assertStage42CommitHistory(records) {
       || actual?.subject !== expected.subject
     ) fail("Stage 4.2 commit history does not match M4.2-T01 and M4.2-T02.");
   }
+  const priorClosure = records.at(-2);
+  if (
+    priorClosure?.commit !== priorClosureCommit.commit
+    || priorClosure?.subject !== priorClosureCommit.subject
+  ) fail("Stage 4.2 prior closure commit is missing or changed.");
   const closure = records.at(-1);
   if (
     typeof closure?.commit !== "string"
@@ -263,6 +245,37 @@ function assertionTestName(assertion) {
   return [...ancestors, assertion.title].join(" > ");
 }
 
+async function failedVitestTupleSummary(evidence, root) {
+  let report;
+  try {
+    report = JSON.parse(await readFile(evidence.reportPath, "utf8"));
+  } catch {
+    return "Vitest failure report could not be read.";
+  }
+  if (!Array.isArray(report.testResults)) {
+    return "Vitest failure report did not contain test results.";
+  }
+  const tuples = report.testResults.flatMap((result) => {
+    if (!Array.isArray(result.assertionResults) || typeof result.name !== "string") {
+      return [];
+    }
+    const file = relative(root, result.name).replaceAll("\\", "/");
+    return result.assertionResults.flatMap((assertion) => (
+      assertion.status === "failed"
+        ? [`${file} :: ${assertionTestName(assertion)}`]
+        : []
+    ));
+  });
+  if (tuples.length === 0) {
+    return "Vitest failure report did not contain a failed test tuple.";
+  }
+  return [
+    "Vitest failed test tuples:",
+    ...tuples.slice(0, 20).map((tuple) => `- ${tuple}`),
+    tuples.length > 20 ? `- ${tuples.length - 20} additional failures omitted` : "",
+  ].filter(Boolean).join("\n");
+}
+
 export function assertStage42VitestReport(input) {
   if (typeof input.project !== "string") {
     fail("Stage 4.2 Vitest evidence must be bound to one executed project.");
@@ -317,40 +330,159 @@ function jsonLines(output) {
   });
 }
 
-export function assertStage42RunnerSelfTestOutput(output) {
-  const matches = jsonLines(output).filter((entry) => (
-    entry?.caseId === "M4.1-T04-CALDAV-CLIENT-RUNNER-SELF-TEST"
-  ));
-  if (
-    matches.length !== 1
-    || matches[0]?.status !== "pass"
-    || !arraysEqual(
-      matches[0]?.profiles ?? [],
-      ["apple-calendar", "thunderbird", "davx5"],
-    )
-  ) fail("Stage 4.2 CalDAV runner self-test evidence is missing, duplicated, or failed.");
-  return "runner-self-test:M4.1-T04-CALDAV-CLIENT-RUNNER-SELF-TEST:pass";
-}
-
-export function assertStage42ActualClientOutput(
+export function assertStage42CalDavProfileOutput(
   output,
   expectedCommit,
   expectedIds,
 ) {
   const matches = jsonLines(output).filter((entry) => (
-    Array.isArray(entry?.actualClientResultIds)
+    entry?.caseId === "M4.2-T04-CALDAV-CLIENT-PROFILES"
   ));
   if (matches.length !== 1) {
-    fail("Stage 4.2 actual-client evidence output is missing or duplicated.");
+    fail("Stage 4.2 CalDAV profile output is missing or duplicated.");
   }
   const value = matches[0];
-  if (value.commit !== expectedCommit) {
-    fail("Stage 4.2 actual-client evidence is bound to another commit.");
+  if (value.status !== "pass" || value.sourceCommit !== expectedCommit) {
+    fail("Stage 4.2 CalDAV profile output is failed or bound to another commit.");
   }
-  if (!arraysEqual(sorted(value.actualClientResultIds), sorted(expectedIds))) {
-    fail("Stage 4.2 actual-client evidence identifiers are incomplete or changed.");
+  if (!arraysEqual(value.profileResultIds ?? [], expectedIds)) {
+    fail("Stage 4.2 CalDAV profile identifiers are incomplete or changed.");
   }
   return Object.freeze([...expectedIds]);
+}
+
+function summaryObject(value, detail) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    fail(`Stage 4.2 CalDAV gate summary ${detail} is invalid.`);
+  }
+  return value;
+}
+
+function exactSummaryKeys(value, expected, detail) {
+  const actual = Object.keys(value).sort();
+  const target = [...expected].sort();
+  if (
+    actual.length !== target.length
+    || actual.some((key, index) => key !== target[index])
+  ) fail(`Stage 4.2 CalDAV gate summary ${detail} fields changed.`);
+}
+
+export function summarizeStage42CalDavProfileEvidence(evidence) {
+  if (!Array.isArray(evidence?.profileResults)) {
+    fail("Stage 4.2 validated CalDAV aggregate profile results are missing.");
+  }
+  const applicationPasswordIds = new Set();
+  const credentialFingerprints = new Set();
+  const profiles = evidence.profileResults.map((result) => {
+    applicationPasswordIds.add(result.applicationPassword.applicationPasswordId);
+    credentialFingerprints.add(result.applicationPassword.secretFingerprint);
+    return Object.freeze({
+      cleanup: Object.freeze({
+        hostClosed: result.cleanup.hostClosed,
+        temporaryDirectoryRemoved: result.cleanup.temporaryDirectoryRemoved,
+      }),
+      profileDigest: result.profileDigest,
+      profileId: result.profileId,
+      requestCount: result.requests.length,
+      traceDigest: result.traceDigest,
+    });
+  });
+  return Object.freeze({
+    aggregateResultId: "M4.2-T04-CALDAV-CLIENT-PROFILES",
+    credentialUniqueness: Object.freeze({
+      credentialFingerprintCount: credentialFingerprints.size,
+      issuedCredentialCount: applicationPasswordIds.size,
+    }),
+    profiles: Object.freeze(profiles),
+    scenario: "stage-4-2-caldav-profile-summary",
+    sourceCommit: evidence.sourceCommit,
+  });
+}
+
+export function assertStage42CalDavGateSummary(input, options) {
+  const summary = summaryObject(input, "root");
+  exactSummaryKeys(summary, [
+    "aggregateResultId",
+    "credentialUniqueness",
+    "profiles",
+    "scenario",
+    "sourceCommit",
+  ], "root");
+  if (
+    summary.aggregateResultId !== "M4.2-T04-CALDAV-CLIENT-PROFILES"
+    || summary.scenario !== "stage-4-2-caldav-profile-summary"
+  ) fail("Stage 4.2 CalDAV gate summary aggregate result identifier changed.");
+  if (summary.sourceCommit !== options.expectedCommit) {
+    fail("Stage 4.2 CalDAV gate summary source commit changed.");
+  }
+  if (
+    !Array.isArray(summary.profiles)
+    || summary.profiles.length !== options.expectedProfiles.length
+  ) fail("Stage 4.2 CalDAV gate summary profile coverage changed.");
+  const profiles = summary.profiles.map((entry, index) => {
+    const profile = summaryObject(entry, "profile");
+    exactSummaryKeys(profile, [
+      "cleanup",
+      "profileDigest",
+      "profileId",
+      "requestCount",
+      "traceDigest",
+    ], "profile");
+    const expected = options.expectedProfiles[index];
+    if (
+      expected === undefined
+      || profile.profileId !== expected.profileId
+      || profile.profileDigest !== expected.profileDigest
+    ) fail("Stage 4.2 CalDAV gate summary profile identifier or digest changed.");
+    if (profile.requestCount !== 13) {
+      fail("Stage 4.2 CalDAV gate summary request count changed.");
+    }
+    if (typeof profile.traceDigest !== "string" || !/^[a-f0-9]{64}$/u.test(
+      profile.traceDigest,
+    )) fail("Stage 4.2 CalDAV gate summary trace digest is invalid.");
+    const cleanup = summaryObject(profile.cleanup, "cleanup");
+    exactSummaryKeys(
+      cleanup,
+      ["hostClosed", "temporaryDirectoryRemoved"],
+      "cleanup",
+    );
+    if (
+      cleanup.hostClosed !== true
+      || cleanup.temporaryDirectoryRemoved !== true
+    ) fail("Stage 4.2 CalDAV gate summary cleanup is incomplete.");
+    return Object.freeze({
+      cleanup: Object.freeze({
+        hostClosed: true,
+        temporaryDirectoryRemoved: true,
+      }),
+      profileDigest: profile.profileDigest,
+      profileId: profile.profileId,
+      requestCount: profile.requestCount,
+      traceDigest: profile.traceDigest,
+    });
+  });
+  const uniqueness = summaryObject(
+    summary.credentialUniqueness,
+    "credential uniqueness",
+  );
+  exactSummaryKeys(uniqueness, [
+    "credentialFingerprintCount",
+    "issuedCredentialCount",
+  ], "credential uniqueness");
+  if (
+    uniqueness.credentialFingerprintCount !== profiles.length
+    || uniqueness.issuedCredentialCount !== profiles.length
+  ) fail("Stage 4.2 CalDAV gate summary credential uniqueness proof changed.");
+  return Object.freeze({
+    aggregateResultId: "M4.2-T04-CALDAV-CLIENT-PROFILES",
+    credentialUniqueness: Object.freeze({
+      credentialFingerprintCount: profiles.length,
+      issuedCredentialCount: profiles.length,
+    }),
+    profiles: Object.freeze(profiles),
+    scenario: "stage-4-2-caldav-profile-summary",
+    sourceCommit: options.expectedCommit,
+  });
 }
 
 function vitestCommand(arguments_, reportPath, project) {
@@ -378,8 +510,11 @@ export function currentStage42Commands(evidenceDirectory) {
     },
     {
       label: "Require healthy PostgreSQL and MySQL endpoints",
-      command: process.execPath,
-      arguments: ["-e", databasePreflight],
+      command: "pnpm",
+      arguments: [
+        "--filter", "@reserbase/typeorm", "exec", process.execPath,
+        "-e", databasePreflight,
+      ],
     },
     {
       label: "Record supported Node.js version",
@@ -430,22 +565,27 @@ export function currentStage42Commands(evidenceDirectory) {
     },
     { label: "Check package boundaries", command: "pnpm", arguments: ["check:boundaries"] },
     {
-      label: "Run the CalDAV acceptance runner self-test",
-      command: "pnpm",
-      arguments: ["test:stage-4-1:caldav-runner-self-test"],
-      evidence: Object.freeze({ type: "runner-self-test" }),
+      label: "Run hermetic CalDAV client-profile acceptance",
+      command: process.execPath,
+      arguments: [
+        "tests/stage-4-2-caldav-profile-acceptance.mjs",
+        "--evidence-dir",
+        join(evidenceDirectory, "caldav-profiles"),
+      ],
+      evidence: Object.freeze({
+        evidencePath: join(
+          evidenceDirectory,
+          "caldav-profiles",
+          "caldav-profile-acceptance.json",
+        ),
+        type: "caldav-profiles",
+      }),
     },
     {
       label: "Run real Stage 4 interaction browser acceptance",
       command: "pnpm",
       arguments: ["test:stage-4:browser"],
       evidence: Object.freeze({ type: "browser" }),
-    },
-    {
-      label: "Validate aggregate actual-client evidence",
-      command: process.execPath,
-      arguments: ["scripts/verify-stage-4-2.mjs", "--validate-client-evidence"],
-      evidence: Object.freeze({ type: "actual-client" }),
     },
   ]);
 }
@@ -469,13 +609,38 @@ function signalSubscription(listener) {
   };
 }
 
-async function loadExpectedEvidence(root) {
+async function loadTestingModule(root) {
   const url = pathToFileURL(resolve(root, "packages/testing/dist/index.js"));
   url.searchParams.set("stage42Verification", String(Date.now()));
-  const module = await import(url.href);
+  return import(url.href);
+}
+
+async function loadExpectedEvidence(root) {
+  const module = await loadTestingModule(root);
   return module.assertStage42ExpectedStage5Readiness(
     module.STAGE_4_2_EXPECTED_STAGE_5_READINESS,
   );
+}
+
+async function loadCalDavProfiles(root, module) {
+  const fixtureRoot = resolve(
+    root,
+    "packages/caldav/test/fixtures/client-profiles",
+  );
+  const manifest = JSON.parse(await readFile(
+    resolve(fixtureRoot, "manifest.json"),
+    "utf8",
+  ));
+  const requestBodies = Object.fromEntries(await Promise.all(
+    module.STAGE_4_2_CALDAV_CLIENT_PROFILE_IDS.map(async (profileId) => [
+      profileId,
+      JSON.parse(await readFile(
+        resolve(fixtureRoot, profileId, "request-bodies.json"),
+        "utf8",
+      )),
+    ]),
+  ));
+  return module.assertStage42CalDavClientProfiles({ manifest, requestBodies });
 }
 
 export async function captureStage42RepositoryState(
@@ -611,6 +776,7 @@ export async function runStage42Commands(commands, options = {}) {
   const commandEvidence = [];
   const evidenceIds = [];
   const runtimeVersions = {};
+  let caldavProfileSummary;
   let controller;
   let expected;
   let interruptedBy;
@@ -651,6 +817,9 @@ export async function runStage42Commands(commands, options = {}) {
       const cleanupDiagnostics = execution.cleanupDiagnostics ?? [];
       if (execution.exitCode !== 0 || cleanupDiagnostics.length > 0) {
         const exitCode = execution.exitCode === 0 ? 1 : execution.exitCode;
+        const evidenceDiagnostics = command.evidence?.type === "vitest"
+          ? await failedVitestTupleSummary(command.evidence, root)
+          : "";
         fail([
           `${command.label} failed with exit code ${exitCode}.`,
           execution.signal === null ? "" : `Signal: ${execution.signal}.`,
@@ -659,10 +828,13 @@ export async function runStage42Commands(commands, options = {}) {
           cleanupDiagnostics.length === 0
             ? ""
             : `Cleanup diagnostics:\n${cleanupDiagnostics.join("\n")}`,
+          evidenceDiagnostics,
         ].filter(Boolean).join("\n"), exitCode);
       }
       if (command.evidence?.type === "vitest") {
-        expected ??= await loadExpectedEvidence(root);
+        expected ??= await (
+          dependencies.loadExpectedEvidence ?? loadExpectedEvidence
+        )(root);
         const report = JSON.parse(await readFile(command.evidence.reportPath, "utf8"));
         const reliabilityCases = [
           ...expected.raceWorkerCases,
@@ -689,23 +861,54 @@ export async function runStage42Commands(commands, options = {}) {
           scenario: "stage-4-2-vitest",
         })}\n`);
       } else if (command.evidence?.type === "browser") {
-        expected ??= await loadExpectedEvidence(root);
+        expected ??= await (
+          dependencies.loadExpectedEvidence ?? loadExpectedEvidence
+        )(root);
         const ids = assertStage41BrowserEvidence(
           machineOutput,
           expected.stage41.browserFlowResultIds,
         );
         evidenceIds.push(...ids);
-      } else if (command.evidence?.type === "runner-self-test") {
-        evidenceIds.push(assertStage42RunnerSelfTestOutput(machineOutput));
-      } else if (command.evidence?.type === "actual-client") {
-        expected ??= await loadExpectedEvidence(root);
+      } else if (command.evidence?.type === "caldav-profiles") {
+        expected ??= await (
+          dependencies.loadExpectedEvidence ?? loadExpectedEvidence
+        )(root);
         const commit = environment.RESERBASE_STAGE4_2_COMMIT;
         if (typeof commit !== "string") fail("Stage 4.2 gate commit is missing.");
-        evidenceIds.push(...assertStage42ActualClientOutput(
+        const ids = assertStage42CalDavProfileOutput(
           machineOutput,
           commit,
-          expected.stage41.actualClientResultIds,
-        ));
+          expected.caldavClientProfileResultIds,
+        );
+        const validation = dependencies.validateCalDavProfileEvidence === undefined
+          ? await (async () => {
+              const module = await loadTestingModule(root);
+              const profiles = await loadCalDavProfiles(root, module);
+              const evidence = module.assertStage42CalDavProfileEvidence(
+                JSON.parse(await readFile(command.evidence.evidencePath, "utf8")),
+                { expectedCommit: commit, profiles },
+              );
+              return { evidence, profiles };
+            })()
+          : await dependencies.validateCalDavProfileEvidence({
+              command,
+              expectedCommit: commit,
+              repositoryRoot: root,
+            });
+        const { evidence, profiles } = validation;
+        if (!arraysEqual(
+          evidence.profileResults.map(({ resultId }) => resultId),
+          expected.caldavClientProfileResultIds,
+        )) fail("Stage 4.2 CalDAV profile evidence identifiers changed.");
+        if (caldavProfileSummary !== undefined) {
+          fail("Stage 4.2 CalDAV profile evidence is duplicated.");
+        }
+        caldavProfileSummary = assertStage42CalDavGateSummary(
+          summarizeStage42CalDavProfileEvidence(evidence),
+          { expectedCommit: commit, expectedProfiles: profiles },
+        );
+        evidenceIds.push(...ids);
+        dependencies.writeStdout(`${JSON.stringify(caldavProfileSummary)}\n`);
       } else if (command.evidence?.type === "version") {
         runtimeVersions[command.evidence.name] = assertVersion(
           command.evidence.name,
@@ -757,6 +960,7 @@ export async function runStage42Commands(commands, options = {}) {
   if (primaryError !== undefined) throw primaryError;
   if (hygiene === undefined) fail("Stage 4.2 repository hygiene result is missing.");
   return Object.freeze({
+    ...(caldavProfileSummary === undefined ? {} : { caldavProfileSummary }),
     commands: Object.freeze(commandEvidence),
     evidenceIds: Object.freeze(evidenceIds),
     hygiene,
@@ -924,6 +1128,7 @@ async function validateRepositoryScope(root, environment) {
     changedPaths: STAGE42_CHANGED_PATHS,
     commitHistory: [
       ...STAGE42_RELIABILITY_TASK_COMMITS,
+      priorClosureCommit,
       commitHistory.at(-1),
     ],
     migrationIds: expectedMigrationIds,
@@ -936,47 +1141,6 @@ async function validateRepositoryScope(root, environment) {
     operationIds,
     statusPaths,
   }, expected);
-}
-
-async function validateClientEvidence(root, environment) {
-  const manifestPath = requireStage42ClientEvidencePath(environment, root);
-  const commit = environment.RESERBASE_STAGE4_2_COMMIT
-    ?? (await executeChecked("git", ["rev-parse", "HEAD"], root, environment)).trim();
-  if (!/^[a-f0-9]{40}$/u.test(commit)) fail("Stage 4.2 evidence commit is invalid.");
-  const fixture = JSON.parse(await readFile(
-    resolve(root, "packages/caldav/test/fixtures/client-profiles/manifest.json"),
-    "utf8",
-  ));
-  const expectedProfiles = fixture.profiles.map(
-    ({ clientVersion, platform, profileId }) => ({ clientVersion, platform, profileId }),
-  );
-  const module = await import(pathToFileURL(
-    resolve(root, "packages/testing/dist/index.js"),
-  ).href);
-  const result = await module.validateStage41CalDavClientEvidence({
-    expectedCommit: commit,
-    expectedProfiles,
-    manifestPath,
-  });
-  if (result.commit !== commit) fail("Stage 4.2 actual-client evidence is bound to another commit.");
-  const expected = await loadExpectedEvidence(root);
-  const actualClientResultIds = result.results.map(
-    ({ profileId }) => `actual-client:${profileId}:pass`,
-  );
-  if (!arraysEqual(
-    sorted(actualClientResultIds),
-    sorted(expected.stage41.actualClientResultIds),
-  )) fail("Stage 4.2 actual-client evidence identifiers are incomplete or changed.");
-  process.stdout.write(`${JSON.stringify({
-    actualClientResultIds,
-    commit: result.commit,
-    profiles: expectedProfiles,
-    traceDigests: result.results.map(({ profileId, traceSha256 }) => ({
-      profileId,
-      traceSha256,
-    })),
-  })}\n`);
-  return result;
 }
 
 async function assertCleanSource(sourceDirectory) {
@@ -1077,41 +1241,6 @@ export async function prepareStage42MinimumSource(options = {}) {
   }
 }
 
-export async function prepareStage42ClientEvidence(manifestPath) {
-  if (basename(manifestPath) !== "manifest.json") {
-    fail("Stage 4.2 aggregate evidence file must be named manifest.json.");
-  }
-  const sourceDirectory = dirname(manifestPath);
-  const sourceNames = (await readdir(sourceDirectory)).sort();
-  if (!arraysEqual(sourceNames, sorted(STAGE42_CLIENT_EVIDENCE_ARTIFACTS))) {
-    fail("Stage 4.2 client evidence directory must contain exactly seven reviewed artifacts and no unreviewed files.");
-  }
-  const temporaryDirectory = await mkdtemp(
-    join(tmpdir(), "reserbase-stage-4-2-client-evidence-"),
-  );
-  try {
-    for (const name of STAGE42_CLIENT_EVIDENCE_ARTIFACTS) {
-      const source = join(sourceDirectory, name);
-      const metadata = await lstat(source);
-      if (!metadata.isFile()) {
-        fail(`Stage 4.2 client evidence artifact must be a regular file: ${name}.`);
-      }
-      const destination = join(temporaryDirectory, name);
-      await cp(source, destination, { errorOnExist: true, force: false });
-      await chmod(destination, 0o444);
-    }
-    await chmod(temporaryDirectory, 0o555);
-    return Object.freeze({
-      manifestPath: join(temporaryDirectory, "manifest.json"),
-      temporaryDirectory,
-    });
-  } catch (error) {
-    await chmod(temporaryDirectory, 0o755).catch(() => undefined);
-    await rm(temporaryDirectory, { force: true, recursive: true });
-    throw error;
-  }
-}
-
 function forwardedDatabaseEnvironment(environment) {
   return [
     "RESERBASE_MYSQL_ADMIN_DATABASE",
@@ -1130,12 +1259,9 @@ function forwardedDatabaseEnvironment(environment) {
 export function minimumStage42Command(
   sourceDirectory,
   containerName,
-  manifestPath,
   commit,
   environment,
 ) {
-  const evidenceDirectory = dirname(manifestPath);
-  const containerManifest = `/client-evidence/${basename(manifestPath)}`;
   const command = [
     "set -eu",
     "cp -a /source /workspace",
@@ -1153,11 +1279,9 @@ export function minimumStage42Command(
       "run", "--rm", "--name", containerName,
       "--add-host", "host.docker.internal:host-gateway",
       "--volume", `${sourceDirectory}:/source:ro`,
-      "--volume", `${evidenceDirectory}:/client-evidence:ro`,
       "--env", "NEXT_TELEMETRY_DISABLED=1",
       "--env", "RESERBASE_MYSQL_HOST=host.docker.internal",
       "--env", "RESERBASE_POSTGRES_HOST=host.docker.internal",
-      "--env", `RESERBASE_STAGE4_2_CLIENT_EVIDENCE=${containerManifest}`,
       "--env", `RESERBASE_STAGE4_2_COMMIT=${commit}`,
       "--env", "RESERBASE_STAGE4_2_REPOSITORY_BOUNDARY=/workspace",
       "--env", "RESERBASE_STAGE4_2_SOURCE_ROOT=/source",
@@ -1291,8 +1415,6 @@ async function verifyCurrent() {
   const environment = { ...process.env };
   environment.RESERBASE_STAGE4_2_REPOSITORY_BOUNDARY =
     await stage42RepositoryFamilyBoundary(repositoryRoot, environment);
-  environment.RESERBASE_STAGE4_2_CLIENT_EVIDENCE =
-    requireStage42ClientEvidencePath(environment, repositoryRoot);
   const commit = (await executeChecked(
     "git", ["rev-parse", "HEAD"], repositoryRoot, environment,
   )).trim();
@@ -1312,8 +1434,6 @@ async function verifyCurrent() {
 
 async function verifyMinimumSource() {
   const environment = { ...process.env };
-  environment.RESERBASE_STAGE4_2_CLIENT_EVIDENCE =
-    requireStage42ClientEvidencePath(environment, repositoryRoot);
   const evidenceDirectory = await mkdtemp(
     join(tmpdir(), "reserbase-stage-4-2-results-"),
   );
@@ -1331,17 +1451,11 @@ async function verifyMinimum() {
   const environment = { ...process.env };
   environment.RESERBASE_STAGE4_2_REPOSITORY_BOUNDARY =
     await stage42RepositoryFamilyBoundary(repositoryRoot, environment);
-  const manifestPath = requireStage42ClientEvidencePath(
-    environment,
-    repositoryRoot,
-  );
-  environment.RESERBASE_STAGE4_2_CLIENT_EVIDENCE = manifestPath;
   const commit = (await executeChecked(
     "git", ["rev-parse", "HEAD"], repositoryRoot, environment,
   )).trim();
   environment.RESERBASE_STAGE4_2_COMMIT = commit;
   await validateRepositoryScope(repositoryRoot, environment);
-  const clientEvidence = await prepareStage42ClientEvidence(manifestPath);
   let prepared;
   try {
     prepared = await prepareStage42MinimumSource({
@@ -1355,7 +1469,6 @@ async function verifyMinimum() {
       minimumStage42Command(
         prepared.sourceDirectory,
         containerName,
-        clientEvidence.manifestPath,
         commit,
         environment,
       ),
@@ -1367,8 +1480,6 @@ async function verifyMinimum() {
     if (prepared !== undefined) {
       await rm(prepared.temporaryDirectory, { force: true, recursive: true });
     }
-    await chmod(clientEvidence.temporaryDirectory, 0o755).catch(() => undefined);
-    await rm(clientEvidence.temporaryDirectory, { force: true, recursive: true });
   }
 }
 
@@ -1380,8 +1491,6 @@ if (isMain) {
   let execution;
   if (arraysEqual(arguments_, ["--validate-repository-scope"])) {
     execution = validateRepositoryScope(repositoryRoot, process.env);
-  } else if (arraysEqual(arguments_, ["--validate-client-evidence"])) {
-    execution = validateClientEvidence(repositoryRoot, process.env);
   } else if (arraysEqual(arguments_, ["--minimum-source"])) {
     execution = verifyMinimumSource();
   } else if (arraysEqual(arguments_, ["--minimum"])) {
@@ -1390,7 +1499,7 @@ if (isMain) {
     execution = verifyCurrent();
   } else {
     process.stderr.write(
-      "Usage: node scripts/verify-stage-4-2.mjs [--minimum|--minimum-source|--validate-client-evidence|--validate-repository-scope]\n",
+      "Usage: node scripts/verify-stage-4-2.mjs [--minimum|--minimum-source|--validate-repository-scope]\n",
     );
     process.exitCode = 2;
   }
