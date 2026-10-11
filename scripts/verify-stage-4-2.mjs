@@ -34,7 +34,11 @@ const priorClosureCommit = Object.freeze({
   commit: "92a6f5f80cad180ade918e968dd6060de4eb6315",
   subject: "test: close stage 4.2 acceptance",
 });
-const closureSubject = "test(caldav): add hermetic client profile acceptance";
+const clientProfileCommit = Object.freeze({
+  commit: "a92b74f4435d6f1c06af364c5107e090e980f46f",
+  subject: "test(caldav): add hermetic client profile acceptance",
+});
+const closureSubject = "test: diagnose resource-constrained stage 4.2 gates";
 
 export const STAGE42_RELIABILITY_TASK_COMMITS = Object.freeze([
   Object.freeze({
@@ -48,6 +52,7 @@ export const STAGE42_RELIABILITY_TASK_COMMITS = Object.freeze([
 ]);
 
 export const STAGE42_CHANGED_PATHS = Object.freeze([
+  "compose.compatibility.yaml",
   "package.json",
   "packages/testing/src/index.ts",
   "packages/testing/src/process/owned-process.ts",
@@ -160,8 +165,8 @@ function sorted(values) {
 }
 
 export function assertStage42CommitHistory(records) {
-  if (!Array.isArray(records) || records.length !== 4) {
-    fail("Stage 4.2 commit history must contain the reliability, closure, and client-profile commits.");
+  if (!Array.isArray(records) || records.length !== 5) {
+    fail("Stage 4.2 commit history must contain the reliability, closure, client-profile, and diagnostic-correction commits.");
   }
   for (let index = 0; index < STAGE42_RELIABILITY_TASK_COMMITS.length; index += 1) {
     const actual = records[index];
@@ -171,11 +176,16 @@ export function assertStage42CommitHistory(records) {
       || actual?.subject !== expected.subject
     ) fail("Stage 4.2 commit history does not match M4.2-T01 and M4.2-T02.");
   }
-  const priorClosure = records.at(-2);
+  const priorClosure = records.at(-3);
   if (
     priorClosure?.commit !== priorClosureCommit.commit
     || priorClosure?.subject !== priorClosureCommit.subject
   ) fail("Stage 4.2 prior closure commit is missing or changed.");
+  const clientProfile = records.at(-2);
+  if (
+    clientProfile?.commit !== clientProfileCommit.commit
+    || clientProfile?.subject !== clientProfileCommit.subject
+  ) fail("Stage 4.2 client-profile commit is missing or changed.");
   const closure = records.at(-1);
   if (
     typeof closure?.commit !== "string"
@@ -245,6 +255,32 @@ function assertionTestName(assertion) {
   return [...ancestors, assertion.title].join(" > ");
 }
 
+function vitestFailureClass(assertion) {
+  const messages = Array.isArray(assertion.failureMessages)
+    ? assertion.failureMessages.filter((message) => typeof message === "string")
+      .join("\n")
+    : "";
+  if (/(?:heap out of memory|out of memory|\bENOMEM\b|\bOOMKilled\b)/iu.test(messages)) {
+    return "oom";
+  }
+  if (/(?:OAuth live-provider worker|WORKER_COMMAND_FAILED|worker exited unexpectedly)/iu.test(messages)) {
+    return "worker";
+  }
+  if (/\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT)\b/iu.test(messages)) {
+    return "network";
+  }
+  if (/(?:timed out|timeout|TimeoutError)/iu.test(messages)) return "timeout";
+  return "assertion";
+}
+
+function vitestFailureDuration(assertion) {
+  return typeof assertion.duration === "number"
+    && Number.isFinite(assertion.duration)
+    && assertion.duration >= 0
+    ? `${Math.round(assertion.duration)}ms`
+    : "unknown";
+}
+
 async function failedVitestTupleSummary(evidence, root) {
   let report;
   try {
@@ -262,7 +298,11 @@ async function failedVitestTupleSummary(evidence, root) {
     const file = relative(root, result.name).replaceAll("\\", "/");
     return result.assertionResults.flatMap((assertion) => (
       assertion.status === "failed"
-        ? [`${file} :: ${assertionTestName(assertion)}`]
+        ? [
+            `${file} :: ${assertionTestName(assertion)} `
+              + `[class=${vitestFailureClass(assertion)}, `
+              + `duration=${vitestFailureDuration(assertion)}]`,
+          ]
         : []
     ));
   });
@@ -808,8 +848,9 @@ export async function runStage42Commands(commands, options = {}) {
       if (machineOutput === "" && typeof execution.stdout === "string") {
         machineOutput = execution.stdout;
       }
+      const durationMilliseconds = Date.now() - startedAt;
       commandEvidence.push(Object.freeze({
-        durationMilliseconds: Date.now() - startedAt,
+        durationMilliseconds,
         exitCode: execution.exitCode,
         label: command.label,
         signal: execution.signal,
@@ -822,6 +863,7 @@ export async function runStage42Commands(commands, options = {}) {
           : "";
         fail([
           `${command.label} failed with exit code ${exitCode}.`,
+          `Command duration: ${durationMilliseconds} ms.`,
           execution.signal === null ? "" : `Signal: ${execution.signal}.`,
           execution.stdout === "" ? "" : `stdout:\n${execution.stdout.trimEnd()}`,
           execution.stderr === "" ? "" : `stderr:\n${execution.stderr.trimEnd()}`,
@@ -1129,6 +1171,7 @@ async function validateRepositoryScope(root, environment) {
     commitHistory: [
       ...STAGE42_RELIABILITY_TASK_COMMITS,
       priorClosureCommit,
+      clientProfileCommit,
       commitHistory.at(-1),
     ],
     migrationIds: expectedMigrationIds,
@@ -1276,7 +1319,7 @@ export function minimumStage42Command(
     label: `Run Stage 4.2 clean-source verification on Node.js ${minimumNodeVersion}`,
     command: "docker",
     arguments: [
-      "run", "--rm", "--name", containerName,
+      "run", "--name", containerName,
       "--add-host", "host.docker.internal:host-gateway",
       "--volume", `${sourceDirectory}:/source:ro`,
       "--env", "NEXT_TELEMETRY_DISABLED=1",
@@ -1349,6 +1392,41 @@ function appendStage42CleanupError(primaryError, cleanupError) {
   );
 }
 
+function assertStage42MinimumContainerOom(
+  containerName,
+  inspection,
+  primaryError,
+) {
+  const diagnostics = inspection.cleanupDiagnostics ?? [];
+  const output = inspection.stdout.trim();
+  if (
+    inspection.exitCode === 0
+    && inspection.signal === null
+    && diagnostics.length === 0
+  ) {
+    if (output === "false") return;
+    if (output === "true") {
+      fail(
+        `Stage 4.2 minimum container ${containerName} was OOM-killed in the constrained two-gigabyte environment.`,
+        primaryError?.exitCode ?? 137,
+      );
+    }
+  }
+  if (
+    primaryError !== undefined
+    && inspection.exitCode === 1
+    && inspection.signal === null
+    && diagnostics.length === 0
+    && outputContainsAbsentContainer(inspection)
+  ) return;
+  fail([
+    `Stage 4.2 minimum container OOM state could not be inspected for ${containerName}.`,
+    inspection.stdout,
+    inspection.stderr,
+    ...diagnostics,
+  ].filter(Boolean).join("\n"), primaryError?.exitCode ?? 1);
+}
+
 export async function runStage42MinimumContainer(
   command,
   containerName,
@@ -1367,6 +1445,23 @@ export async function runStage42MinimumContainer(
     });
   } catch (error) {
     primaryError = error;
+  }
+
+  let oomInspection;
+  try {
+    oomInspection = await execute({
+      arguments: ["inspect", "--format", "{{.State.OOMKilled}}", containerName],
+      command: "docker",
+      cwd: root,
+      environment,
+    });
+    assertStage42MinimumContainerOom(
+      containerName,
+      oomInspection,
+      primaryError,
+    );
+  } catch (error) {
+    primaryError = appendStage42CleanupError(primaryError, error);
   }
 
   let removal;

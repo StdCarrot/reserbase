@@ -15,6 +15,11 @@ services:
 
   mysql:
     image: mysql:8.4
+    command:
+      - --performance-schema=OFF
+      - --innodb-buffer-pool-size=128M
+      - --innodb-log-buffer-size=8M
+      - --max-connections=64
     environment:
       MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
     ports:

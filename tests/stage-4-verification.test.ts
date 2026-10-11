@@ -903,6 +903,24 @@ describe("Stage 4.2 exit verification", () => {
     }
   }, 15_000);
 
+  test("keeps compatibility databases within the constrained verification budget", async () => {
+    const compose = await readFile(
+      resolve(repositoryRoot, "compose.compatibility.yaml"),
+      "utf8",
+    );
+
+    expect(compose).toContain([
+      "  mysql:",
+      "    image: mysql:8.4",
+      "    command:",
+      "      - --performance-schema=OFF",
+      "      - --innodb-buffer-pool-size=128M",
+      "      - --innodb-log-buffer-size=8M",
+      "      - --max-connections=64",
+      "    environment:",
+    ].join("\n"));
+  });
+
   test("runs the repository-owned CalDAV profile harness without external client modes", async () => {
     const manifest = JSON.parse(
       await readFile(resolve(repositoryRoot, "package.json"), "utf8"),
@@ -1672,14 +1690,19 @@ describe("Stage 4.2 exit verification", () => {
       commit: "92a6f5f80cad180ade918e968dd6060de4eb6315",
       subject: "test: close stage 4.2 acceptance",
     };
-    const closure = {
-      commit: "0123456789abcdef0123456789abcdef01234567",
+    const clientProfile = {
+      commit: "a92b74f4435d6f1c06af364c5107e090e980f46f",
       subject: "test(caldav): add hermetic client profile acceptance",
+    };
+    const correction = {
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      subject: "test: diagnose resource-constrained stage 4.2 gates",
     };
     const valid = [
       ...STAGE42_RELIABILITY_TASK_COMMITS,
       priorClosure,
-      closure,
+      clientProfile,
+      correction,
     ];
     expect(assertStage42CommitHistory(valid)).toEqual(valid);
     expect(() => assertStage42CommitHistory(valid.slice(0, -1)))
@@ -1699,6 +1722,7 @@ describe("Stage 4.2 exit verification", () => {
       "tests/stage-4-1-caldav-client-acceptance.mjs",
     );
     expect(STAGE42_CHANGED_PATHS).toEqual(expect.arrayContaining([
+      "compose.compatibility.yaml",
       "packages/testing/src/process/owned-process.ts",
       "packages/testing/src/stage-4-2/caldav-client-profiles.ts",
       "packages/testing/test/owned-process.test.ts",
@@ -1724,8 +1748,12 @@ describe("Stage 4.2 exit verification", () => {
           subject: "test: close stage 4.2 acceptance",
         },
         {
-          commit: "0123456789abcdef0123456789abcdef01234567",
+          commit: "a92b74f4435d6f1c06af364c5107e090e980f46f",
           subject: "test(caldav): add hermetic client profile acceptance",
+        },
+        {
+          commit: "0123456789abcdef0123456789abcdef01234567",
+          subject: "test: diagnose resource-constrained stage 4.2 gates",
         },
       ],
       migrationIds: stage41Expected.migrationIds,
@@ -2014,9 +2042,10 @@ describe("Stage 4.2 exit verification", () => {
     expect(minimum.arguments.join("\n")).not.toMatch(
       /client-evidence|RESERBASE_STAGE4_2_CLIENT_EVIDENCE/iu,
     );
+    expect(minimum.arguments).not.toContain("--rm");
   });
 
-  test("proves minimum container absence and preserves cleanup failures", async () => {
+  test("inspects minimum OOM state before proving exact container absence", async () => {
     const command = {
       arguments: ["run"],
       command: "docker",
@@ -2026,35 +2055,51 @@ describe("Stage 4.2 exit verification", () => {
     const result = (
       exitCode: number,
       stderr: string,
+      stdout = "",
       cleanupDiagnostics: readonly string[] = [],
     ) => ({
       cleanupDiagnostics,
       exitCode,
       signal: null,
       stderr,
-      stdout: "",
+      stdout,
     });
 
-    const alreadyAbsent = [
-      result(1, "Error response from daemon: No such container: stage42-test"),
-      result(1, "Error: No such object: stage42-test"),
-    ];
+    const successfulCalls: string[][] = [];
     await expect(runStage42MinimumContainer(command, "stage42-test", {
       dependencies: {
-        execute: async () => alreadyAbsent.shift()!,
+        execute: async ({ arguments: arguments_ }: { arguments: string[] }) => {
+          successfulCalls.push(arguments_);
+          if (arguments_.includes("{{.State.OOMKilled}}")) {
+            return result(0, "", "false\n");
+          }
+          if (arguments_[0] === "rm") return result(0, "");
+          return result(1, "Error: No such object: stage42-test");
+        },
         runCommands: async () => successfulGate,
       },
       environment: {},
       repositoryRoot,
     })).resolves.toBe(successfulGate);
+    expect(successfulCalls).toEqual([
+      ["inspect", "--format", "{{.State.OOMKilled}}", "stage42-test"],
+      ["rm", "--force", "stage42-test"],
+      ["container", "inspect", "stage42-test"],
+    ]);
 
-    const cleanupFailure = [
-      result(1, "permission denied by Docker daemon"),
-      result(0, ""),
-    ];
-    await expect(runStage42MinimumContainer(command, "stage42-test", {
+    const cleanupCalls: string[][] = [];
+    const cleanupFailure = await runStage42MinimumContainer(command, "stage42-test", {
       dependencies: {
-        execute: async () => cleanupFailure.shift()!,
+        execute: async ({ arguments: arguments_ }: { arguments: string[] }) => {
+          cleanupCalls.push(arguments_);
+          if (arguments_.includes("{{.State.OOMKilled}}")) {
+            return result(0, "", "false\n");
+          }
+          if (arguments_[0] === "rm") {
+            return result(1, "permission denied by Docker daemon");
+          }
+          return result(0, "");
+        },
         runCommands: async () => {
           throw Object.assign(new Error("primary minimum gate failure"), {
             exitCode: 9,
@@ -2063,10 +2108,95 @@ describe("Stage 4.2 exit verification", () => {
       },
       environment: {},
       repositoryRoot,
-    })).rejects.toMatchObject({
+    }).catch((error: unknown) => error);
+    expect(cleanupFailure).toMatchObject({
       exitCode: 9,
       message: expect.stringMatching(
         /primary minimum gate failure[\s\S]*(?:permission denied|remained)/iu,
+      ),
+    });
+    expect((cleanupFailure as Error).message).not.toMatch(/OOM-killed/iu);
+    expect(cleanupCalls[0]).toEqual([
+      "inspect", "--format", "{{.State.OOMKilled}}", "stage42-test",
+    ]);
+
+    const oomCalls: string[][] = [];
+    await expect(runStage42MinimumContainer(command, "stage42-test", {
+      dependencies: {
+        execute: async ({ arguments: arguments_ }: { arguments: string[] }) => {
+          oomCalls.push(arguments_);
+          if (arguments_.includes("{{.State.OOMKilled}}")) {
+            return result(0, "", "true\n");
+          }
+          if (arguments_[0] === "rm") return result(0, "");
+          return result(1, "Error: No such object: stage42-test");
+        },
+        runCommands: async () => {
+          throw Object.assign(new Error("minimum command exited with code 137"), {
+            exitCode: 137,
+          });
+        },
+      },
+      environment: {},
+      repositoryRoot,
+    })).rejects.toMatchObject({
+      exitCode: 137,
+      message: expect.stringMatching(
+        /minimum command exited with code 137[\s\S]*OOM-killed[\s\S]*two-gigabyte environment/iu,
+      ),
+    });
+    expect(oomCalls).toEqual([
+      ["inspect", "--format", "{{.State.OOMKilled}}", "stage42-test"],
+      ["rm", "--force", "stage42-test"],
+      ["container", "inspect", "stage42-test"],
+    ]);
+
+    const absentCalls: string[][] = [];
+    await expect(runStage42MinimumContainer(command, "stage42-test", {
+      dependencies: {
+        execute: async ({ arguments: arguments_ }: { arguments: string[] }) => {
+          absentCalls.push(arguments_);
+          return result(1, "Error: No such object: stage42-test");
+        },
+        runCommands: async () => {
+          throw Object.assign(new Error("minimum container launch failed"), {
+            exitCode: 125,
+          });
+        },
+      },
+      environment: {},
+      repositoryRoot,
+    })).rejects.toMatchObject({
+      exitCode: 125,
+      message: "minimum container launch failed",
+    });
+    expect(absentCalls).toEqual([
+      ["inspect", "--format", "{{.State.OOMKilled}}", "stage42-test"],
+      ["rm", "--force", "stage42-test"],
+      ["container", "inspect", "stage42-test"],
+    ]);
+
+    await expect(runStage42MinimumContainer(command, "stage42-test", {
+      dependencies: {
+        execute: async ({ arguments: arguments_ }: { arguments: string[] }) => {
+          if (arguments_.includes("{{.State.OOMKilled}}")) {
+            return result(1, "permission denied while inspecting OOM state");
+          }
+          if (arguments_[0] === "rm") return result(0, "");
+          return result(1, "Error: No such object: stage42-test");
+        },
+        runCommands: async () => {
+          throw Object.assign(new Error("minimum gate failed first"), {
+            exitCode: 17,
+          });
+        },
+      },
+      environment: {},
+      repositoryRoot,
+    })).rejects.toMatchObject({
+      exitCode: 17,
+      message: expect.stringMatching(
+        /minimum gate failed first[\s\S]*OOM state could not be inspected[\s\S]*permission denied/iu,
       ),
     });
   });
@@ -2119,7 +2249,7 @@ describe("Stage 4.2 exit verification", () => {
     })).rejects.toThrow(/cleanup|listener|occupied/iu);
   });
 
-  test("reports failed Vitest tuples before temporary evidence is removed", async () => {
+  test("reports secret-safe Vitest failure classes and durations before cleanup", async () => {
     const fixtureRoot = await mkdtemp(join(
       tmpdir(),
       "reserbase-stage-4-2-vitest-failure-",
@@ -2133,12 +2263,43 @@ describe("Stage 4.2 exit verification", () => {
     await writeFile(reportPath, JSON.stringify({
       success: false,
       testResults: [{
-        assertionResults: [{
-          ancestorTitles: ["owned process lifecycle"],
-          failureMessages: ["sensitive assertion detail"],
-          status: "failed",
-          title: "closes the exact process group",
-        }],
+        assertionResults: [
+          {
+            ancestorTitles: ["owned process lifecycle"],
+            duration: 60_000.6,
+            failureMessages: ["Test timed out in 60000ms. credential-marker"],
+            status: "failed",
+            title: "times out",
+          },
+          {
+            ancestorTitles: ["owned process lifecycle"],
+            duration: 13.1,
+            failureMessages: ["connect ECONNREFUSED 127.0.0.1:1 credential-marker"],
+            status: "failed",
+            title: "loses a database connection",
+          },
+          {
+            ancestorTitles: ["owned process lifecycle"],
+            duration: 20_001,
+            failureMessages: ["OAuth live-provider worker command timed out credential-marker"],
+            status: "failed",
+            title: "loses a worker",
+          },
+          {
+            ancestorTitles: ["owned process lifecycle"],
+            duration: 42,
+            failureMessages: ["JavaScript heap out of memory credential-marker"],
+            status: "failed",
+            title: "exhausts memory",
+          },
+          {
+            ancestorTitles: ["owned process lifecycle"],
+            duration: 7,
+            failureMessages: ["expected true to be false credential-marker"],
+            status: "failed",
+            title: "fails an assertion",
+          },
+        ],
         name: resolve(
           repositoryRoot,
           "packages/testing/test/owned-process.test.ts",
@@ -2171,12 +2332,16 @@ describe("Stage 4.2 exit verification", () => {
       }).catch((error: unknown) => error);
 
       expect(failure).toBeInstanceOf(Error);
-      expect((failure as Error).message).toMatch(
-        /packages\/testing\/test\/owned-process\.test\.ts[\s\S]+owned process lifecycle > closes the exact process group/iu,
-      );
-      expect((failure as Error).message).not.toContain(
-        "sensitive assertion detail",
-      );
+      const message = (failure as Error).message;
+      expect(message).toMatch(/Command duration: [0-9]+ ms\./u);
+      expect(message).toMatch(/owned process lifecycle > times out \[class=timeout, duration=60001ms\]/u);
+      expect(message).toMatch(/loses a database connection \[class=network, duration=13ms\]/u);
+      expect(message).toMatch(/loses a worker \[class=worker, duration=20001ms\]/u);
+      expect(message).toMatch(/exhausts memory \[class=oom, duration=42ms\]/u);
+      expect(message).toMatch(/fails an assertion \[class=assertion, duration=7ms\]/u);
+      expect(message).not.toContain("credential-marker");
+      expect(message).not.toContain("ECONNREFUSED");
+      expect(message).not.toContain("heap out of memory");
     } finally {
       await rm(fixtureRoot, { force: true, recursive: true });
     }
