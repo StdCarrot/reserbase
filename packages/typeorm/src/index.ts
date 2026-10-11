@@ -17,6 +17,12 @@ export {
   outboxAttemptEntityName,
   type OutboxRecordRow,
   type OutboxAttemptRow,
+  notificationTemplateBaseTableName,
+  notificationTemplateEntityName,
+  type NotificationTemplateRow,
+  notificationDeliveryBaseTableName,
+  notificationDeliveryEntityName,
+  type NotificationDeliveryRow,
   MAX_SYSTEM_OPERATION_OUTCOME_LENGTH,
   systemAuditEntryBaseTableName,
   systemAuditEntryEntityName,
@@ -26,6 +32,10 @@ export {
   type SystemIdempotencyRecordRow,
 } from "./entities/index.js";
 export { createTypeOrmOutboxRepository } from "./repositories/outbox-repository.js";
+export {
+  createTypeOrmNotificationRepository,
+  type TypeOrmNotificationRepository,
+} from "./repositories/notification-repository.js";
 export {
   createTypeOrmMaintenanceJobRepository,
   type TypeOrmMaintenanceJobRepositoryOptions,

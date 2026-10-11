@@ -95,7 +95,9 @@ describe("Next.js adapter construction", () => {
       { method: "OPTIONS", status: 204 },
     ] as const;
 
-    expectTypeOf(next).toMatchTypeOf<NextReserbaseInstance>();
+    expectTypeOf(next).toMatchTypeOf<NextReserbaseInstance<
+      typeof server.dataSource
+    >>();
     expect(next.server).toBe(server);
     expect(Object.isFrozen(next)).toBe(true);
 

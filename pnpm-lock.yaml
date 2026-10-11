@@ -465,7 +465,15 @@ importers:
         specifier: 'catalog:'
         version: 19.2.0(react@19.2.0)
 
-  packages/notifications: {}
+  packages/notifications:
+    dependencies:
+      '@reserbase/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.1
 
   packages/payments: {}
 

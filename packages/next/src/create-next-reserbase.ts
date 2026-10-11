@@ -1,5 +1,6 @@
 import type {
   PublicMountPaths,
+  ReserbaseDataSource,
   ReserbaseServerInstance,
 } from "@reserbase/server";
 import type { NextRequestContextConfig } from "./request-context.js";
@@ -12,13 +13,17 @@ import { createNextAuthRouteHandlers } from "./auth-route-handlers.js";
 
 export type { RouteHandler } from "./route-handlers.js";
 
-export interface NextReserbaseConfig {
-  readonly server: ReserbaseServerInstance;
+export interface NextReserbaseConfig<
+  TDataSource extends ReserbaseDataSource = ReserbaseDataSource,
+> {
+  readonly server: ReserbaseServerInstance<TDataSource>;
   readonly requestContext?: NextRequestContextConfig;
 }
 
-export interface NextReserbaseInstance {
-  readonly server: ReserbaseServerInstance;
+export interface NextReserbaseInstance<
+  TDataSource extends ReserbaseDataSource = ReserbaseDataSource,
+> {
+  readonly server: ReserbaseServerInstance<TDataSource>;
   readonly publicMountPaths: PublicMountPaths;
   readonly GET: RouteHandler;
   readonly POST: RouteHandler;
@@ -35,9 +40,11 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-export function createNextReserbase(
-  config: NextReserbaseConfig,
-): NextReserbaseInstance {
+export function createNextReserbase<
+  TDataSource extends ReserbaseDataSource,
+>(
+  config: NextReserbaseConfig<TDataSource>,
+): NextReserbaseInstance<TDataSource> {
   if (
     !isObject(config)
     || !isObject(config.server)

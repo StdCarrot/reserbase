@@ -3,6 +3,7 @@ import type {
   NextProxy,
   NextRequest,
 } from "next/server.js";
+import type { ReserbaseDataSource } from "@reserbase/server";
 
 import type { NextReserbaseInstance } from "./create-next-reserbase.js";
 
@@ -12,8 +13,10 @@ function isDavPath(pathname: string, caldavPath: string) {
   return pathname === caldavPath || pathname.startsWith(`${caldavPath}/`);
 }
 
-export function composeReserbaseProxy(
-  next: NextReserbaseInstance,
+export function composeReserbaseProxy<
+  TDataSource extends ReserbaseDataSource,
+>(
+  next: NextReserbaseInstance<TDataSource>,
   existingProxy?: NextProxy,
 ): NextProxy {
   const server = next.server;

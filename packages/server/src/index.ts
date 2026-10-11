@@ -29,6 +29,7 @@ export * from "./jobs/handlers/expired-hold-cleanup.js";
 export * from "./jobs/handlers/occurrence-template-materialization.js";
 export * from "./jobs/handlers/calendar-sync-cleanup.js";
 export * from "./jobs/handlers/audit-retention-maintenance.js";
+export * from "./jobs/handlers/booking-domain-delivery.js";
 export * from "./operations/core-operation-catalog.js";
 export * from "./operations/core-operation-services.js";
 export * from "./operations/catalog-service.js";

@@ -17,6 +17,8 @@ import { createIdempotencyRecordEntity } from "./idempotency-record.js";
 import { createInventoryGuardEntity } from "./inventory-guard.js";
 import { createMembershipScopeAssignmentEntity } from "./membership-scope-assignment.js";
 import { createMembershipEntity } from "./membership.js";
+import { createNotificationDeliveryEntity } from "./notification-delivery.js";
+import { createNotificationTemplateEntity } from "./notification-template.js";
 import { createOccurrenceEntity } from "./occurrence.js";
 import { createOccurrenceTemplateEntity } from "./occurrence-template.js";
 import { createOccurrenceTemplateMaterializationEntity } from "./occurrence-template-materialization.js";
@@ -55,6 +57,8 @@ export type { ResourceRecord } from "./resource.js";
 export type { ServiceOfferingRecord } from "./service-offering.js";
 export { occurrenceTemplateBaseTableName, occurrenceTemplateEntityName, type OccurrenceTemplateRecord } from "./occurrence-template.js";
 export { occurrenceTemplateMaterializationBaseTableName, occurrenceTemplateMaterializationEntityName, type OccurrenceTemplateMaterializationRecord } from "./occurrence-template-materialization.js";
+export { notificationTemplateBaseTableName, notificationTemplateEntityName, type NotificationTemplateRow } from "./notification-template.js";
+export { notificationDeliveryBaseTableName, notificationDeliveryEntityName, type NotificationDeliveryRow } from "./notification-delivery.js";
 export {
   outboxRecordBaseTableName,
   outboxRecordEntityName,
@@ -175,6 +179,8 @@ export function createReserbaseEntities(
     createCalendarSyncChangeEntity(namespace),
     createOutboxRecordEntity(namespace),
     createOutboxAttemptEntity(namespace),
+    createNotificationTemplateEntity(namespace),
+    createNotificationDeliveryEntity(namespace),
   ];
 
   Object.freeze(entities);

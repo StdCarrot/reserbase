@@ -1,12 +1,17 @@
-import type { ReserbaseServerInstance } from "@reserbase/server";
+import type {
+  ReserbaseDataSource,
+  ReserbaseServerInstance,
+} from "@reserbase/server";
 
 import type {
   NextRouteHandlers,
   RouteHandler,
 } from "./route-handlers.js";
 
-export function createNextAuthRouteHandlers(
-  server: ReserbaseServerInstance,
+export function createNextAuthRouteHandlers<
+  TDataSource extends ReserbaseDataSource,
+>(
+  server: ReserbaseServerInstance<TDataSource>,
 ): NextRouteHandlers {
   if (
     typeof server !== "object"

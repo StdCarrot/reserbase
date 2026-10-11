@@ -1,4 +1,7 @@
-import type { ReserbaseServerInstance } from "@reserbase/server";
+import type {
+  ReserbaseDataSource,
+  ReserbaseServerInstance,
+} from "@reserbase/server";
 
 import {
   NextRequestBoundaryError,
@@ -33,8 +36,10 @@ function boundaryError(error: NextRequestBoundaryError) {
   });
 }
 
-export function createNextRouteHandlers(input: Readonly<{
-  server: ReserbaseServerInstance;
+export function createNextRouteHandlers<
+  TDataSource extends ReserbaseDataSource,
+>(input: Readonly<{
+  server: ReserbaseServerInstance<TDataSource>;
   requestContext?: NextRequestContextConfig;
 }>): NextRouteHandlers {
   const contextConfig = resolveNextRequestContextConfig(input.requestContext);

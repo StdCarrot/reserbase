@@ -542,6 +542,7 @@ describe("tenancy entity schemas", () => {
       "0000000000016",
       "0000000000017",
       "0000000000018",
+      "0000000000019",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -561,6 +562,7 @@ describe("tenancy entity schemas", () => {
       "0000000000016",
       "0000000000017",
       "0000000000018",
+      "0000000000019",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -581,6 +583,7 @@ describe("tenancy entity schemas", () => {
       "0000000000016",
       "0000000000017",
       "0000000000018",
+      "0000000000019",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const namespace = createDatabaseNamespace(config);
@@ -588,15 +591,15 @@ describe("tenancy entity schemas", () => {
     const names = migrations.map(migrationVersion);
 
     expect(names).toEqual(expectedOrder);
-    const OutboxMigration = migrations.at(-1)!;
-    const migration = new OutboxMigration();
-    expect(OutboxMigration.name).toBe(
-      "Outbox0000000000018",
+    const NotificationsMigration = migrations.at(-1)!;
+    const migration = new NotificationsMigration();
+    expect(NotificationsMigration.name).toBe(
+      "Notifications0000000000019",
     );
     expect(migration.name).toBe(
-      `ReserbaseOutbox_${
+      `ReserbaseNotifications_${
         databaseNamespaceFingerprint(namespace)
-      }_0000000000018`,
+      }_0000000000019`,
     );
   });
 
@@ -751,6 +754,7 @@ describe("tenancy entity schemas", () => {
         "0000000000016",
         "0000000000017",
         "0000000000018",
+        "0000000000019",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -1201,6 +1205,17 @@ describe("tenancy entity schemas", () => {
         dataSource,
         "tenant_external_identity",
       )).toEqual([["principal_id"]]);
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterNotificationsDown = await sqliteTableNames(dataSource);
+      for (const tableName of [
+        "tenant_notification_template",
+        "tenant_notification_delivery",
+      ]) {
+        expect(tablesAfterNotificationsDown).not.toContain(tableName);
+      }
+      expect(tablesAfterNotificationsDown).toContain("tenant_outbox_record");
 
       await dataSource.undoLastMigration();
 

@@ -237,6 +237,7 @@ describe.each([
   ["@reserbase/server", "packages/server"],
   ["@reserbase/next", "packages/next"],
   ["@reserbase/auth", "packages/auth"],
+  ["@reserbase/notifications", "packages/notifications"],
 ])("%s package archive", (packageName, directory) => {
   test("dry-run archive contains only usable build output", async () => {
     const packageRoot = resolve(repositoryRoot, directory);
