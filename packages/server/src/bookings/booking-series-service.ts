@@ -23,6 +23,7 @@ import {
   createTypeOrmBookingCommandSourceRepository,
   createTypeOrmBookingSeriesRepository,
   createTypeOrmIdempotencyRepository,
+  createTypeOrmOutboxRepository,
   prepareTypeOrmBookingSeriesCreate,
   readDatabaseTime,
   retryInventoryTransaction,
@@ -526,6 +527,22 @@ export function createBookingSeriesService(config: Readonly<{
             recurrenceIdsDigest: digestValue(persisted.recurrenceIds),
           },
         }));
+        await createTypeOrmOutboxRepository(dataSource, manager).append({
+          schemaVersion: 1,
+          eventId: plan.auditEntryId,
+          eventType: plan.action,
+          scope: { kind: "ORGANIZATION", organizationId: context.organizationId },
+          aggregate: { type: "booking_series", id: persisted.bookingSeriesId },
+          payload: {
+            resultingBookingSeriesId: persisted.bookingSeriesId,
+            bookingCount: persisted.bookingIds.length,
+            bookingIdsDigest: digestValue(persisted.bookingIds),
+            recurrenceCount: persisted.recurrenceIds.length,
+            recurrenceIdsDigest: digestValue(persisted.recurrenceIds),
+          },
+          jobId: "delivery.booking-domain-event",
+          attemptLimit: 8,
+        });
         if (plan.occurrenceAudit !== undefined) {
           await audit.append(context, createAuditAppendInput({
             auditEntryId: plan.occurrenceAudit.auditEntryId,

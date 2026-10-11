@@ -1310,6 +1310,17 @@ describe("atomic booking series persistence", () => {
       .count()).resolves.toBe(1);
     await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
       .count()).resolves.toBe(1);
+    const outbox = await fixture.dataSource.getRepository("ReserbaseOutboxRecord").find();
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]).toMatchObject({
+      eventId: input.auditEntryId,
+      eventType: "booking_series.created",
+      state: "AVAILABLE",
+    });
+    const payload = JSON.parse(String(outbox[0]!.payload)) as Record<string, unknown>;
+    expect(payload).toMatchObject({ bookingCount: 3, recurrenceCount: 3 });
+    expect(payload).not.toHaveProperty("bookingIds");
+    expect(payload).not.toHaveProperty("recurrenceIds");
   });
 
   test("plans and locks automatic assignments before writing the series", async () => {
@@ -1871,6 +1882,27 @@ describe("atomic booking series persistence", () => {
       .count()).resolves.toBe(1);
     await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord")
       .count()).resolves.toBe(1);
+    await expect(fixture.dataSource.getRepository("ReserbaseOutboxRecord")
+      .countBy({ eventId: input.auditEntryId })).resolves.toBe(1);
+    await expect(service.create(fixture.activeContext, input)).resolves
+      .toMatchObject({ category: "CREATED" });
+    await expect(fixture.dataSource.getRepository("ReserbaseOutboxRecord")
+      .countBy({ eventId: input.auditEntryId })).resolves.toBe(1);
+  });
+
+  test("rolls back a series outbox fragment with the surrounding transaction", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-outbox-rollback", 1);
+    const input = createInput(plan, ["occurrence-1"]);
+    const service = serviceFactory()({
+      dataSource: fixture.dataSource,
+      async transactionProbe() { throw new Error("series rollback probe"); },
+    });
+    await expect(service.create(fixture.activeContext, input)).rejects.toThrow("series rollback probe");
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingSeries").count()).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry").count()).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord").count()).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseOutboxRecord").countBy({ eventId: input.auditEntryId })).resolves.toBe(0);
   });
 
   test("replaces one occurrence booking and inventory without rewriting neighbors", async () => {
@@ -3572,5 +3604,27 @@ describe("atomic booking series persistence", () => {
       "booking_series.whole.edited",
     ]));
     expect(audits).toHaveLength(6);
+    const outbox = await fixture.dataSource.getRepository("ReserbaseOutboxRecord")
+      .find({ order: { eventType: "ASC" } });
+    expect(outbox.map(({ eventType, aggregateId }) => ({ eventType, aggregateId })))
+      .toEqual([
+        { eventType: "booking_series.created", aggregateId: plan.bookingSeriesId },
+        { eventType: "booking_series.forward.edited", aggregateId: "series-edits-forward" },
+        { eventType: "booking_series.occurrence.edited", aggregateId: plan.bookingSeriesId },
+        { eventType: "booking_series.whole.edited", aggregateId: "series-edits-forward" },
+      ]);
+    for (const row of outbox) {
+      const payload = JSON.parse(row.payload) as Record<string, unknown>;
+      expect(Object.keys(payload).sort()).toEqual([
+        "bookingCount",
+        "bookingIdsDigest",
+        "recurrenceCount",
+        "recurrenceIdsDigest",
+        "resultingBookingSeriesId",
+      ]);
+      expect(payload.bookingIdsDigest).toMatch(/^[a-f0-9]{64}$/);
+      expect(payload.recurrenceIdsDigest).toMatch(/^[a-f0-9]{64}$/);
+      expect(row.payload.length).toBeLessThan(1_024);
+    }
   });
 });

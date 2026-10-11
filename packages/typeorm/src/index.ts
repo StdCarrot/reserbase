@@ -11,6 +11,12 @@ export {
   calendarSyncChangeEntityName,
   type CalendarObjectRecord,
   type CalendarSyncChangeRecord,
+  outboxRecordBaseTableName,
+  outboxRecordEntityName,
+  outboxAttemptBaseTableName,
+  outboxAttemptEntityName,
+  type OutboxRecordRow,
+  type OutboxAttemptRow,
   MAX_SYSTEM_OPERATION_OUTCOME_LENGTH,
   systemAuditEntryBaseTableName,
   systemAuditEntryEntityName,
@@ -19,6 +25,12 @@ export {
   type SystemAuditEntryRecord,
   type SystemIdempotencyRecordRow,
 } from "./entities/index.js";
+export { createTypeOrmOutboxRepository } from "./repositories/outbox-repository.js";
+export {
+  createTypeOrmMaintenanceJobRepository,
+  type TypeOrmMaintenanceJobRepositoryOptions,
+} from "./repositories/maintenance-job-repository.js";
+export { createTypeOrmOccurrenceTemplateRepository } from "./repositories/occurrence-template-repository.js";
 export {
   createTypeOrmCalendarRepository,
   type CalendarRepositoryObject,

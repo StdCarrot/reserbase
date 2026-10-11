@@ -14,7 +14,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node ../../scripts/write-source-digest.mjs .",
     "test": "tsc -p tsconfig.test.json --noEmit && vitest run --config ../../vitest.config.ts --project unit packages/core/test",
     "test:integration": "vitest run --config ../../vitest.config.ts --project integration packages/core/test --passWithNoTests",
     "typecheck": "tsc -p tsconfig.json --noEmit"

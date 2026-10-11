@@ -19,6 +19,7 @@ import { createMysqlProtocolConfigurationMigration } from "./mysql/0000000000014
 import { createMysqlExchangeCredentialsMigration } from "./mysql/0000000000015-exchange-credentials.js";
 import { createMysqlCalendarProjectionMigration } from "./mysql/0000000000016-calendar-projection.js";
 import { createMysqlExternalIdentityIssuerMigration } from "./mysql/0000000000017-external-identity-issuer.js";
+import { createMysqlOutboxMigration } from "./mysql/0000000000018-outbox.js";
 import { createPostgresCompatibilityProofMigration } from "./postgres/0000000000001-compatibility-proof.js";
 import { createPostgresTenancyCatalogMigration } from "./postgres/0000000000003-tenancy-catalog.js";
 import { createPostgresAuditIdempotencyMigration } from "./postgres/0000000000004-audit-idempotency.js";
@@ -35,6 +36,7 @@ import { createPostgresProtocolConfigurationMigration } from "./postgres/0000000
 import { createPostgresExchangeCredentialsMigration } from "./postgres/0000000000015-exchange-credentials.js";
 import { createPostgresCalendarProjectionMigration } from "./postgres/0000000000016-calendar-projection.js";
 import { createPostgresExternalIdentityIssuerMigration } from "./postgres/0000000000017-external-identity-issuer.js";
+import { createPostgresOutboxMigration } from "./postgres/0000000000018-outbox.js";
 import { createSqliteCompatibilityProofMigration } from "./sqlite/0000000000001-compatibility-proof.js";
 import { createSqliteProtocolRecordMigration } from "./sqlite/0000000000002-protocol-record.js";
 import { createSqliteTenancyCatalogMigration } from "./sqlite/0000000000003-tenancy-catalog.js";
@@ -52,6 +54,7 @@ import { createSqliteProtocolConfigurationMigration } from "./sqlite/00000000000
 import { createSqliteExchangeCredentialsMigration } from "./sqlite/0000000000015-exchange-credentials.js";
 import { createSqliteCalendarProjectionMigration } from "./sqlite/0000000000016-calendar-projection.js";
 import { createSqliteExternalIdentityIssuerMigration } from "./sqlite/0000000000017-external-identity-issuer.js";
+import { createSqliteOutboxMigration } from "./sqlite/0000000000018-outbox.js";
 
 export function createReserbaseMigrations(
   namespace: DatabaseNamespace,
@@ -75,6 +78,7 @@ export function createReserbaseMigrations(
         createPostgresExchangeCredentialsMigration(validatedNamespace),
         createPostgresCalendarProjectionMigration(validatedNamespace),
         createPostgresExternalIdentityIssuerMigration(validatedNamespace),
+        createPostgresOutboxMigration(validatedNamespace),
       ]
     : validatedNamespace.dialect === "mysql"
       ? [
@@ -94,6 +98,7 @@ export function createReserbaseMigrations(
           createMysqlExchangeCredentialsMigration(validatedNamespace),
           createMysqlCalendarProjectionMigration(validatedNamespace),
           createMysqlExternalIdentityIssuerMigration(validatedNamespace),
+          createMysqlOutboxMigration(validatedNamespace),
         ]
       : [
           createSqliteCompatibilityProofMigration(validatedNamespace),
@@ -113,6 +118,7 @@ export function createReserbaseMigrations(
           createSqliteExchangeCredentialsMigration(validatedNamespace),
           createSqliteCalendarProjectionMigration(validatedNamespace),
           createSqliteExternalIdentityIssuerMigration(validatedNamespace),
+          createSqliteOutboxMigration(validatedNamespace),
         ];
 
   Object.freeze(migrations);

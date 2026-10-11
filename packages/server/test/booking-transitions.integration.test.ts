@@ -90,6 +90,15 @@ type BookingService = Readonly<{
   }>): Promise<StoredOutcome>;
 }>;
 
+type BookingServiceFactoryConfig = Readonly<{
+  dataSource: DataSource;
+  retryOptions?: typeormAdapter.InventoryRetryOptions;
+  transactionProbe?: (input: Readonly<{
+    attempt: number;
+    phase: "BEFORE_COMMIT";
+  }>) => Promise<void>;
+}>;
+
 const openDataSources = new Set<DataSource>();
 
 afterEach(async () => {
@@ -244,13 +253,13 @@ function schedule() {
   });
 }
 
-function serviceFactory(): (input: Readonly<{ dataSource: DataSource }>) => BookingService {
+function serviceFactory(): (input: BookingServiceFactoryConfig) => BookingService {
   const factory = (server as unknown as Record<string, unknown>)
     .createBookingService;
   if (typeof factory !== "function") {
     throw new TypeError("createBookingService export is missing.");
   }
-  return factory as (input: Readonly<{ dataSource: DataSource }>) => BookingService;
+  return factory as (input: BookingServiceFactoryConfig) => BookingService;
 }
 
 function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
@@ -587,6 +596,62 @@ describe("transactional booking transitions", () => {
         organizationId: "organization-a",
         occurrenceId: "occurrence-one",
       })).resolves.toMatchObject({ reservedQuantity: 2 });
+    const outbox = await fixture.dataSource.getRepository("ReserbaseOutboxRecord").find();
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]).toMatchObject({
+      eventType: "booking.created",
+      jobId: "delivery.booking-domain-event",
+      organizationId: "organization-a",
+      state: "AVAILABLE",
+    });
+  });
+
+  test("rolls back a booking outbox fragment with the surrounding transaction", async () => {
+    const fixture = await createFixture();
+    const service = serviceFactory()({
+      dataSource: fixture.dataSource,
+      async transactionProbe() { throw new Error("booking rollback probe"); },
+    });
+    const input = {
+      auditEntryId: "audit-booking-outbox-rollback",
+      booking: booking("booking-outbox-rollback"),
+      idempotencyKey: "booking-outbox-rollback",
+    } as const;
+    await expect(service.create(fixture.customer, input)).rejects.toThrow("booking rollback probe");
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking").countBy({ bookingId: "booking-outbox-rollback" })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseAuditEntry").countBy({ auditEntryId: input.auditEntryId })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseIdempotencyRecord").countBy({ operation: "booking.create", organizationId: "organization-a" })).resolves.toBe(0);
+    await expect(fixture.dataSource.getRepository("ReserbaseOutboxRecord").countBy({ eventId: input.auditEntryId })).resolves.toBe(0);
+  });
+
+  test("retries a booking transaction with one stable outbox event and preserves it on replay", async () => {
+    const fixture = await createFixture();
+    let probes = 0;
+    const service = serviceFactory()({
+      dataSource: fixture.dataSource,
+      retryOptions: {
+        baseDelayMilliseconds: 0,
+        delay: async () => undefined,
+        random: () => 0,
+      },
+      async transactionProbe({ attempt }) {
+        probes += 1;
+        if (attempt === 1) {
+          throw Object.assign(new Error("serialization failure"), { code: "40001" });
+        }
+      },
+    });
+    const input = {
+      auditEntryId: "audit-booking-outbox-retry",
+      booking: booking("booking-outbox-retry"),
+      idempotencyKey: "booking-outbox-retry",
+    } as const;
+    const created = await service.create(fixture.customer, input);
+    expect(probes).toBe(2);
+    await expect(service.create(fixture.customer, input)).resolves.toEqual(created);
+    await expect(fixture.dataSource.getRepository("ReserbaseOutboxRecord").findBy({ eventId: input.auditEntryId })).resolves.toEqual([
+      expect.objectContaining({ eventId: input.auditEntryId, aggregateId: "booking-outbox-retry", eventType: "booking.created" }),
+    ]);
   });
 
   test("rejects, completes, and marks no-show through domain transitions", async () => {

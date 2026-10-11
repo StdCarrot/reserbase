@@ -1,6 +1,9 @@
 import type { DataSource, EntityManager } from "typeorm";
 
-type TransactionIsolation = "REPEATABLE READ" | "SERIALIZABLE";
+type TransactionIsolation =
+  | "READ COMMITTED"
+  | "REPEATABLE READ"
+  | "SERIALIZABLE";
 
 const sqliteTransactionTails = new WeakMap<DataSource, Promise<void>>();
 

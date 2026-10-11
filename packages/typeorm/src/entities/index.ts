@@ -18,8 +18,12 @@ import { createInventoryGuardEntity } from "./inventory-guard.js";
 import { createMembershipScopeAssignmentEntity } from "./membership-scope-assignment.js";
 import { createMembershipEntity } from "./membership.js";
 import { createOccurrenceEntity } from "./occurrence.js";
+import { createOccurrenceTemplateEntity } from "./occurrence-template.js";
+import { createOccurrenceTemplateMaterializationEntity } from "./occurrence-template-materialization.js";
 import { createOAuthClientEntity } from "./oauth-client.js";
 import { createOAuthSigningKeyEntity } from "./oauth-signing-key.js";
+import { createOutboxAttemptEntity } from "./outbox-attempt.js";
+import { createOutboxRecordEntity } from "./outbox-record.js";
 import { createOfferingAssignmentPolicyEntity } from "./offering-assignment-policy.js";
 import { createOrganizationEntity } from "./organization.js";
 import { createPolicyAssignmentEntity } from "./policy-assignment.js";
@@ -49,6 +53,19 @@ import type { DatabaseNamespace } from "../namespace.js";
 
 export type { ResourceRecord } from "./resource.js";
 export type { ServiceOfferingRecord } from "./service-offering.js";
+export { occurrenceTemplateBaseTableName, occurrenceTemplateEntityName, type OccurrenceTemplateRecord } from "./occurrence-template.js";
+export { occurrenceTemplateMaterializationBaseTableName, occurrenceTemplateMaterializationEntityName, type OccurrenceTemplateMaterializationRecord } from "./occurrence-template-materialization.js";
+export {
+  outboxRecordBaseTableName,
+  outboxRecordEntityName,
+  MAX_OUTBOX_PAYLOAD_BYTES,
+  type OutboxRecordRow,
+} from "./outbox-record.js";
+export {
+  outboxAttemptBaseTableName,
+  outboxAttemptEntityName,
+  type OutboxAttemptRow,
+} from "./outbox-attempt.js";
 export {
   calendarObjectBaseTableName,
   calendarObjectEntityName,
@@ -136,6 +153,8 @@ export function createReserbaseEntities(
     createBookingAllocationEntity(namespace),
     createInventoryGuardEntity(namespace),
     createOccurrenceEntity(namespace),
+    createOccurrenceTemplateEntity(namespace),
+    createOccurrenceTemplateMaterializationEntity(namespace),
     createResourceRequirementEntity(namespace),
     createResourceRequirementEligibilityEntity(namespace),
     createOfferingAssignmentPolicyEntity(namespace),
@@ -154,6 +173,8 @@ export function createReserbaseEntities(
     createApplicationPasswordEntity(namespace),
     createCalendarObjectEntity(namespace),
     createCalendarSyncChangeEntity(namespace),
+    createOutboxRecordEntity(namespace),
+    createOutboxAttemptEntity(namespace),
   ];
 
   Object.freeze(entities);

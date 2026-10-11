@@ -28,6 +28,18 @@ import {
 } from "@reserbase/caldav";
 import { createCalDavBookingAdapter } from "./caldav/caldav-booking-adapter.js";
 import { hashRateLimitKey } from "./http/rate-limit.js";
+import {
+  createBoundedJobExecution,
+  type BoundedJobExecution,
+  type BoundedJobRunInput,
+  type BoundedJobRunResult,
+  validateBoundedJobRunInput,
+} from "./jobs/job-execution.js";
+import {
+  absoluteJobDeadline,
+  createAbsoluteJobDeadline,
+  raceWithAbsoluteJobDeadline,
+} from "./jobs/job-deadline.js";
 
 export interface ReserbaseServerInstance<
   TDataSource extends ReserbaseDataSource = ReserbaseDataSource,
@@ -42,6 +54,7 @@ export interface ReserbaseServerInstance<
   readonly credentialExchangeRoutes?: CredentialExchangeRoutes;
   readonly authInteractionRoutes?: AuthInteractionRoutes;
   readonly caldavRoutes?: DavRouter;
+  readonly jobExecution?: BoundedJobExecution;
   handle(request: Request): Promise<Response>;
 }
 
@@ -105,6 +118,46 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     store: config.rateLimit.store
       ?? createTypeOrmRateLimitRepository(config.dataSource as never),
   } as const;
+  const jobExecution: BoundedJobExecution | undefined = config.jobExecution === undefined
+    ? undefined
+      : Object.freeze({
+        async runOnce(input: BoundedJobRunInput): Promise<BoundedJobRunResult> {
+          const validatedInput = validateBoundedJobRunInput(input);
+          const deadlineAtMilliseconds = createAbsoluteJobDeadline(
+            validatedInput.deadlineMilliseconds,
+          );
+          await raceWithAbsoluteJobDeadline(
+            () => initializeDataSource(),
+            deadlineAtMilliseconds,
+          );
+          if (validatedInput.kind === "MAINTENANCE") {
+            const factory = config.jobExecution!.maintenanceStore;
+            if (factory === undefined) {
+              throw new TypeError("Maintenance job execution is not configured.");
+            }
+            const maintenanceStore = await raceWithAbsoluteJobDeadline(
+              () => factory(config.dataSource),
+              deadlineAtMilliseconds,
+            );
+            return createBoundedJobExecution({
+              [absoluteJobDeadline]: deadlineAtMilliseconds,
+              maintenanceStore,
+            }).runOnce(validatedInput);
+          }
+          const delivery = config.jobExecution!.delivery;
+          if (delivery === undefined) {
+            throw new TypeError("Delivery outbox execution is not configured.");
+          }
+          const outboxStore = await raceWithAbsoluteJobDeadline(
+            () => delivery.outboxStore(config.dataSource),
+            deadlineAtMilliseconds,
+          );
+          return createBoundedJobExecution({
+            [absoluteJobDeadline]: deadlineAtMilliseconds,
+            delivery: { outboxStore, registry: delivery.registry },
+          }).runOnce(validatedInput);
+        },
+      });
   const restRouter = config.operations === undefined
       && config.extensionRegistry === undefined
     ? undefined
@@ -201,6 +254,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       ? {}
       : { authInteractionRoutes }),
     ...(caldavRoutes === undefined ? {} : { caldavRoutes }),
+    ...(jobExecution === undefined ? {} : { jobExecution }),
     async handle(request: Request) {
       const pathname = new URL(request.url).pathname;
       const isDavRequest = isDavPath(

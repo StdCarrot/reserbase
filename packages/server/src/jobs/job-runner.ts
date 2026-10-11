@@ -1,0 +1,172 @@
+import type { OutboxStore } from "@reserbase/core";
+
+import {
+  classifyJobError,
+  JobPermanentError,
+  JobTransientError,
+} from "./job-errors.js";
+import {
+  absoluteJobDeadline,
+  createAbsoluteJobDeadline,
+  raceWithAbsoluteJobDeadline,
+  requireAbsoluteJobDeadline,
+} from "./job-deadline.js";
+import type { JobRegistry } from "./job-registry.js";
+
+export interface JobRunInput {
+  readonly batchSize: number;
+  readonly attemptLimit: number;
+  readonly deadlineMilliseconds: number;
+  readonly leaseDurationSeconds: number;
+  readonly leaseOwner: string;
+  readonly jobId: string;
+}
+
+export interface JobRunResult {
+  readonly claimed: number;
+  readonly succeeded: number;
+  readonly retried: number;
+  readonly deadLettered: number;
+  readonly timedOut: boolean;
+}
+
+function integer(value: unknown, label: string, maximum: number) {
+  if (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > maximum) {
+    throw new TypeError(`${label} must be an integer from 1 through ${maximum}.`);
+  }
+  return value as number;
+}
+
+function owner(value: unknown) {
+  if (typeof value !== "string" || value.trim().length === 0 || Array.from(value).length > 128) {
+    throw new TypeError("Job lease owner is invalid.");
+  }
+  return value;
+}
+
+export function validateJobLeaseCoversDeadline(
+  deadlineMilliseconds: number,
+  leaseDurationSeconds: number,
+) {
+  if (leaseDurationSeconds * 1_000 < deadlineMilliseconds) {
+    throw new TypeError("Job lease duration must cover the execution deadline.");
+  }
+}
+
+function backoffSeconds(attemptNumber: number) {
+  return Math.min(3_600, 2 ** Math.min(attemptNumber - 1, 11));
+}
+
+const MIN_FINALIZATION_RESERVE_MILLISECONDS = 50;
+const MAX_FINALIZATION_RESERVE_MILLISECONDS = 500;
+
+function finalizationReserveMilliseconds(remainingMilliseconds: number) {
+  return Math.min(
+    MAX_FINALIZATION_RESERVE_MILLISECONDS,
+    Math.max(
+      MIN_FINALIZATION_RESERVE_MILLISECONDS,
+      Math.ceil(remainingMilliseconds / 5),
+    ),
+  );
+}
+
+function isDeadlineExceeded(error: unknown) {
+  return error instanceof JobTransientError
+    && error.code === "JOB_DEADLINE_EXCEEDED";
+}
+
+export function createJobRunner(config: Readonly<{
+  readonly [absoluteJobDeadline]?: number;
+  outboxStore: OutboxStore;
+  registry: JobRegistry;
+}>) {
+  if (typeof config !== "object" || config === null || typeof config.outboxStore?.claim !== "function" || typeof config.registry?.resolve !== "function") {
+    throw new TypeError("Job runner configuration is invalid.");
+  }
+  return Object.freeze({
+    async runOnce(supplied: JobRunInput): Promise<JobRunResult> {
+      const deadlineMilliseconds = integer(
+        supplied.deadlineMilliseconds,
+        "Job execution deadline",
+        60_000,
+      );
+      const leaseDurationSeconds = integer(
+        supplied.leaseDurationSeconds,
+        "Job lease duration",
+        3_600,
+      );
+      validateJobLeaseCoversDeadline(
+        deadlineMilliseconds,
+        leaseDurationSeconds,
+      );
+      const input = Object.freeze({
+        batchSize: integer(supplied.batchSize, "Job batch size", 100),
+        attemptLimit: integer(supplied.attemptLimit, "Job attempt limit", 100),
+        deadlineMilliseconds,
+        leaseDurationSeconds,
+        leaseOwner: owner(supplied.leaseOwner),
+        jobId: owner(supplied.jobId),
+      });
+      const suppliedAbsoluteDeadline = config[absoluteJobDeadline];
+      const deadlineAt = suppliedAbsoluteDeadline === undefined
+        ? createAbsoluteJobDeadline(input.deadlineMilliseconds)
+        : requireAbsoluteJobDeadline(suppliedAbsoluteDeadline);
+      const claimed = await raceWithAbsoluteJobDeadline(() => config.outboxStore.claim({
+        batchSize: input.batchSize,
+        attemptLimit: input.attemptLimit,
+        jobId: input.jobId,
+        leaseDurationSeconds: input.leaseDurationSeconds,
+        leaseOwner: input.leaseOwner,
+      }), deadlineAt);
+      let succeeded = 0;
+      let retried = 0;
+      let deadLettered = 0;
+      let timedOut = false;
+      for (const event of claimed) {
+        if (Date.now() >= deadlineAt) { timedOut = true; break; }
+        const controller = new AbortController();
+        const remaining = deadlineAt - Date.now();
+        const finalizeReserve = finalizationReserveMilliseconds(remaining);
+        const handlerDeadlineAt = deadlineAt - finalizeReserve;
+        let handlerCompleted = false;
+        let handlerFailed: unknown;
+        try {
+          const registered = config.registry.resolve(event.jobId);
+          if (registered === null) throw new JobPermanentError("JOB_NOT_REGISTERED", "The outbox job is not registered.");
+          await raceWithAbsoluteJobDeadline(() => registered.run(event, Object.freeze({
+            deadlineAt: new Date(handlerDeadlineAt).toISOString(),
+            signal: controller.signal,
+          })), handlerDeadlineAt, () => controller.abort());
+          handlerCompleted = true;
+        } catch (error) {
+          handlerFailed = error;
+        }
+        if (controller.signal.aborted || isDeadlineExceeded(handlerFailed)) {
+          timedOut = true;
+          break;
+        }
+        if (!handlerCompleted) {
+          const classified = classifyJobError(handlerFailed);
+          const result = await raceWithAbsoluteJobDeadline(() => config.outboxStore.retry({
+            eventId: event.eventId,
+            leaseOwner: event.leaseOwner,
+            leaseToken: event.leaseToken,
+            attemptLimit: input.attemptLimit,
+            failure: classified,
+            retryDelaySeconds: backoffSeconds(event.attemptNumber),
+          }), deadlineAt);
+          if (result.state === "DEAD_LETTER") deadLettered += 1;
+          else retried += 1;
+          continue;
+        }
+        await raceWithAbsoluteJobDeadline(() => config.outboxStore.complete({
+          eventId: event.eventId,
+          leaseOwner: event.leaseOwner,
+          leaseToken: event.leaseToken,
+        }), deadlineAt);
+        succeeded += 1;
+      }
+      return Object.freeze({ claimed: claimed.length, succeeded, retried, deadLettered, timedOut });
+    },
+  });
+}

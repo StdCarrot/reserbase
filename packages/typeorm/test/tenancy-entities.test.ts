@@ -541,6 +541,7 @@ describe("tenancy entity schemas", () => {
       "0000000000015",
       "0000000000016",
       "0000000000017",
+      "0000000000018",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -559,6 +560,7 @@ describe("tenancy entity schemas", () => {
       "0000000000015",
       "0000000000016",
       "0000000000017",
+      "0000000000018",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -578,6 +580,7 @@ describe("tenancy entity schemas", () => {
       "0000000000015",
       "0000000000016",
       "0000000000017",
+      "0000000000018",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const namespace = createDatabaseNamespace(config);
@@ -585,15 +588,15 @@ describe("tenancy entity schemas", () => {
     const names = migrations.map(migrationVersion);
 
     expect(names).toEqual(expectedOrder);
-    const ExternalIdentityIssuerMigration = migrations.at(-1)!;
-    const migration = new ExternalIdentityIssuerMigration();
-    expect(ExternalIdentityIssuerMigration.name).toBe(
-      "ExternalIdentityIssuer0000000000017",
+    const OutboxMigration = migrations.at(-1)!;
+    const migration = new OutboxMigration();
+    expect(OutboxMigration.name).toBe(
+      "Outbox0000000000018",
     );
     expect(migration.name).toBe(
-      `ReserbaseExternalIdentityIssuer_${
+      `ReserbaseOutbox_${
         databaseNamespaceFingerprint(namespace)
-      }_0000000000017`,
+      }_0000000000018`,
     );
   });
 
@@ -747,6 +750,7 @@ describe("tenancy entity schemas", () => {
         "0000000000015",
         "0000000000016",
         "0000000000017",
+        "0000000000018",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -1197,6 +1201,19 @@ describe("tenancy entity schemas", () => {
         dataSource,
         "tenant_external_identity",
       )).toEqual([["principal_id"]]);
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterOutboxDown = await sqliteTableNames(dataSource);
+      for (const tableName of [
+        "tenant_outbox_record",
+        "tenant_outbox_attempt",
+        "tenant_occurrence_template",
+        "tenant_occurrence_template_materialization",
+      ]) {
+        expect(tablesAfterOutboxDown).not.toContain(tableName);
+      }
+      expect(tablesAfterOutboxDown).toContain("tenant_external_identity");
 
       await dataSource.undoLastMigration();
 

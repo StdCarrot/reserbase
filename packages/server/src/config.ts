@@ -33,6 +33,16 @@ import type { AuthInteractionRouteConfig } from "./auth/interaction-routes.js";
 import type {
   CalDavBookingOperations,
 } from "./caldav/caldav-booking-adapter.js";
+import type { MaintenanceJobStore, OutboxStore } from "@reserbase/core";
+import type { JobRegistry } from "./jobs/job-registry.js";
+
+export interface ReserbaseJobExecutionConfig<TDataSource extends ReserbaseDataSource> {
+  readonly maintenanceStore?: (dataSource: TDataSource) => MaintenanceJobStore | PromiseLike<MaintenanceJobStore>;
+  readonly delivery?: Readonly<{
+    outboxStore(dataSource: TDataSource): OutboxStore | PromiseLike<OutboxStore>;
+    registry: JobRegistry;
+  }>;
+}
 
 export interface ReserbaseDataSource {
   readonly isInitialized: boolean;
@@ -66,6 +76,7 @@ export interface ReserbaseServerConfig<
   readonly caldav?: CalDavServerConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
+  readonly jobExecution?: ReserbaseJobExecutionConfig<TDataSource>;
 }
 
 export interface ResolvedReserbaseServerConfig<
@@ -84,6 +95,7 @@ export interface ResolvedReserbaseServerConfig<
   readonly caldav?: CalDavServerConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
+  readonly jobExecution?: ReserbaseJobExecutionConfig<TDataSource>;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -113,6 +125,19 @@ function hasCalDavBookingOperations(
     && operationIds.every((operationId) => (
       typeof value[operationId] === "function"
     ));
+}
+
+function hasJobExecutionConfig(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  if (value.maintenanceStore !== undefined && typeof value.maintenanceStore !== "function") return false;
+  if (value.delivery !== undefined && (
+    !isObject(value.delivery)
+    || typeof value.delivery.outboxStore !== "function"
+    || !isObject(value.delivery.registry)
+    || typeof value.delivery.registry.resolve !== "function"
+    || typeof value.delivery.registry.list !== "function"
+  )) return false;
+  return value.maintenanceStore !== undefined || value.delivery !== undefined;
 }
 
 export function resolveReserbaseServerConfig<
@@ -197,6 +222,10 @@ export function resolveReserbaseServerConfig<
       config.initializeDataSource !== undefined
       && typeof config.initializeDataSource !== "function"
     )
+    || (
+      config.jobExecution !== undefined
+      && !hasJobExecutionConfig(config.jobExecution)
+    )
   ) {
     throw new TypeError("Reserbase server configuration is invalid");
   }
@@ -227,5 +256,8 @@ export function resolveReserbaseServerConfig<
     ...(config.initializeDataSource === undefined
       ? {}
       : { initializeDataSource: config.initializeDataSource }),
+    ...(config.jobExecution === undefined
+      ? {}
+      : { jobExecution: config.jobExecution }),
   });
 }

@@ -48,12 +48,16 @@ export type {
 export * from "./booking/booking-series.js";
 export * from "./inventory/inventory.js";
 export * from "./inventory/occurrence.js";
+export * from "./inventory/occurrence-template.js";
 export * from "./inventory/resource-requirement.js";
 export * from "./ports/auth-adapter.js";
 export * from "./ports/audit-store.js";
 export * from "./ports/idempotency-store.js";
 export * from "./ports/organization-context.js";
+export * from "./ports/outbox-store.js";
+export * from "./ports/maintenance-job-store.js";
 export * from "./ports/operation-scope.js";
+export * from "./ports/occurrence-template-store.js";
 export * from "./ports/public-operation-repositories.js";
 export * from "./ports/reservation-repositories.js";
 export * from "./ports/tenancy-repositories.js";

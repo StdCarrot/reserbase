@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import {
   StableError,
@@ -36,6 +36,7 @@ import {
   createTypeOrmBookingCommandSourceRepository,
   createTypeOrmBookingTransitionRepository,
   createTypeOrmIdempotencyRepository,
+  createTypeOrmOutboxRepository,
   readDatabaseTime,
   retryInventoryTransaction,
   runTypeOrmBookingTransitionTransaction,
@@ -185,6 +186,10 @@ export interface BookingService {
   ): Promise<StoredIdempotencyOutcome>;
 }
 
+export type BookingTransactionProbe = (
+  input: Readonly<{ attempt: number; phase: "BEFORE_COMMIT" }>,
+) => Promise<void>;
+
 function tenantRecordNotFound(): StableError {
   return new StableError(
     "TENANT_RECORD_NOT_FOUND",
@@ -241,6 +246,10 @@ function outcome(booking: Booking, creating: boolean) {
       status: booking.status,
     }),
   } satisfies StoredIdempotencyOutcome);
+}
+
+function digestIdentifiers(values: readonly string[]) {
+  return createHash("sha256").update(JSON.stringify([...values].sort()), "utf8").digest("hex");
 }
 
 type MutationPlan = Readonly<{
@@ -569,6 +578,7 @@ export function preparePublicOperationalAllocations(
 export function createBookingService(config: Readonly<{
   dataSource: DataSource;
   retryOptions?: InventoryRetryOptions;
+  transactionProbe?: BookingTransactionProbe;
 }>): BookingService {
   if (
     typeof config !== "object"
@@ -576,67 +586,102 @@ export function createBookingService(config: Readonly<{
     || typeof config.dataSource !== "object"
     || config.dataSource === null
     || !config.dataSource.isInitialized
+    || (
+      config.transactionProbe !== undefined
+      && typeof config.transactionProbe !== "function"
+    )
   ) {
     throw new TypeError("Booking service configuration is invalid.");
   }
   const dataSource = config.dataSource;
   const retryOptions = config.retryOptions ?? {};
+  const transactionProbe = config.transactionProbe;
 
   const mutate = (
     context: TrustedOrganizationContext,
     plan: MutationPlan,
     creating = false,
-  ) => retryInventoryTransaction(
-    () => runTypeOrmBookingTransitionTransaction(
-      dataSource,
-      async (manager) => {
-        const operationScope = createOrganizationOperationScope(context);
-        const idempotency = plan.idempotencyKey === null
-          ? null
-          : createIdempotencyService({
-              store: createTypeOrmIdempotencyRepository(dataSource, manager),
-            });
-        const claim = idempotency === null
-          ? null
-          : await idempotency.claim(operationScope, {
-              operationId: plan.operation,
-              key: plan.idempotencyKey as string,
-              requestValue: plan.requestValue,
-            });
-        if (claim?.state === "REPLAY") return claim.outcome;
-
-        const repository = createTypeOrmBookingTransitionRepository(
+  ) => {
+    let attempt = 0;
+    return retryInventoryTransaction(
+      () => {
+        attempt += 1;
+        return runTypeOrmBookingTransitionTransaction(
           dataSource,
-          manager,
-        );
-        const booking = await plan.run(repository, manager);
-        const storedOutcome = outcome(booking, creating);
-        const audit = createAuditService({
-          store: createTypeOrmAuditRepository(dataSource, manager),
-        });
-        await audit.append(context, createAuditAppendInput({
-          auditEntryId: plan.auditEntryId,
-          action: plan.action,
-          target: { type: "booking", id: booking.bookingId },
-          changeSummary: {
-            allocationIds: booking.allocations.map(
-              ({ bookingAllocationId }) => bookingAllocationId,
-            ),
-            partySize: booking.partySize,
-            status: booking.status,
-          },
-        }));
-        return idempotency === null || claim === null
-          ? storedOutcome
-          : idempotency.complete(
-              operationScope,
-              claim.claimId,
-              storedOutcome,
+          async (manager) => {
+            const operationScope = createOrganizationOperationScope(context);
+            const idempotency = plan.idempotencyKey === null
+              ? null
+              : createIdempotencyService({
+                  store: createTypeOrmIdempotencyRepository(dataSource, manager),
+                });
+            const claim = idempotency === null
+              ? null
+              : await idempotency.claim(operationScope, {
+                  operationId: plan.operation,
+                  key: plan.idempotencyKey as string,
+                  requestValue: plan.requestValue,
+                });
+            if (claim?.state === "REPLAY") return claim.outcome;
+
+            const repository = createTypeOrmBookingTransitionRepository(
+              dataSource,
+              manager,
             );
+            const booking = await plan.run(repository, manager);
+            const storedOutcome = outcome(booking, creating);
+            const audit = createAuditService({
+              store: createTypeOrmAuditRepository(dataSource, manager),
+            });
+            await audit.append(context, createAuditAppendInput({
+              auditEntryId: plan.auditEntryId,
+              action: plan.action,
+              target: { type: "booking", id: booking.bookingId },
+              changeSummary: {
+                allocationIds: booking.allocations.map(
+                  ({ bookingAllocationId }) => bookingAllocationId,
+                ),
+                partySize: booking.partySize,
+                status: booking.status,
+              },
+            }));
+            await createTypeOrmOutboxRepository(dataSource, manager).append({
+              schemaVersion: 1,
+              eventId: plan.auditEntryId,
+              eventType: plan.action,
+              scope: {
+                kind: "ORGANIZATION",
+                organizationId: context.organizationId,
+              },
+              aggregate: { type: "booking", id: booking.bookingId },
+              payload: {
+                allocationCount: booking.allocations.length,
+                allocationIdsDigest: digestIdentifiers(
+                  booking.allocations.map(
+                    ({ bookingAllocationId }) => bookingAllocationId,
+                  ),
+                ),
+                partySize: booking.partySize,
+                status: booking.status,
+              },
+              jobId: "delivery.booking-domain-event",
+              attemptLimit: 8,
+            });
+            const completedOutcome = idempotency === null || claim === null
+              ? storedOutcome
+              : await idempotency.complete(
+                  operationScope,
+                  claim.claimId,
+                  storedOutcome,
+                );
+            await transactionProbe?.({ attempt, phase: "BEFORE_COMMIT" });
+            return completedOutcome;
+          },
+        );
       },
-    ),
-    retryOptions,
-  );
+      retryOptions,
+    );
+  };
 
   const find = async (
     repository: TypeOrmBookingTransitionRepository,

@@ -449,6 +449,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000015",
       "0000000000016",
       "0000000000017",
+      "0000000000018",
     ]
     : [
       "0000000000001",
@@ -467,6 +468,7 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000015",
       "0000000000016",
       "0000000000017",
+      "0000000000018",
     ];
 }
 
