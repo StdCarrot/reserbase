@@ -53,6 +53,8 @@ import { createSystemIdempotencyRecordEntity } from "./system-idempotency-record
 import { createWaitlistEntryEntity } from "./waitlist-entry.js";
 import { createWebhookDeliveryEntity } from "./webhook-delivery.js";
 import { createWebhookSubscriptionEntity } from "./webhook-subscription.js";
+import { createPaymentIntentEntity } from "./payment-intent.js";
+import { createRefundIntentEntity } from "./refund-intent.js";
 import type { DatabaseNamespace } from "../namespace.js";
 
 export type { ResourceRecord } from "./resource.js";
@@ -63,6 +65,8 @@ export { notificationTemplateBaseTableName, notificationTemplateEntityName, type
 export { notificationDeliveryBaseTableName, notificationDeliveryEntityName, type NotificationDeliveryRow } from "./notification-delivery.js";
 export { webhookSubscriptionBaseTableName, webhookSubscriptionEntityName, type WebhookSubscriptionRow } from "./webhook-subscription.js";
 export { webhookDeliveryBaseTableName, webhookDeliveryEntityName, type WebhookDeliveryRow } from "./webhook-delivery.js";
+export { paymentIntentBaseTableName, paymentIntentEntityName, type PaymentIntentRow } from "./payment-intent.js";
+export { refundIntentBaseTableName, refundIntentEntityName, type RefundIntentRow } from "./refund-intent.js";
 export {
   outboxRecordBaseTableName,
   outboxRecordEntityName,
@@ -187,6 +191,8 @@ export function createReserbaseEntities(
     createNotificationDeliveryEntity(namespace),
     createWebhookSubscriptionEntity(namespace),
     createWebhookDeliveryEntity(namespace),
+    createPaymentIntentEntity(namespace),
+    createRefundIntentEntity(namespace),
   ];
 
   Object.freeze(entities);

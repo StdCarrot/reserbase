@@ -495,6 +495,12 @@ export const CORE_OPERATION_IDS = Object.freeze([
   "webhookSubscription.rotate",
   "webhookSubscription.test",
   "webhookSubscription.inspect",
+  "paymentIntent.create",
+  "paymentIntent.cancel",
+  "paymentIntent.reconcile",
+  "refundIntent.createFull",
+  "refundIntent.createPartial",
+  "refundIntent.reconcile",
   "audit.list",
   "audit.read",
   "user.list",
@@ -542,6 +548,12 @@ const REQUIRED_IDEMPOTENCY_OPERATION_IDS = Object.freeze([
   "bookingSeries.editWhole",
   "waitlist.join",
   "webhookSubscription.test",
+  "paymentIntent.create",
+  "paymentIntent.cancel",
+  "paymentIntent.reconcile",
+  "refundIntent.createFull",
+  "refundIntent.createPartial",
+  "refundIntent.reconcile",
 ] as const satisfies readonly CoreOperationId[]);
 const REQUIRED_IDEMPOTENCY_OPERATION_ID_SET = new Set<string>(
   REQUIRED_IDEMPOTENCY_OPERATION_IDS,
@@ -585,6 +597,8 @@ const FAMILY_SCENARIOS = {
   bookingSeries: ["AC-02", "AC-05"],
   waitlist: ["MU-05", "AC-04"],
   webhookSubscription: ["CX-05", "CX-06"],
+  paymentIntent: ["CX-04", "CX-05", "CX-06"],
+  refundIntent: ["CX-04", "CX-05", "CX-06"],
   audit: ["MR-04", "CX-01", "CX-10"],
   user: ["CX-09"],
   authSession: ["CX-09"],
@@ -929,6 +943,18 @@ const waitlistManage = authorization(alternative(
   "reserbase.waitlist.manage",
   { kind: "SCOPE", roles: MANAGER_ROLES, target: "TARGET_SCOPE" },
 ));
+const paymentCreate = authorization(alternative(
+  "reserbase.payment.create",
+  { kind: "ORGANIZATION", roles: ALL_ORGANIZATION_ROLES },
+));
+const paymentManage = authorization(alternative(
+  "reserbase.payment.manage",
+  { kind: "ORGANIZATION", roles: MANAGER_ROLES },
+));
+const refundManage = authorization(alternative(
+  "reserbase.refund.manage",
+  { kind: "ORGANIZATION", roles: MANAGER_ROLES },
+));
 const auditRead = authorization(
   alternative(
     "reserbase.audit.read",
@@ -1199,6 +1225,41 @@ const CORE_OPERATION_ERROR_CODES = {
   "webhookSubscription.inspect": [
     ...TENANT_TARGET_ERRORS,
     "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+  ],
+  "paymentIntent.create": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_INTENT_CONFLICT",
+    "PAYMENT_NOT_REQUIRED",
+    "PAYMENT_NOT_READY",
+  ],
+  "paymentIntent.cancel": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_INTENT_NOT_FOUND",
+    "PAYMENT_STATE_CONFLICT",
+  ],
+  "paymentIntent.reconcile": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_INTENT_NOT_FOUND",
+  ],
+  "refundIntent.createFull": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_INTENT_NOT_FOUND",
+    "PAYMENT_NOT_CAPTURED",
+    "REFUND_NOT_ALLOWED",
+    "REFUND_AMOUNT_EXCEEDED",
+    "REFUND_INTENT_CONFLICT",
+  ],
+  "refundIntent.createPartial": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_INTENT_NOT_FOUND",
+    "PAYMENT_NOT_CAPTURED",
+    "REFUND_NOT_ALLOWED",
+    "REFUND_AMOUNT_EXCEEDED",
+    "REFUND_INTENT_CONFLICT",
+  ],
+  "refundIntent.reconcile": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "REFUND_INTENT_NOT_FOUND",
   ],
   "audit.list": ORGANIZATION_ERRORS,
   "audit.read": TENANT_TARGET_ERRORS,
@@ -1475,6 +1536,24 @@ const CORE_OPERATION_DEFINITIONS = [
   }),
   defineCoreOperation("webhookSubscription.inspect", {
     authorization: webhookRead,
+  }),
+  defineCoreOperation("paymentIntent.create", {
+    authorization: paymentCreate, mutation: true, success: "ACCEPTED",
+  }),
+  defineCoreOperation("paymentIntent.cancel", {
+    authorization: paymentCreate, mutation: true, success: "ACCEPTED",
+  }),
+  defineCoreOperation("paymentIntent.reconcile", {
+    authorization: paymentManage, mutation: true, success: "ACCEPTED",
+  }),
+  defineCoreOperation("refundIntent.createFull", {
+    authorization: refundManage, mutation: true, success: "ACCEPTED",
+  }),
+  defineCoreOperation("refundIntent.createPartial", {
+    authorization: refundManage, mutation: true, success: "ACCEPTED",
+  }),
+  defineCoreOperation("refundIntent.reconcile", {
+    authorization: refundManage, mutation: true, success: "ACCEPTED",
   }),
   defineCoreOperation("audit.list", { authorization: auditRead }),
   defineCoreOperation("audit.read", { authorization: auditRead }),

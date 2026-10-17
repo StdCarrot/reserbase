@@ -7530,6 +7530,524 @@
         ]
       }
     },
+    "/bookings/{bookingId}/payment-intents": {
+      "post": {
+        "operationId": "paymentIntent.create",
+        "tags": [
+          "paymentIntent"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The paymentIntent.create operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "PAYMENT_INTENT_CONFLICT",
+          "PAYMENT_NOT_REQUIRED",
+          "PAYMENT_NOT_READY"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04",
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/payment-intents/{paymentIntentId}/cancel": {
+      "post": {
+        "operationId": "paymentIntent.cancel",
+        "tags": [
+          "paymentIntent"
+        ],
+        "parameters": [
+          {
+            "name": "paymentIntentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The paymentIntent.cancel operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "PAYMENT_INTENT_NOT_FOUND",
+          "PAYMENT_STATE_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04",
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/payment-intents/{paymentIntentId}/reconcile": {
+      "post": {
+        "operationId": "paymentIntent.reconcile",
+        "tags": [
+          "paymentIntent"
+        ],
+        "parameters": [
+          {
+            "name": "paymentIntentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The paymentIntent.reconcile operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "PAYMENT_INTENT_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04",
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/payment-intents/{paymentIntentId}/refunds/full": {
+      "post": {
+        "operationId": "refundIntent.createFull",
+        "tags": [
+          "refundIntent"
+        ],
+        "parameters": [
+          {
+            "name": "paymentIntentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The refundIntent.createFull operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "PAYMENT_INTENT_NOT_FOUND",
+          "PAYMENT_NOT_CAPTURED",
+          "REFUND_NOT_ALLOWED",
+          "REFUND_AMOUNT_EXCEEDED",
+          "REFUND_INTENT_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04",
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/payment-intents/{paymentIntentId}/refunds/partial": {
+      "post": {
+        "operationId": "refundIntent.createPartial",
+        "tags": [
+          "refundIntent"
+        ],
+        "parameters": [
+          {
+            "name": "paymentIntentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "amountMinor": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "amountMinor"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The refundIntent.createPartial operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "PAYMENT_INTENT_NOT_FOUND",
+          "PAYMENT_NOT_CAPTURED",
+          "REFUND_NOT_ALLOWED",
+          "REFUND_AMOUNT_EXCEEDED",
+          "REFUND_INTENT_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04",
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/refund-intents/{refundIntentId}/reconcile": {
+      "post": {
+        "operationId": "refundIntent.reconcile",
+        "tags": [
+          "refundIntent"
+        ],
+        "parameters": [
+          {
+            "name": "refundIntentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The refundIntent.reconcile operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "REFUND_INTENT_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04",
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
     "/audit": {
       "get": {
         "operationId": "audit.list",
@@ -9484,8 +10002,11 @@
     "reserbase.occurrence.read",
     "reserbase.organization.manage",
     "reserbase.organization.read",
+    "reserbase.payment.create",
+    "reserbase.payment.manage",
     "reserbase.policy.manage",
     "reserbase.policy.read",
+    "reserbase.refund.manage",
     "reserbase.schedule.manage",
     "reserbase.schedule.read",
     "reserbase.scope.manage",

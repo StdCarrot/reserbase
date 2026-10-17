@@ -11,6 +11,7 @@ export type PublicJsonSchema = Readonly<Record<string, unknown>>;
 
 const INTEGER_FIELDS = new Set([
   "capacity",
+  "amountMinor",
   "count",
   "durationMinutes",
   "intervalWeeks",

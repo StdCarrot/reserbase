@@ -22,6 +22,7 @@ import { createMysqlExternalIdentityIssuerMigration } from "./mysql/000000000001
 import { createMysqlOutboxMigration } from "./mysql/0000000000018-outbox.js";
 import { createMysqlNotificationsMigration } from "./mysql/0000000000019-notifications.js";
 import { createMysqlWebhooksMigration } from "./mysql/0000000000020-webhooks.js";
+import { createMysqlPaymentsMigration } from "./mysql/0000000000021-payments.js";
 import { createPostgresCompatibilityProofMigration } from "./postgres/0000000000001-compatibility-proof.js";
 import { createPostgresTenancyCatalogMigration } from "./postgres/0000000000003-tenancy-catalog.js";
 import { createPostgresAuditIdempotencyMigration } from "./postgres/0000000000004-audit-idempotency.js";
@@ -41,6 +42,7 @@ import { createPostgresExternalIdentityIssuerMigration } from "./postgres/000000
 import { createPostgresOutboxMigration } from "./postgres/0000000000018-outbox.js";
 import { createPostgresNotificationsMigration } from "./postgres/0000000000019-notifications.js";
 import { createPostgresWebhooksMigration } from "./postgres/0000000000020-webhooks.js";
+import { createPostgresPaymentsMigration } from "./postgres/0000000000021-payments.js";
 import { createSqliteCompatibilityProofMigration } from "./sqlite/0000000000001-compatibility-proof.js";
 import { createSqliteProtocolRecordMigration } from "./sqlite/0000000000002-protocol-record.js";
 import { createSqliteTenancyCatalogMigration } from "./sqlite/0000000000003-tenancy-catalog.js";
@@ -61,6 +63,7 @@ import { createSqliteExternalIdentityIssuerMigration } from "./sqlite/0000000000
 import { createSqliteOutboxMigration } from "./sqlite/0000000000018-outbox.js";
 import { createSqliteNotificationsMigration } from "./sqlite/0000000000019-notifications.js";
 import { createSqliteWebhooksMigration } from "./sqlite/0000000000020-webhooks.js";
+import { createSqlitePaymentsMigration } from "./sqlite/0000000000021-payments.js";
 
 export function createReserbaseMigrations(
   namespace: DatabaseNamespace,
@@ -87,6 +90,7 @@ export function createReserbaseMigrations(
         createPostgresOutboxMigration(validatedNamespace),
         createPostgresNotificationsMigration(validatedNamespace),
         createPostgresWebhooksMigration(validatedNamespace),
+        createPostgresPaymentsMigration(validatedNamespace),
       ]
     : validatedNamespace.dialect === "mysql"
       ? [
@@ -109,6 +113,7 @@ export function createReserbaseMigrations(
           createMysqlOutboxMigration(validatedNamespace),
           createMysqlNotificationsMigration(validatedNamespace),
           createMysqlWebhooksMigration(validatedNamespace),
+          createMysqlPaymentsMigration(validatedNamespace),
         ]
       : [
           createSqliteCompatibilityProofMigration(validatedNamespace),
@@ -131,6 +136,7 @@ export function createReserbaseMigrations(
           createSqliteOutboxMigration(validatedNamespace),
           createSqliteNotificationsMigration(validatedNamespace),
           createSqliteWebhooksMigration(validatedNamespace),
+          createSqlitePaymentsMigration(validatedNamespace),
         ];
 
   Object.freeze(migrations);

@@ -101,6 +101,8 @@ export interface CoreOperationServiceFamilies {
     "create" | "read" | "update" | "disable" | "rotate" | "test" | "inspect",
     "create" | "rotate"
   >;
+  readonly paymentIntent: Family<"create" | "cancel" | "reconcile">;
+  readonly refundIntent: Family<"createFull" | "createPartial" | "reconcile">;
   readonly audit: Family<"list" | "read">;
   readonly user: Family<"list" | "create">;
   readonly authSession: Family<"list" | "revoke">;
@@ -167,6 +169,8 @@ const FAMILY_METHODS = Object.freeze({
   webhookSubscription: [
     "create", "read", "update", "disable", "rotate", "test", "inspect",
   ],
+  paymentIntent: ["create", "cancel", "reconcile"],
+  refundIntent: ["createFull", "createPartial", "reconcile"],
   audit: ["list", "read"],
   user: ["list", "create"],
   authSession: ["list", "revoke"],
@@ -292,6 +296,12 @@ export function createCoreOperationServices(
     "webhookSubscription.rotate": f.webhookSubscription.rotate,
     "webhookSubscription.test": f.webhookSubscription.test,
     "webhookSubscription.inspect": f.webhookSubscription.inspect,
+    "paymentIntent.create": f.paymentIntent.create,
+    "paymentIntent.cancel": f.paymentIntent.cancel,
+    "paymentIntent.reconcile": f.paymentIntent.reconcile,
+    "refundIntent.createFull": f.refundIntent.createFull,
+    "refundIntent.createPartial": f.refundIntent.createPartial,
+    "refundIntent.reconcile": f.refundIntent.reconcile,
     "audit.list": f.audit.list,
     "audit.read": f.audit.read,
     "user.list": f.user.list,

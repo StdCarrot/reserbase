@@ -19,9 +19,9 @@ describe("generated v1 client", () => {
       new URL("../src/generated/v1.ts", import.meta.url),
       "utf8",
     );
-    expect(CORE_OPERATIONS).toHaveLength(100);
+    expect(CORE_OPERATIONS).toHaveLength(106);
     expect(new Set(CORE_OPERATIONS.map(({ operationId }) => operationId)).size)
-      .toBe(100);
+      .toBe(106);
     expect(CORE_OPERATIONS.filter(({ resultPolicy }) => (
       resultPolicy === "ONE_TIME_SECRET"
     )).map(({ operationId }) => operationId)).toEqual([
@@ -33,7 +33,7 @@ describe("generated v1 client", () => {
     ]);
     expect(CORE_OPERATIONS.filter(({ resultPolicy }) => (
       resultPolicy === "APPLICATION"
-    ))).toHaveLength(95);
+    ))).toHaveLength(101);
     expect(source).not.toContain("@reserbase/server");
     expect(source).not.toContain(process.cwd());
     expect(source).toContain(

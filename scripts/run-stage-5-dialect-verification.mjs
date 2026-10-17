@@ -79,6 +79,7 @@ try {
       "packages/typeorm/test/outbox-schema.integration.test.ts",
       "packages/typeorm/test/notification-schema.integration.test.ts",
       "packages/typeorm/test/webhook-schema.integration.test.ts",
+      "packages/typeorm/test/payment-schema.integration.test.ts",
       "packages/typeorm/test/stage-5-dialect-concurrency.integration.test.ts",
     ], {
       ...environment,
@@ -91,6 +92,7 @@ try {
       "packages/typeorm/test/outbox-schema.integration.test.ts",
       "packages/typeorm/test/notification-schema.integration.test.ts",
       "packages/typeorm/test/webhook-schema.integration.test.ts",
+      "packages/typeorm/test/payment-schema.integration.test.ts",
       "packages/typeorm/test/stage-5-dialect-concurrency.integration.test.ts",
     ], {
       ...environment,
@@ -102,6 +104,7 @@ try {
       "packages/typeorm/test/outbox-schema.integration.test.ts",
       "packages/typeorm/test/notification-schema.integration.test.ts",
       "packages/typeorm/test/webhook-schema.integration.test.ts",
+      "packages/typeorm/test/payment-schema.integration.test.ts",
     ], {
       ...environment,
       RESERBASE_STAGE5_DIALECT: "mysql-prefix",

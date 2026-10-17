@@ -25,6 +25,7 @@ import {
   createOAuthManagementOperationServices,
   createOccurrenceService,
   createOrganizationMutationSupport,
+  createPaymentSagaService,
   createPolicyService,
   createPublicAuthorizationService,
   createPublicMutationExecutor,
@@ -280,6 +281,11 @@ function createReferenceOperationFamilyComposer(
       mutations: await resolveOrganizationMutations(),
     });
   });
+  const resolvePayments = retryableSingleFlight(async () => (
+    createPaymentSagaService({
+      dataSource: await requireInitializedDataSource(config),
+    })
+  ));
 
   return async (
     family: ReferenceOperationFamily,
@@ -427,6 +433,9 @@ function createReferenceOperationFamilyComposer(
             outbox: createTypeOrmOutboxRepository(dataSource),
           }),
         }).webhookSubscription);
+      case "paymentIntent":
+      case "refundIntent":
+        return asFamilyService((await resolvePayments())[family]);
       case "audit":
         return asFamilyService(createAuditQueryService({
           repository: createTypeOrmPublicAuditQueryRepository(dataSource),

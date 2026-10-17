@@ -96,6 +96,12 @@ const PREVIOUSLY_PROVEN_OPERATION_IDS = Object.freeze([
   "webhookSubscription.rotate",
   "webhookSubscription.test",
   "webhookSubscription.inspect",
+  "paymentIntent.create",
+  "paymentIntent.cancel",
+  "paymentIntent.reconcile",
+  "refundIntent.createFull",
+  "refundIntent.createPartial",
+  "refundIntent.reconcile",
 ] as const satisfies readonly CoreOperationId[]);
 
 const CORRECTIVE_OPERATION_IDS = Object.freeze([
@@ -413,6 +419,8 @@ describe("public operation service contracts", () => {
         disable: other(), rotate: issuanceProvenElsewhere(), test: other(),
         inspect: other(),
       },
+      paymentIntent: { create: other(), cancel: other(), reconcile: other() },
+      refundIntent: { createFull: other(), createPartial: other(), reconcile: other() },
       audit: { list: other(), read: other() },
       user: identity.user,
       authSession: identity.authSession,
@@ -729,6 +737,14 @@ describe("public operation service contracts", () => {
         rotate: issuanceProvenElsewhere(),
         test: provenElsewhere(),
         inspect: provenElsewhere(),
+      },
+      paymentIntent: {
+        create: provenElsewhere(), cancel: provenElsewhere(),
+        reconcile: provenElsewhere(),
+      },
+      refundIntent: {
+        createFull: provenElsewhere(), createPartial: provenElsewhere(),
+        reconcile: provenElsewhere(),
       },
       audit: {
         list: provenElsewhere(),

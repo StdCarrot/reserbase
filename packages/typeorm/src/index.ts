@@ -29,6 +29,12 @@ export {
   webhookDeliveryEntityName,
   type WebhookSubscriptionRow,
   type WebhookDeliveryRow,
+  paymentIntentBaseTableName,
+  paymentIntentEntityName,
+  refundIntentBaseTableName,
+  refundIntentEntityName,
+  type PaymentIntentRow,
+  type RefundIntentRow,
   MAX_SYSTEM_OPERATION_OUTCOME_LENGTH,
   systemAuditEntryBaseTableName,
   systemAuditEntryEntityName,
@@ -46,6 +52,10 @@ export {
   createTypeOrmWebhookRepository,
   type TypeOrmWebhookRepository,
 } from "./repositories/webhook-repository.js";
+export {
+  createTypeOrmPaymentRepository,
+  type TypeOrmPaymentRepository,
+} from "./repositories/payment-repository.js";
 export {
   createTypeOrmMaintenanceJobRepository,
   type TypeOrmMaintenanceJobRepositoryOptions,

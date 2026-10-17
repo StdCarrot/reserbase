@@ -87,6 +87,12 @@ const EXPECTED_OPERATION_IDS = [
   "webhookSubscription.rotate",
   "webhookSubscription.test",
   "webhookSubscription.inspect",
+  "paymentIntent.create",
+  "paymentIntent.cancel",
+  "paymentIntent.reconcile",
+  "refundIntent.createFull",
+  "refundIntent.createPartial",
+  "refundIntent.reconcile",
   "audit.list",
   "audit.read",
   "user.list",
@@ -132,6 +138,12 @@ const REQUIRED_IDEMPOTENCY_IDS = new Set<string>([
   "bookingSeries.editWhole",
   "waitlist.join",
   "webhookSubscription.test",
+  "paymentIntent.create",
+  "paymentIntent.cancel",
+  "paymentIntent.reconcile",
+  "refundIntent.createFull",
+  "refundIntent.createPartial",
+  "refundIntent.reconcile",
 ]);
 
 const EXPECTED_IDEMPOTENCY_MAP = Object.freeze(Object.fromEntries(
@@ -171,6 +183,8 @@ const FAMILY_SCENARIOS = {
   bookingSeries: ["AC-02", "AC-05"],
   waitlist: ["MU-05", "AC-04"],
   webhookSubscription: ["CX-05", "CX-06"],
+  paymentIntent: ["CX-04", "CX-05", "CX-06"],
+  refundIntent: ["CX-04", "CX-05", "CX-06"],
   audit: ["MR-04", "CX-01", "CX-10"],
   user: ["CX-09"],
   authSession: ["CX-09"],
@@ -457,6 +471,41 @@ const EXPECTED_ERROR_CODE_MAP = {
     ...TENANT_TARGET_ERRORS,
     "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
   ],
+  "paymentIntent.create": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_INTENT_CONFLICT",
+    "PAYMENT_NOT_REQUIRED",
+    "PAYMENT_NOT_READY",
+  ],
+  "paymentIntent.cancel": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_INTENT_NOT_FOUND",
+    "PAYMENT_STATE_CONFLICT",
+  ],
+  "paymentIntent.reconcile": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_INTENT_NOT_FOUND",
+  ],
+  "refundIntent.createFull": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_INTENT_NOT_FOUND",
+    "PAYMENT_NOT_CAPTURED",
+    "REFUND_NOT_ALLOWED",
+    "REFUND_AMOUNT_EXCEEDED",
+    "REFUND_INTENT_CONFLICT",
+  ],
+  "refundIntent.createPartial": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_INTENT_NOT_FOUND",
+    "PAYMENT_NOT_CAPTURED",
+    "REFUND_NOT_ALLOWED",
+    "REFUND_AMOUNT_EXCEEDED",
+    "REFUND_INTENT_CONFLICT",
+  ],
+  "refundIntent.reconcile": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "REFUND_INTENT_NOT_FOUND",
+  ],
   "audit.list": ORGANIZATION_ERRORS,
   "audit.read": TENANT_TARGET_ERRORS,
   "user.list": AUTH_ERRORS,
@@ -518,7 +567,7 @@ describe("core public operation catalog", () => {
     expect(CORE_OPERATION_IDS).toEqual(EXPECTED_OPERATION_IDS);
     expect(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId))
       .toEqual(EXPECTED_OPERATION_IDS);
-    expect(new Set(CORE_OPERATION_IDS).size).toBe(100);
+    expect(new Set(CORE_OPERATION_IDS).size).toBe(106);
     expect(Object.isFrozen(CORE_OPERATION_IDS)).toBe(true);
     expect(Object.isFrozen(CORE_OPERATION_CATALOG)).toBe(true);
   });
@@ -529,9 +578,9 @@ describe("core public operation catalog", () => {
     expect(Object.keys(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
       .toEqual(EXPECTED_OPERATION_IDS);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
-      .toHaveLength(100);
+      .toHaveLength(106);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS)
-      .filter(Boolean)).toHaveLength(19);
+      .filter(Boolean)).toHaveLength(25);
 
     for (const operation of CORE_OPERATION_CATALOG) {
       expect(operation.idempotencyRequired)

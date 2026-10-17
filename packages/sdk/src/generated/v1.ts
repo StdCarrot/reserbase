@@ -358,6 +358,24 @@ export const CORE_OPERATIONS = Object.freeze([
     resultPolicy: "APPLICATION"
   },
   {
+    operationId: "paymentIntent.cancel",
+    method: "POST",
+    path: "/payment-intents/{paymentIntentId}/cancel",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "paymentIntent.create",
+    method: "POST",
+    path: "/bookings/{bookingId}/payment-intents",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "paymentIntent.reconcile",
+    method: "POST",
+    path: "/payment-intents/{paymentIntentId}/reconcile",
+    resultPolicy: "APPLICATION"
+  },
+  {
     operationId: "policy.putOverride",
     method: "PUT",
     path: "/policies/override",
@@ -373,6 +391,24 @@ export const CORE_OPERATIONS = Object.freeze([
     operationId: "policy.removeOverride",
     method: "POST",
     path: "/policies/override/remove",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "refundIntent.createFull",
+    method: "POST",
+    path: "/payment-intents/{paymentIntentId}/refunds/full",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "refundIntent.createPartial",
+    method: "POST",
+    path: "/payment-intents/{paymentIntentId}/refunds/partial",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "refundIntent.reconcile",
+    method: "POST",
+    path: "/refund-intents/{refundIntentId}/reconcile",
     resultPolicy: "APPLICATION"
   },
   {
@@ -726,9 +762,15 @@ export type CoreOperationId = "apiCredential.create"
   | "occurrence.update"
   | "organization.read"
   | "organization.update"
+  | "paymentIntent.cancel"
+  | "paymentIntent.create"
+  | "paymentIntent.reconcile"
   | "policy.putOverride"
   | "policy.readResolved"
   | "policy.removeOverride"
+  | "refundIntent.createFull"
+  | "refundIntent.createPartial"
+  | "refundIntent.reconcile"
   | "resource.create"
   | "resource.deactivate"
   | "resource.list"
@@ -1110,6 +1152,18 @@ export class ReserbaseClient {
     return this.invoke("organization.update", input);
   }
 
+  paymentIntentCancel(input: OperationInput = {}) {
+    return this.invoke("paymentIntent.cancel", input);
+  }
+
+  paymentIntentCreate(input: OperationInput = {}) {
+    return this.invoke("paymentIntent.create", input);
+  }
+
+  paymentIntentReconcile(input: OperationInput = {}) {
+    return this.invoke("paymentIntent.reconcile", input);
+  }
+
   policyPutOverride(input: OperationInput = {}) {
     return this.invoke("policy.putOverride", input);
   }
@@ -1120,6 +1174,18 @@ export class ReserbaseClient {
 
   policyRemoveOverride(input: OperationInput = {}) {
     return this.invoke("policy.removeOverride", input);
+  }
+
+  refundIntentCreateFull(input: OperationInput = {}) {
+    return this.invoke("refundIntent.createFull", input);
+  }
+
+  refundIntentCreatePartial(input: OperationInput = {}) {
+    return this.invoke("refundIntent.createPartial", input);
+  }
+
+  refundIntentReconcile(input: OperationInput = {}) {
+    return this.invoke("refundIntent.reconcile", input);
   }
 
   resourceCreate(input: OperationInput = {}) {

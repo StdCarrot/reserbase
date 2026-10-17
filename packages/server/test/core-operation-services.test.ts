@@ -94,6 +94,8 @@ describe("core operation services", () => {
         disable: handler(), rotate: issuanceHandler(), test: handler(),
         inspect: handler(),
       },
+      paymentIntent: { create: handler(), cancel: handler(), reconcile: handler() },
+      refundIntent: { createFull: handler(), createPartial: handler(), reconcile: handler() },
       audit: { list: handler(), read: handler() },
       user: { list: handler(), create: handler() },
       authSession: { list: handler(), revoke: handler() },

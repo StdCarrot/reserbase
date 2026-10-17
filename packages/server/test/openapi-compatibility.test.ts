@@ -49,7 +49,7 @@ describe("core OpenAPI 3.1 contract", () => {
 
     expect(document.openapi).toBe("3.1.0");
     expect(new Set(operations)).toEqual(new Set(CORE_OPERATION_IDS));
-    expect(operations).toHaveLength(100);
+    expect(operations).toHaveLength(106);
     expect(Object.keys(document.paths)).toHaveLength(new Set(
       CORE_ROUTES.map(({ path }) => path),
     ).size);

@@ -121,11 +121,11 @@ function jsonRequest(
 
 describe("versioned REST API", () => {
   test("maps the complete operation catalog to one unique authorized route", () => {
-    expect(CORE_ROUTES).toHaveLength(100);
+    expect(CORE_ROUTES).toHaveLength(106);
     expect(new Set(CORE_ROUTES.map(({ operationId }) => operationId)))
       .toEqual(new Set(CORE_OPERATION_IDS));
     expect(new Set(CORE_ROUTES.map(({ method, path }) => `${method} ${path}`)).size)
-      .toBe(100);
+      .toBe(106);
     expect(CORE_ROUTES.map(({ operationId }) => operationId))
       .toEqual(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId));
     expect(CORE_ROUTES.every(Object.isFrozen)).toBe(true);
@@ -368,6 +368,80 @@ describe("versioned REST API", () => {
         idempotencyKey: "webhook-test-key",
       }],
     });
+  });
+
+  test("dispatches every idempotent payment and refund route with bounded input", async () => {
+    const operations = operationRegistry(async (operationId) => (
+      createApplicationResult({ category: "ACCEPTED", payload: { operationId } })
+    ));
+    const instance = server({ operations });
+    const cases = [
+      {
+        operationId: "paymentIntent.create" as const,
+        path: "/api/reserbase/v1/bookings/booking-one/payment-intents",
+        body: {},
+        input: { bookingId: "booking-one", idempotencyKey: "payment-create" },
+      },
+      {
+        operationId: "paymentIntent.cancel" as const,
+        path: "/api/reserbase/v1/payment-intents/payment-one/cancel",
+        body: {},
+        input: { paymentIntentId: "payment-one", idempotencyKey: "payment-cancel" },
+      },
+      {
+        operationId: "paymentIntent.reconcile" as const,
+        path: "/api/reserbase/v1/payment-intents/payment-one/reconcile",
+        body: {},
+        input: { paymentIntentId: "payment-one", idempotencyKey: "payment-reconcile" },
+      },
+      {
+        operationId: "refundIntent.createFull" as const,
+        path: "/api/reserbase/v1/payment-intents/payment-one/refunds/full",
+        body: {},
+        input: { paymentIntentId: "payment-one", idempotencyKey: "refund-full" },
+      },
+      {
+        operationId: "refundIntent.createPartial" as const,
+        path: "/api/reserbase/v1/payment-intents/payment-one/refunds/partial",
+        body: { amountMinor: 2_500 },
+        input: {
+          paymentIntentId: "payment-one",
+          amountMinor: 2_500,
+          idempotencyKey: "refund-partial",
+        },
+      },
+      {
+        operationId: "refundIntent.reconcile" as const,
+        path: "/api/reserbase/v1/refund-intents/refund-one/reconcile",
+        body: {},
+        input: { refundIntentId: "refund-one", idempotencyKey: "refund-reconcile" },
+      },
+    ] as const;
+
+    for (const candidate of cases) {
+      const response = await instance.handle(jsonRequest(
+        candidate.path,
+        candidate.body,
+        { "idempotency-key": candidate.input.idempotencyKey },
+      ));
+      expect(response.status, candidate.operationId).toBe(202);
+      await expect(response.json()).resolves.toEqual({
+        operationId: candidate.operationId,
+      });
+      expect(operations[candidate.operationId]).toHaveBeenCalledWith({
+        context: expect.objectContaining({ organizationId: "organization-one" }),
+        target: {},
+        arguments: [candidate.input],
+      });
+    }
+
+    const invalidAmount = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/payment-intents/payment-one/refunds/partial",
+      { amountMinor: 0 },
+      { "idempotency-key": "refund-invalid" },
+    ));
+    expect(invalidAmount.status).toBe(400);
+    expect(operations["refundIntent.createPartial"]).toHaveBeenCalledTimes(1);
   });
 
   test("derives catalog scope and principal ownership targets from wrapped commands", async () => {

@@ -17,9 +17,15 @@
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "test": "vitest run --config ../../vitest.config.ts --project unit packages/payments/test --passWithNoTests",
     "test:integration": "vitest run --config ../../vitest.config.ts --project integration packages/payments/test --passWithNoTests",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@reserbase/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:"
   }
 }
