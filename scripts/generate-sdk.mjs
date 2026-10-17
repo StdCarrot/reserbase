@@ -24,7 +24,8 @@ function operations(document) {
         method: method.toUpperCase(),
         path,
         resultPolicy: operation["x-reserbase-result-policy"],
-        successResponse: operation.responses?.["201"],
+        successResponse: Object.entries(operation.responses ?? {})
+          .find(([status]) => /^2\d\d$/u.test(status))?.[1],
       });
     }
   }
@@ -46,6 +47,14 @@ const issuanceTypes = new Map([
     resourceName: "OAuthClientResource",
     secretType: "string | null",
   }],
+  ["webhookSubscription.create", {
+    resourceName: "WebhookSubscriptionResource",
+    secretType: "string",
+  }],
+  ["webhookSubscription.rotate", {
+    resourceName: "WebhookSubscriptionResource",
+    secretType: "string",
+  }],
 ]);
 
 function schemaType(schema) {
@@ -66,6 +75,7 @@ function schemaType(schema) {
 }
 
 function resourceInterfaces(entries) {
+  const emitted = new Set();
   return entries.flatMap((entry) => {
     const issuance = issuanceTypes.get(entry.operationId);
     if (issuance === undefined) return [];
@@ -83,6 +93,8 @@ function resourceInterfaces(entries) {
         `One-time issuance schema is invalid: ${entry.operationId}`,
       );
     }
+    if (emitted.has(issuance.resourceName)) return [];
+    emitted.add(issuance.resourceName);
     const required = new Set(resource.required ?? []);
     const fields = Object.entries(resource.properties).map(([field, schema]) => (
       `  readonly ${field}${required.has(field) ? "" : "?"}: ${schemaType(schema)};`

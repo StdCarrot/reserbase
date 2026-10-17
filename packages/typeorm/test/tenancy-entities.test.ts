@@ -543,6 +543,7 @@ describe("tenancy entity schemas", () => {
       "0000000000017",
       "0000000000018",
       "0000000000019",
+      "0000000000020",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -563,6 +564,7 @@ describe("tenancy entity schemas", () => {
       "0000000000017",
       "0000000000018",
       "0000000000019",
+      "0000000000020",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -584,6 +586,7 @@ describe("tenancy entity schemas", () => {
       "0000000000017",
       "0000000000018",
       "0000000000019",
+      "0000000000020",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const namespace = createDatabaseNamespace(config);
@@ -591,15 +594,15 @@ describe("tenancy entity schemas", () => {
     const names = migrations.map(migrationVersion);
 
     expect(names).toEqual(expectedOrder);
-    const NotificationsMigration = migrations.at(-1)!;
-    const migration = new NotificationsMigration();
-    expect(NotificationsMigration.name).toBe(
-      "Notifications0000000000019",
+    const WebhooksMigration = migrations.at(-1)!;
+    const migration = new WebhooksMigration();
+    expect(WebhooksMigration.name).toBe(
+      "Webhooks0000000000020",
     );
     expect(migration.name).toBe(
-      `ReserbaseNotifications_${
+      `ReserbaseWebhooks_${
         databaseNamespaceFingerprint(namespace)
-      }_0000000000019`,
+      }_0000000000020`,
     );
   });
 
@@ -755,6 +758,7 @@ describe("tenancy entity schemas", () => {
         "0000000000017",
         "0000000000018",
         "0000000000019",
+        "0000000000020",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -1205,6 +1209,17 @@ describe("tenancy entity schemas", () => {
         dataSource,
         "tenant_external_identity",
       )).toEqual([["principal_id"]]);
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterWebhooksDown = await sqliteTableNames(dataSource);
+      for (const tableName of [
+        "tenant_webhook_subscription",
+        "tenant_webhook_delivery",
+      ]) {
+        expect(tablesAfterWebhooksDown).not.toContain(tableName);
+      }
+      expect(tablesAfterWebhooksDown).toContain("tenant_notification_template");
 
       await dataSource.undoLastMigration();
 

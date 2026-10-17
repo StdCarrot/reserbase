@@ -36,6 +36,8 @@ const ONE_TIME_SECRET_OPERATION_IDS = [
   "oauthClient.create",
   "apiCredential.create",
   "applicationPassword.create",
+  "webhookSubscription.create",
+  "webhookSubscription.rotate",
 ] as const;
 
 describe("core OpenAPI 3.1 contract", () => {
@@ -47,7 +49,7 @@ describe("core OpenAPI 3.1 contract", () => {
 
     expect(document.openapi).toBe("3.1.0");
     expect(new Set(operations)).toEqual(new Set(CORE_OPERATION_IDS));
-    expect(operations).toHaveLength(93);
+    expect(operations).toHaveLength(100);
     expect(Object.keys(document.paths)).toHaveLength(new Set(
       CORE_ROUTES.map(({ path }) => path),
     ).size);
@@ -101,7 +103,10 @@ describe("core OpenAPI 3.1 contract", () => {
       ]));
       expect(issuance["x-reserbase-errors"])
         .toContain("IDEMPOTENCY_NOT_SUPPORTED");
-      const schema = issuance.responses["201"].content[
+      const successStatus = operationId === "webhookSubscription.rotate"
+        ? "200"
+        : "201";
+      const schema = issuance.responses[successStatus].content[
         "application/json"
       ].schema;
       expect(schema).toMatchObject({
@@ -169,6 +174,31 @@ describe("core OpenAPI 3.1 contract", () => {
       },
       secret: { type: ["string", "null"], minLength: 1, maxLength: 4096 },
     });
+    for (const operationId of [
+      "webhookSubscription.create",
+      "webhookSubscription.rotate",
+    ]) {
+      const status = operationId.endsWith(".rotate") ? "200" : "201";
+      expect(operation(document, operationId).responses[status].content[
+        "application/json"
+      ].schema.properties).toMatchObject({
+        resource: {
+          required: [
+            "organizationId",
+            "subscriptionId",
+            "endpointUrl",
+            "eventTypes",
+            "state",
+            "signingVersion",
+            "previousSigningValidUntil",
+            "createdAt",
+            "updatedAt",
+            "disabledAt",
+          ],
+        },
+        secret: { type: "string", minLength: 1, maxLength: 4096 },
+      });
+    }
   });
 
   test("matches the checked deterministic v1 snapshot", () => {

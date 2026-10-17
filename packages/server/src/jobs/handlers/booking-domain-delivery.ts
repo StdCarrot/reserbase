@@ -1,6 +1,9 @@
-import type { OutboxClaimedRecord } from "@reserbase/core";
+import {
+  WebhookDeliveryFailureError,
+  type OutboxClaimedRecord,
+} from "@reserbase/core";
 
-import { JobTransientError } from "../job-errors.js";
+import { JobPermanentError, JobTransientError } from "../job-errors.js";
 import type { JobExecutionContext, RegisteredJob } from "../job-registry.js";
 
 export const BOOKING_DOMAIN_DELIVERY_JOB_ID =
@@ -21,6 +24,13 @@ export interface BookingNotificationHandler {
   ): Promise<unknown>;
 }
 
+export interface BookingWebhookHandler {
+  handle(
+    event: OutboxClaimedRecord,
+    options: Readonly<{ signal: AbortSignal }>,
+  ): Promise<unknown>;
+}
+
 export function createSmtpNotificationDeliveryEffect(
   handler: BookingNotificationHandler,
 ): BookingDomainDeliveryEffect {
@@ -35,6 +45,33 @@ export function createSmtpNotificationDeliveryEffect(
     effectId: "notifications.smtp",
     async deliver(event: OutboxClaimedRecord, context: JobExecutionContext) {
       await handler.handle(event, { signal: context.signal });
+    },
+  });
+}
+
+export function createWebhookDeliveryEffect(
+  handler: BookingWebhookHandler,
+): BookingDomainDeliveryEffect {
+  if (
+    typeof handler !== "object"
+    || handler === null
+    || typeof handler.handle !== "function"
+  ) {
+    throw new TypeError("Webhook notification handler is invalid.");
+  }
+  return Object.freeze({
+    effectId: "notifications.webhook",
+    async deliver(event: OutboxClaimedRecord, context: JobExecutionContext) {
+      try {
+        await handler.handle(event, { signal: context.signal });
+      } catch (error) {
+        if (!(error instanceof WebhookDeliveryFailureError)) throw error;
+        const { classification, code, message } = error.failure;
+        if (classification === "PERMANENT") {
+          throw new JobPermanentError(code, message);
+        }
+        throw new JobTransientError(code, message);
+      }
     },
   });
 }

@@ -10,6 +10,7 @@ import {
   type ApplicationPasswordResource,
   type OAuthClientResource,
   type OneTimeSecretIssuance,
+  type WebhookSubscriptionResource,
 } from "../src/generated/v1.js";
 
 describe("generated v1 client", () => {
@@ -18,19 +19,21 @@ describe("generated v1 client", () => {
       new URL("../src/generated/v1.ts", import.meta.url),
       "utf8",
     );
-    expect(CORE_OPERATIONS).toHaveLength(93);
+    expect(CORE_OPERATIONS).toHaveLength(100);
     expect(new Set(CORE_OPERATIONS.map(({ operationId }) => operationId)).size)
-      .toBe(93);
+      .toBe(100);
     expect(CORE_OPERATIONS.filter(({ resultPolicy }) => (
       resultPolicy === "ONE_TIME_SECRET"
     )).map(({ operationId }) => operationId)).toEqual([
       "apiCredential.create",
       "applicationPassword.create",
       "oauthClient.create",
+      "webhookSubscription.create",
+      "webhookSubscription.rotate",
     ]);
     expect(CORE_OPERATIONS.filter(({ resultPolicy }) => (
       resultPolicy === "APPLICATION"
-    ))).toHaveLength(90);
+    ))).toHaveLength(95);
     expect(source).not.toContain("@reserbase/server");
     expect(source).not.toContain(process.cwd());
     expect(source).toContain(
@@ -41,6 +44,9 @@ describe("generated v1 client", () => {
     );
     expect(source).toContain(
       "OneTimeSecretIssuance<OAuthClientResource, string | null>",
+    );
+    expect(source).toContain(
+      "OneTimeSecretIssuance<WebhookSubscriptionResource, string>",
     );
   });
 
@@ -150,6 +156,36 @@ describe("generated v1 client", () => {
         },
         secret: "raw-oauth-secret-marker",
       },
+      {
+        resource: {
+          organizationId: "organization-one",
+          subscriptionId: "subscription-one",
+          endpointUrl: "https://hooks.example.test/reserbase",
+          eventTypes: ["booking.created"],
+          state: "ACTIVE",
+          signingVersion: 1,
+          previousSigningValidUntil: null,
+          createdAt: "2026-08-01T00:00:00.000Z",
+          updatedAt: "2026-08-01T00:00:00.000Z",
+          disabledAt: null,
+        },
+        secret: "raw-webhook-secret-marker-v1",
+      },
+      {
+        resource: {
+          organizationId: "organization-one",
+          subscriptionId: "subscription-one",
+          endpointUrl: "https://hooks.example.test/reserbase",
+          eventTypes: ["booking.created"],
+          state: "ACTIVE",
+          signingVersion: 2,
+          previousSigningValidUntil: "2026-08-01T00:05:00.000Z",
+          createdAt: "2026-08-01T00:00:00.000Z",
+          updatedAt: "2026-08-01T00:01:00.000Z",
+          disabledAt: null,
+        },
+        secret: "raw-webhook-secret-marker-v2",
+      },
     ] as const;
     const requests: Request[] = [];
     const fetch = vi.fn(async (input: string | URL | Request) => {
@@ -187,6 +223,19 @@ describe("generated v1 client", () => {
         scopes: ["api:read"],
       },
     });
+    const webhookCreate = client.webhookSubscriptionCreate({
+      organizationId: "organization-one",
+      body: {
+        subscriptionId: "subscription-one",
+        endpointUrl: "https://hooks.example.test/reserbase",
+        eventTypes: ["booking.created"],
+      },
+    });
+    const webhookRotate = client.webhookSubscriptionRotate({
+      organizationId: "organization-one",
+      path: { subscriptionId: "subscription-one" },
+      body: { overlapSeconds: 300 },
+    });
 
     expectTypeOf(apiCredential).toEqualTypeOf<Promise<
       OneTimeSecretIssuance<ApiCredentialResource, string>
@@ -209,10 +258,18 @@ describe("generated v1 client", () => {
       .toEqualTypeOf<string | null>();
     expectTypeOf<OneTimeSecretIssuance<OAuthClientResource>["secret"]>()
       .toEqualTypeOf<string | null>();
+    expectTypeOf(webhookCreate).toEqualTypeOf<Promise<
+      OneTimeSecretIssuance<WebhookSubscriptionResource, string>
+    >>();
+    expectTypeOf(webhookRotate).toEqualTypeOf<Promise<
+      OneTimeSecretIssuance<WebhookSubscriptionResource, string>
+    >>();
     await expect(apiCredential).resolves.toEqual(responses[0]);
     await expect(applicationPassword).resolves.toEqual(responses[1]);
     await expect(oauthClient).resolves.toEqual(responses[2]);
-    expect(requests).toHaveLength(3);
+    await expect(webhookCreate).resolves.toEqual(responses[3]);
+    await expect(webhookRotate).resolves.toEqual(responses[4]);
+    expect(requests).toHaveLength(5);
     expect(requests.every((request) => (
       request.headers.get("idempotency-key") === null
     ))).toBe(true);

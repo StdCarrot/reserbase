@@ -48,6 +48,19 @@ export interface OAuthClientResource {
   readonly scopes: readonly string[];
 }
 
+export interface WebhookSubscriptionResource {
+  readonly organizationId: string;
+  readonly subscriptionId: string;
+  readonly endpointUrl: string;
+  readonly eventTypes: readonly string[];
+  readonly state: "ACTIVE" | "DISABLED";
+  readonly signingVersion: number;
+  readonly previousSigningValidUntil: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly disabledAt: string | null;
+}
+
 export interface ApiErrorBody {
   readonly code: string;
   readonly message: string;
@@ -613,6 +626,48 @@ export const CORE_OPERATIONS = Object.freeze([
     method: "GET",
     path: "/waitlist/{waitlistEntryId}",
     resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "webhookSubscription.create",
+    method: "POST",
+    path: "/webhook-subscriptions",
+    resultPolicy: "ONE_TIME_SECRET"
+  },
+  {
+    operationId: "webhookSubscription.disable",
+    method: "DELETE",
+    path: "/webhook-subscriptions/{subscriptionId}",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "webhookSubscription.inspect",
+    method: "GET",
+    path: "/webhook-subscriptions/{subscriptionId}/deliveries",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "webhookSubscription.read",
+    method: "GET",
+    path: "/webhook-subscriptions/{subscriptionId}",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "webhookSubscription.rotate",
+    method: "POST",
+    path: "/webhook-subscriptions/{subscriptionId}/rotate",
+    resultPolicy: "ONE_TIME_SECRET"
+  },
+  {
+    operationId: "webhookSubscription.test",
+    method: "POST",
+    path: "/webhook-subscriptions/{subscriptionId}/test",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "webhookSubscription.update",
+    method: "PATCH",
+    path: "/webhook-subscriptions/{subscriptionId}",
+    resultPolicy: "APPLICATION"
   }
 ].map((operation) => (
   Object.freeze(operation)
@@ -715,7 +770,14 @@ export type CoreOperationId = "apiCredential.create"
   | "waitlist.join"
   | "waitlist.leave"
   | "waitlist.listManaged"
-  | "waitlist.readOwn";
+  | "waitlist.readOwn"
+  | "webhookSubscription.create"
+  | "webhookSubscription.disable"
+  | "webhookSubscription.inspect"
+  | "webhookSubscription.read"
+  | "webhookSubscription.rotate"
+  | "webhookSubscription.test"
+  | "webhookSubscription.update";
 
 export interface OperationInput {
   readonly path?: Readonly<Record<string, string>>;
@@ -1226,6 +1288,34 @@ export class ReserbaseClient {
 
   waitlistReadOwn(input: OperationInput = {}) {
     return this.invoke("waitlist.readOwn", input);
+  }
+
+  webhookSubscriptionCreate(input: OneTimeSecretOperationInput = {}) {
+    return this.invoke("webhookSubscription.create", input) as unknown as Promise<OneTimeSecretIssuance<WebhookSubscriptionResource, string>>;
+  }
+
+  webhookSubscriptionDisable(input: OperationInput = {}) {
+    return this.invoke("webhookSubscription.disable", input);
+  }
+
+  webhookSubscriptionInspect(input: OperationInput = {}) {
+    return this.invoke("webhookSubscription.inspect", input);
+  }
+
+  webhookSubscriptionRead(input: OperationInput = {}) {
+    return this.invoke("webhookSubscription.read", input);
+  }
+
+  webhookSubscriptionRotate(input: OneTimeSecretOperationInput = {}) {
+    return this.invoke("webhookSubscription.rotate", input) as unknown as Promise<OneTimeSecretIssuance<WebhookSubscriptionResource, string>>;
+  }
+
+  webhookSubscriptionTest(input: OperationInput = {}) {
+    return this.invoke("webhookSubscription.test", input);
+  }
+
+  webhookSubscriptionUpdate(input: OperationInput = {}) {
+    return this.invoke("webhookSubscription.update", input);
   }
 }
 

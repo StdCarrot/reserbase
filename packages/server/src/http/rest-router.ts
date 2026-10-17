@@ -225,6 +225,7 @@ function errorResponse(
 
 function successResponse(
   result: PublicOperationResult,
+  operation: PublicOperationDefinition,
   request: Request,
   requestId: string,
   origin: string | undefined,
@@ -234,9 +235,10 @@ function successResponse(
   if (isOneTimeSecretIssuance(result)) {
     const headers = commonHeaders(requestId, origin, rateLimit);
     headers.set("cache-control", "no-store");
+    const status = operation.success === "CREATED" ? 201 : 200;
     return request.method === "HEAD"
-      ? new Response(null, { status: 201, headers })
-      : jsonResponse(result, 201, headers);
+      ? new Response(null, { status, headers })
+      : jsonResponse(result, status, headers);
   }
   const status = result.category === "VALUE"
     ? 200
@@ -462,6 +464,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
         }
         return successResponse(
           result,
+          operation,
           request,
           requestId,
           origin,

@@ -33,6 +33,8 @@ export const CORE_PUBLIC_PERMISSION_IDS = Object.freeze([
   "reserbase.waitlist.read",
   "reserbase.waitlist.join",
   "reserbase.waitlist.manage",
+  "reserbase.webhook.read",
+  "reserbase.webhook.manage",
   "reserbase.audit.read",
   "reserbase.user.read",
   "reserbase.user.manage",

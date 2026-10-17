@@ -33,6 +33,7 @@ import {
 import {
   createReferenceOperationServices,
 } from "./reserbase-operations.js";
+import { createReferenceWebhookSecretStore } from "./webhook-secret-store.js";
 import {
   resolveReferenceIdentityConfiguration,
 } from "./public-origin.js";
@@ -83,6 +84,9 @@ function createReferenceReserbase() {
   const authIssuer = identityConfiguration.issuer;
   const authInteractionBasePath = identityConfiguration.interactionBasePath;
   const credentialProtectionKey = getCredentialProtectionKey();
+  const webhookSecrets = createReferenceWebhookSecretStore(
+    credentialProtectionKey,
+  );
   const browserFixture = resolveStage41BrowserFixture();
   const createdAuthAdapter = createAuthAdapter({
     credentialProtectionKey,
@@ -147,6 +151,7 @@ function createReferenceReserbase() {
     initializeDataSource: initializeReferenceCompositionDataSource,
     resolveExchangeCredentials,
     resolveOAuthManagement,
+    webhookSecrets,
   });
   const coreConfig = Object.freeze({
     authAdapter,

@@ -80,6 +80,13 @@ const EXPECTED_OPERATION_IDS = [
   "waitlist.readOwn",
   "waitlist.leave",
   "waitlist.listManaged",
+  "webhookSubscription.create",
+  "webhookSubscription.read",
+  "webhookSubscription.update",
+  "webhookSubscription.disable",
+  "webhookSubscription.rotate",
+  "webhookSubscription.test",
+  "webhookSubscription.inspect",
   "audit.list",
   "audit.read",
   "user.list",
@@ -124,6 +131,7 @@ const REQUIRED_IDEMPOTENCY_IDS = new Set<string>([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
+  "webhookSubscription.test",
 ]);
 
 const EXPECTED_IDEMPOTENCY_MAP = Object.freeze(Object.fromEntries(
@@ -137,6 +145,8 @@ const ONE_TIME_SECRET_OPERATION_IDS = new Set<string>([
   "oauthClient.create",
   "apiCredential.create",
   "applicationPassword.create",
+  "webhookSubscription.create",
+  "webhookSubscription.rotate",
 ]);
 
 const FAMILY_SCENARIOS = {
@@ -160,6 +170,7 @@ const FAMILY_SCENARIOS = {
   ],
   bookingSeries: ["AC-02", "AC-05"],
   waitlist: ["MU-05", "AC-04"],
+  webhookSubscription: ["CX-05", "CX-06"],
   audit: ["MR-04", "CX-01", "CX-10"],
   user: ["CX-09"],
   authSession: ["CX-09"],
@@ -417,6 +428,35 @@ const EXPECTED_ERROR_CODE_MAP = {
   "waitlist.readOwn": TENANT_TARGET_ERRORS,
   "waitlist.leave": TENANT_TARGET_MUTATION_ERRORS,
   "waitlist.listManaged": ORGANIZATION_ERRORS,
+  "webhookSubscription.create": [
+    ...ORGANIZATION_ISSUANCE_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_CONFLICT",
+  ],
+  "webhookSubscription.read": [
+    ...TENANT_TARGET_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+  ],
+  "webhookSubscription.update": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+  ],
+  "webhookSubscription.disable": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+  ],
+  "webhookSubscription.rotate": [
+    ...ORGANIZATION_ISSUANCE_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+    "WEBHOOK_SECRET_ROTATION_CONFLICT",
+  ],
+  "webhookSubscription.test": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+  ],
+  "webhookSubscription.inspect": [
+    ...TENANT_TARGET_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+  ],
   "audit.list": ORGANIZATION_ERRORS,
   "audit.read": TENANT_TARGET_ERRORS,
   "user.list": AUTH_ERRORS,
@@ -478,7 +518,7 @@ describe("core public operation catalog", () => {
     expect(CORE_OPERATION_IDS).toEqual(EXPECTED_OPERATION_IDS);
     expect(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId))
       .toEqual(EXPECTED_OPERATION_IDS);
-    expect(new Set(CORE_OPERATION_IDS).size).toBe(93);
+    expect(new Set(CORE_OPERATION_IDS).size).toBe(100);
     expect(Object.isFrozen(CORE_OPERATION_IDS)).toBe(true);
     expect(Object.isFrozen(CORE_OPERATION_CATALOG)).toBe(true);
   });
@@ -489,9 +529,9 @@ describe("core public operation catalog", () => {
     expect(Object.keys(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
       .toEqual(EXPECTED_OPERATION_IDS);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
-      .toHaveLength(93);
+      .toHaveLength(100);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS)
-      .filter(Boolean)).toHaveLength(18);
+      .filter(Boolean)).toHaveLength(19);
 
     for (const operation of CORE_OPERATION_CATALOG) {
       expect(operation.idempotencyRequired)
@@ -509,7 +549,7 @@ describe("core public operation catalog", () => {
     }
   });
 
-  test("classifies exactly three one-time secret issuance operations", () => {
+  test("classifies exactly five one-time secret issuance operations", () => {
     const actual = Object.fromEntries(CORE_OPERATION_CATALOG.map((operation) => [
       operation.operationId,
       (operation as typeof operation & { resultPolicy?: string }).resultPolicy,

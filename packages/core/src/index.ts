@@ -60,6 +60,7 @@ export * from "./ports/notification-audience.js";
 export * from "./ports/notification-delivery-store.js";
 export * from "./ports/notification-failure.js";
 export * from "./ports/notification-template-store.js";
+export * from "./ports/webhook-store.js";
 export * from "./ports/operation-scope.js";
 export * from "./ports/occurrence-template-store.js";
 export * from "./ports/public-operation-repositories.js";

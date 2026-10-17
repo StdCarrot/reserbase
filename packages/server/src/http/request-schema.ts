@@ -25,6 +25,7 @@ const ARRAY_FIELDS = new Set([
   "byWeekday",
   "grantTypes",
   "exclusionRecurrenceIds",
+  "eventTypes",
   "occurrenceIds",
   "participantIds",
   "permissionIds",

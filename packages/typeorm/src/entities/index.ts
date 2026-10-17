@@ -51,6 +51,8 @@ import { createServiceEntity } from "./service.js";
 import { createSystemAuditEntryEntity } from "./system-audit-entry.js";
 import { createSystemIdempotencyRecordEntity } from "./system-idempotency-record.js";
 import { createWaitlistEntryEntity } from "./waitlist-entry.js";
+import { createWebhookDeliveryEntity } from "./webhook-delivery.js";
+import { createWebhookSubscriptionEntity } from "./webhook-subscription.js";
 import type { DatabaseNamespace } from "../namespace.js";
 
 export type { ResourceRecord } from "./resource.js";
@@ -59,6 +61,8 @@ export { occurrenceTemplateBaseTableName, occurrenceTemplateEntityName, type Occ
 export { occurrenceTemplateMaterializationBaseTableName, occurrenceTemplateMaterializationEntityName, type OccurrenceTemplateMaterializationRecord } from "./occurrence-template-materialization.js";
 export { notificationTemplateBaseTableName, notificationTemplateEntityName, type NotificationTemplateRow } from "./notification-template.js";
 export { notificationDeliveryBaseTableName, notificationDeliveryEntityName, type NotificationDeliveryRow } from "./notification-delivery.js";
+export { webhookSubscriptionBaseTableName, webhookSubscriptionEntityName, type WebhookSubscriptionRow } from "./webhook-subscription.js";
+export { webhookDeliveryBaseTableName, webhookDeliveryEntityName, type WebhookDeliveryRow } from "./webhook-delivery.js";
 export {
   outboxRecordBaseTableName,
   outboxRecordEntityName,
@@ -181,6 +185,8 @@ export function createReserbaseEntities(
     createOutboxAttemptEntity(namespace),
     createNotificationTemplateEntity(namespace),
     createNotificationDeliveryEntity(namespace),
+    createWebhookSubscriptionEntity(namespace),
+    createWebhookDeliveryEntity(namespace),
   ];
 
   Object.freeze(entities);

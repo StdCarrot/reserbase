@@ -49,6 +49,7 @@ export * from "./operations/scope-service.js";
 export * from "./operations/schedule-availability-service.js";
 export * from "./operations/system-organization-service.js";
 export * from "./operations/waitlist-service.js";
+export * from "./operations/webhook-subscription-service.js";
 export * from "./operations/commands/booking-command.js";
 export * from "./operations/commands/booking-series-command.js";
 export * from "./public-mount-paths.js";

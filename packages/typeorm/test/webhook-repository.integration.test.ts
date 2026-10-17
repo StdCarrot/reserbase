@@ -1,0 +1,209 @@
+import {
+  createOrganizationOperationScope,
+  createWebhookFailureMetadata,
+  requireOrganizationContext,
+} from "@reserbase/core";
+import { DataSource } from "typeorm";
+import { afterEach, describe, expect, test } from "vitest";
+
+import {
+  createDatabaseNamespace,
+  createReserbaseDataSourceConfiguration,
+  createTypeOrmOutboxRepository,
+  createTypeOrmTenancyRepositories,
+  createTypeOrmWebhookRepository,
+} from "../src/index.js";
+
+const openDataSources = new Set<DataSource>();
+
+afterEach(async () => {
+  for (const dataSource of openDataSources) {
+    if (dataSource.isInitialized) await dataSource.destroy();
+  }
+  openDataSources.clear();
+});
+
+async function fixture() {
+  const tablePrefix = "webhook_";
+  const namespace = createDatabaseNamespace({ dialect: "sqlite", tablePrefix });
+  const configuration = createReserbaseDataSourceConfiguration(namespace);
+  const dataSource = new DataSource({
+    type: "better-sqlite3",
+    database: ":memory:",
+    entities: [...configuration.entities],
+    migrations: [...configuration.migrations],
+  });
+  openDataSources.add(dataSource);
+  await dataSource.initialize();
+  await dataSource.runMigrations();
+  await createTypeOrmTenancyRepositories(dataSource).systemOrganizations.insert({
+    organizationId: "organization-a",
+    displayName: "Organization A",
+    state: "ACTIVE",
+  });
+  const outboxEvent = await dataSource.transaction(async (manager) => (
+    createTypeOrmOutboxRepository(dataSource, manager).append({
+      schemaVersion: 1,
+      eventId: "event-webhook-1",
+      eventType: "booking.created",
+      scope: { kind: "ORGANIZATION", organizationId: "organization-a" },
+      aggregate: { type: "booking", id: "booking-a" },
+      payload: {},
+      jobId: "delivery.booking-domain-event",
+      attemptLimit: 3,
+    })
+  ));
+  const scope = createOrganizationOperationScope(requireOrganizationContext({
+    principal: { kind: "principal", principalId: "principal-a" },
+    organizationId: "organization-a",
+    locale: "en",
+    timeZone: "UTC",
+    permissions: [],
+    requestId: "request-a",
+  }));
+  return { dataSource, tablePrefix, scope, outboxEvent };
+}
+
+describe("webhook repository", () => {
+  test("migration 20 creates exactly subscription and delivery tables and reverses", async () => {
+    const { dataSource, tablePrefix } = await fixture();
+    const rows = await dataSource.query(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ? ORDER BY name",
+      [`${tablePrefix}webhook_%`],
+    ) as Array<{ name: string }>;
+    expect(rows.map(({ name }) => name)).toEqual([
+      `${tablePrefix}webhook_delivery`,
+      `${tablePrefix}webhook_subscription`,
+    ]);
+    await dataSource.undoLastMigration();
+    await expect(dataSource.query(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ? ORDER BY name",
+      [`${tablePrefix}webhook_%`],
+    )).resolves.toEqual([]);
+  });
+
+  test("stores only secret references, rotates with overlap, and scopes active selection", async () => {
+    const { dataSource, scope, tablePrefix } = await fixture();
+    const repository = createTypeOrmWebhookRepository(dataSource);
+    const created = await repository.create(scope, {
+      subscriptionId: "subscription-a",
+      endpointUrl: "https://hooks.example.test/reserbase",
+      eventTypes: ["booking.created", "booking.cancelled"],
+      currentSecret: {
+        reference: "external-secret-reference-v1",
+        keyId: "envelope-key-a",
+        version: 1,
+      },
+    });
+    expect(created).toMatchObject({
+      state: "ACTIVE",
+      currentSecret: { version: 1 },
+      previousSecret: null,
+    });
+    await expect(repository.findActiveForEvent({
+      organizationId: "organization-a",
+      eventType: "booking.created",
+    })).resolves.toHaveLength(1);
+    await expect(repository.findActiveForEvent({
+      organizationId: "organization-a",
+      eventType: "booking.approved",
+    })).resolves.toEqual([]);
+
+    const rotated = await repository.rotateSecret(scope, {
+      subscriptionId: "subscription-a",
+      secret: {
+        reference: "external-secret-reference-v2",
+        keyId: "envelope-key-b",
+        version: 2,
+      },
+      previousSecretValidUntil: "2026-07-30T00:00:00.000Z",
+    });
+    expect(rotated).toMatchObject({
+      currentSecret: { reference: "external-secret-reference-v2", version: 2 },
+      previousSecret: { reference: "external-secret-reference-v1", version: 1 },
+      previousSecretValidUntil: "2026-07-30T00:00:00.000Z",
+    });
+    const raw = JSON.stringify(await dataSource.query(
+      `SELECT * FROM "${tablePrefix}webhook_subscription"`,
+    ));
+    expect(raw).toContain("external-secret-reference-v2");
+    expect(raw).not.toContain("whsec_");
+    expect(raw).not.toContain("raw-secret");
+
+    await repository.disable(scope, "subscription-a");
+    await expect(repository.findActiveForEvent({
+      organizationId: "organization-a",
+      eventType: "booking.created",
+    })).resolves.toEqual([]);
+  });
+
+  test("freezes the endpoint per event and persists bounded attempt metadata", async () => {
+    const { dataSource, scope, outboxEvent } = await fixture();
+    const repository = createTypeOrmWebhookRepository(dataSource);
+    await repository.create(scope, {
+      subscriptionId: "subscription-a",
+      endpointUrl: "https://hooks.example.test/original",
+      eventTypes: ["booking.created"],
+      currentSecret: {
+        reference: "external-secret-reference-v1",
+        keyId: "envelope-key-a",
+        version: 1,
+      },
+    });
+    const prepared = await repository.prepare({
+      deliveryId: "a".repeat(64),
+      organizationId: "organization-a",
+      eventId: "event-webhook-1",
+      subscriptionId: "subscription-a",
+      endpointUrl: "https://hooks.example.test/original",
+      eventType: "booking.created",
+      eventCreatedAt: outboxEvent.occurredAt,
+    });
+    await repository.update(scope, {
+      subscriptionId: "subscription-a",
+      endpointUrl: "https://hooks.example.test/changed",
+      eventTypes: ["booking.created"],
+    });
+    await expect(repository.prepare({
+      ...prepared,
+      endpointUrl: "https://hooks.example.test/changed",
+    })).rejects.toThrow(/conflict/iu);
+    const identity = {
+      deliveryId: prepared.deliveryId,
+      organizationId: prepared.organizationId,
+      eventId: prepared.eventId,
+      subscriptionId: prepared.subscriptionId,
+    };
+    await expect(repository.beginAttempt(identity)).resolves.toMatchObject({
+      attemptCount: 1,
+    });
+    await expect(repository.markFailed(
+      identity,
+      createWebhookFailureMetadata("WEBHOOK_RESPONSE_RETRYABLE"),
+      {
+        responseStatus: 503,
+        responseContentType: "text/plain",
+        responseBytes: 8_192,
+        durationMilliseconds: 25,
+      },
+    )).resolves.toMatchObject({
+      state: "PENDING",
+      responseStatus: 503,
+      responseBytes: 8_192,
+      failureCode: "WEBHOOK_RESPONSE_RETRYABLE",
+    });
+    await expect(repository.markDelivered(identity, {
+      responseStatus: 204,
+      responseContentType: null,
+      responseBytes: 0,
+      durationMilliseconds: 4,
+    })).resolves.toMatchObject({
+      state: "DELIVERED",
+      responseStatus: 204,
+      failureCode: null,
+      deliveredAt: expect.any(String),
+    });
+    await expect(repository.inspect(scope, "subscription-a"))
+      .resolves.toMatchObject([{ endpointUrl: "https://hooks.example.test/original" }]);
+  });
+});

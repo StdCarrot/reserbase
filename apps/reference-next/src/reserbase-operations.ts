@@ -7,6 +7,7 @@ import {
 import {
   resolveInheritedPolicy,
   type TrustedOrganizationContext,
+  type WebhookSecretStore,
 } from "@reserbase/core";
 import {
   CORE_OPERATION_IDS,
@@ -32,6 +33,8 @@ import {
   createSystemAuditService,
   createSystemOrganizationService,
   createWaitlistService,
+  createWebhookSubscriptionOperationServices,
+  createWebhookTestEnqueuer,
   operationResult,
   type AuthorizedCoreOperationServices,
   type CoreOperationServiceFamilies,
@@ -54,6 +57,8 @@ import {
   createTypeOrmSystemIdempotencyRepository,
   createTypeOrmTenancyRepositories,
   createTypeOrmWaitlistRepository,
+  createTypeOrmWebhookRepository,
+  createTypeOrmOutboxRepository,
   readDatabaseTime,
 } from "@reserbase/typeorm";
 import type { DataSource } from "typeorm";
@@ -62,6 +67,7 @@ export interface ReferenceOperationCompositionConfig {
   readonly credentialProtectionKey: Uint8Array;
   readonly dataSource: DataSource;
   readonly identity: DefaultIdentityService;
+  readonly webhookSecrets: WebhookSecretStore;
   initializeDataSource(): Promise<DataSource>;
   resolveExchangeCredentials(): Promise<ExchangeCredentialService>;
   resolveOAuthManagement(): Promise<OAuthManagementStore>;
@@ -411,6 +417,16 @@ function createReferenceOperationFamilyComposer(
           mutations: createTypeOrmWaitlistRepository(dataSource),
           queries: createTypeOrmPublicWaitlistQueryRepository(dataSource),
         }));
+      case "webhookSubscription":
+        return asFamilyService(createWebhookSubscriptionOperationServices({
+          audit: createTypeOrmAuditRepository(dataSource),
+          mutations: await resolveOrganizationMutations(),
+          repository: createTypeOrmWebhookRepository(dataSource),
+          secrets: config.webhookSecrets,
+          tests: createWebhookTestEnqueuer({
+            outbox: createTypeOrmOutboxRepository(dataSource),
+          }),
+        }).webhookSubscription);
       case "audit":
         return asFamilyService(createAuditQueryService({
           repository: createTypeOrmPublicAuditQueryRepository(dataSource),
@@ -447,6 +463,9 @@ export function createReferenceOperationServices(
     || !(config.credentialProtectionKey instanceof Uint8Array)
     || typeof config.identity !== "object"
     || config.identity === null
+    || typeof config.webhookSecrets?.store !== "function"
+    || typeof config.webhookSecrets?.resolve !== "function"
+    || typeof config.webhookSecrets?.remove !== "function"
     || typeof config.initializeDataSource !== "function"
     || typeof config.resolveExchangeCredentials !== "function"
     || typeof config.resolveOAuthManagement !== "function"

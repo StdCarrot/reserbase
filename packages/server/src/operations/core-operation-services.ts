@@ -22,7 +22,9 @@ import type {
 export type OneTimeSecretOperationId =
   | "oauthClient.create"
   | "apiCredential.create"
-  | "applicationPassword.create";
+  | "applicationPassword.create"
+  | "webhookSubscription.create"
+  | "webhookSubscription.rotate";
 
 export type PublicOperationResult =
   | ApplicationResult
@@ -95,6 +97,10 @@ export interface CoreOperationServiceFamilies {
     "read" | "create" | "editOccurrence" | "splitForward" | "editWhole"
   >;
   readonly waitlist: Family<"join" | "readOwn" | "leave" | "listManaged">;
+  readonly webhookSubscription: Family<
+    "create" | "read" | "update" | "disable" | "rotate" | "test" | "inspect",
+    "create" | "rotate"
+  >;
   readonly audit: Family<"list" | "read">;
   readonly user: Family<"list" | "create">;
   readonly authSession: Family<"list" | "revoke">;
@@ -158,6 +164,9 @@ const FAMILY_METHODS = Object.freeze({
     "read", "create", "editOccurrence", "splitForward", "editWhole",
   ],
   waitlist: ["join", "readOwn", "leave", "listManaged"],
+  webhookSubscription: [
+    "create", "read", "update", "disable", "rotate", "test", "inspect",
+  ],
   audit: ["list", "read"],
   user: ["list", "create"],
   authSession: ["list", "revoke"],
@@ -276,6 +285,13 @@ export function createCoreOperationServices(
     "waitlist.readOwn": f.waitlist.readOwn,
     "waitlist.leave": f.waitlist.leave,
     "waitlist.listManaged": f.waitlist.listManaged,
+    "webhookSubscription.create": f.webhookSubscription.create,
+    "webhookSubscription.read": f.webhookSubscription.read,
+    "webhookSubscription.update": f.webhookSubscription.update,
+    "webhookSubscription.disable": f.webhookSubscription.disable,
+    "webhookSubscription.rotate": f.webhookSubscription.rotate,
+    "webhookSubscription.test": f.webhookSubscription.test,
+    "webhookSubscription.inspect": f.webhookSubscription.inspect,
     "audit.list": f.audit.list,
     "audit.read": f.audit.read,
     "user.list": f.user.list,

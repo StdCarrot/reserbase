@@ -89,6 +89,11 @@ describe("core operation services", () => {
       waitlist: {
         join: handler(), readOwn: handler(), leave: handler(), listManaged: handler(),
       },
+      webhookSubscription: {
+        create: issuanceHandler(), read: handler(), update: handler(),
+        disable: handler(), rotate: issuanceHandler(), test: handler(),
+        inspect: handler(),
+      },
       audit: { list: handler(), read: handler() },
       user: { list: handler(), create: handler() },
       authSession: { list: handler(), revoke: handler() },

@@ -89,6 +89,13 @@ const PREVIOUSLY_PROVEN_OPERATION_IDS = Object.freeze([
   "applicationPassword.list",
   "applicationPassword.create",
   "applicationPassword.revoke",
+  "webhookSubscription.create",
+  "webhookSubscription.read",
+  "webhookSubscription.update",
+  "webhookSubscription.disable",
+  "webhookSubscription.rotate",
+  "webhookSubscription.test",
+  "webhookSubscription.inspect",
 ] as const satisfies readonly CoreOperationId[]);
 
 const CORRECTIVE_OPERATION_IDS = Object.freeze([
@@ -401,6 +408,11 @@ describe("public operation service contracts", () => {
       waitlist: {
         join: other(), readOwn: other(), leave: other(), listManaged: other(),
       },
+      webhookSubscription: {
+        create: issuanceProvenElsewhere(), read: other(), update: other(),
+        disable: other(), rotate: issuanceProvenElsewhere(), test: other(),
+        inspect: other(),
+      },
       audit: { list: other(), read: other() },
       user: identity.user,
       authSession: identity.authSession,
@@ -709,6 +721,15 @@ describe("public operation service contracts", () => {
         editWhole: provenElsewhere(),
       },
       waitlist,
+      webhookSubscription: {
+        create: issuanceProvenElsewhere(),
+        read: provenElsewhere(),
+        update: provenElsewhere(),
+        disable: provenElsewhere(),
+        rotate: issuanceProvenElsewhere(),
+        test: provenElsewhere(),
+        inspect: provenElsewhere(),
+      },
       audit: {
         list: provenElsewhere(),
         read: provenElsewhere(),

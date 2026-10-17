@@ -32,8 +32,9 @@ import {
   createReferenceOperationServices,
   requireReferenceOperationBindings,
 } from "../src/reserbase-operations.js";
+import { createReferenceWebhookSecretStore } from "../src/webhook-secret-store.js";
 
-const STAGE_4_CORE_OPERATION_IDS = Object.freeze([
+const CURRENT_CORE_OPERATION_IDS = Object.freeze([
   "systemOrganization.list",
   "systemOrganization.read",
   "systemOrganization.create",
@@ -104,6 +105,13 @@ const STAGE_4_CORE_OPERATION_IDS = Object.freeze([
   "waitlist.readOwn",
   "waitlist.leave",
   "waitlist.listManaged",
+  "webhookSubscription.create",
+  "webhookSubscription.read",
+  "webhookSubscription.update",
+  "webhookSubscription.disable",
+  "webhookSubscription.rotate",
+  "webhookSubscription.test",
+  "webhookSubscription.inspect",
   "audit.list",
   "audit.read",
   "user.list",
@@ -329,6 +337,7 @@ describe("reference public operation composition", () => {
       },
       resolveExchangeCredentials,
       resolveOAuthManagement,
+      webhookSecrets: createReferenceWebhookSecretStore(credentialProtectionKey),
     });
     const requestContext = context({
       permissionIds: CORE_PUBLIC_PERMISSION_IDS,
@@ -427,7 +436,7 @@ describe("reference public operation composition", () => {
 
   test("rejects swapped owners and generic placeholder bindings", () => {
     const expected = Object.freeze(Object.fromEntries(
-      STAGE_4_CORE_OPERATION_IDS.map((operationId) => [
+      CURRENT_CORE_OPERATION_IDS.map((operationId) => [
         operationId,
         async () => createApplicationResult({
           category: "VALUE",
@@ -444,7 +453,7 @@ describe("reference public operation composition", () => {
       payload: "placeholder",
     });
     const generic = Object.freeze(Object.fromEntries(
-      STAGE_4_CORE_OPERATION_IDS.map((operationId) => [
+      CURRENT_CORE_OPERATION_IDS.map((operationId) => [
         operationId,
         placeholder,
       ]),
@@ -458,13 +467,13 @@ describe("reference public operation composition", () => {
     );
   });
 
-  test("matches the Stage 4 catalog and returns each operation's exact authorization outcome", async () => {
-    expect(CORE_OPERATION_IDS).toEqual(STAGE_4_CORE_OPERATION_IDS);
+  test("matches the current catalog and returns each operation's exact authorization outcome", async () => {
+    expect(CORE_OPERATION_IDS).toEqual(CURRENT_CORE_OPERATION_IDS);
     const operations = referenceReserbase.server.operations;
     expect(operations).toBeDefined();
-    expect(Object.keys(operations ?? {})).toEqual(STAGE_4_CORE_OPERATION_IDS);
+    expect(Object.keys(operations ?? {})).toEqual(CURRENT_CORE_OPERATION_IDS);
     expect(new Set(Object.values(operations ?? {})).size).toBe(
-      STAGE_4_CORE_OPERATION_IDS.length,
+      CURRENT_CORE_OPERATION_IDS.length,
     );
 
     const anonymous: ReserbaseRequestContext = Object.freeze({
@@ -479,7 +488,7 @@ describe("reference public operation composition", () => {
       principalId: "reference-operation-organizationless",
       requestId: "reference-operation-organizationless",
     });
-    for (const operationId of STAGE_4_CORE_OPERATION_IDS) {
+    for (const operationId of CURRENT_CORE_OPERATION_IDS) {
       const family = operationId.slice(0, operationId.indexOf("."));
       const systemScoped = SYSTEM_SCOPED_OPERATION_FAMILIES.has(family);
       const expected = systemScoped
@@ -694,6 +703,45 @@ describe("reference public operation composition", () => {
       resource: { credentialId: expect.any(String) },
       secret: expect.any(String),
     });
+    const webhookIssuance = await operations["webhookSubscription.create"]({
+      context: organizationRequestContext,
+      target: {},
+      arguments: [{
+        subscriptionId: "reference-operation-webhook",
+        endpointUrl: "https://hooks.example.test/reference",
+        eventTypes: ["booking.created"],
+      }],
+    });
+    expect(webhookIssuance).toMatchObject({
+      resource: {
+        subscriptionId: "reference-operation-webhook",
+        signingVersion: 1,
+      },
+      secret: expect.stringMatching(/^whsec_/u),
+    });
+    const webhookTestInvocation = {
+      context: organizationRequestContext,
+      target: {},
+      arguments: [{
+        subscriptionId: "reference-operation-webhook",
+        idempotencyKey: "reference-operation-webhook-test",
+      }],
+    } as const;
+    const firstWebhookTest = await operations["webhookSubscription.test"](
+      webhookTestInvocation,
+    );
+    const replayedWebhookTest = await operations["webhookSubscription.test"](
+      webhookTestInvocation,
+    );
+    expect(firstWebhookTest).toEqual(replayedWebhookTest);
+    expect(firstWebhookTest).toMatchObject({
+      category: "ACCEPTED",
+      payload: { eventId: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+    });
+    await expect(dataSource.getRepository("ReserbaseOutboxRecord").countBy({
+      eventType: "webhook.test",
+      organizationId,
+    })).resolves.toBe(1);
 
     const organizationTarget = {
       scopeNodeIds: ["reference-operation-location"],
@@ -818,6 +866,13 @@ describe("reference public operation composition", () => {
         arguments: [query],
       },
       {
+        family: "webhookSubscription",
+        operationId: "webhookSubscription.read",
+        context: organizationRequestContext,
+        target: {},
+        arguments: ["reference-operation-webhook"],
+      },
+      {
         family: "audit",
         operationId: "audit.list",
         context: systemContext,
@@ -880,7 +935,7 @@ describe("reference public operation composition", () => {
       },
     ] as const;
     expect(probes.map(({ family }) => family)).toEqual([
-      ...new Set(STAGE_4_CORE_OPERATION_IDS.map((operationId) => (
+      ...new Set(CURRENT_CORE_OPERATION_IDS.map((operationId) => (
         operationId.slice(0, operationId.indexOf("."))
       ))),
     ]);

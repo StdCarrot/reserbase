@@ -100,6 +100,36 @@ function issuanceResourceSchema(operationId: string) {
       },
     };
   }
+  if (operationId.startsWith("webhookSubscription.")) {
+    return {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "organizationId",
+        "subscriptionId",
+        "endpointUrl",
+        "eventTypes",
+        "state",
+        "signingVersion",
+        "previousSigningValidUntil",
+        "createdAt",
+        "updatedAt",
+        "disabledAt",
+      ],
+      properties: {
+        organizationId: identifierSchema,
+        subscriptionId: identifierSchema,
+        endpointUrl: { type: "string", format: "uri", maxLength: 2_048 },
+        eventTypes: stringArraySchema,
+        state: { type: "string", enum: ["ACTIVE", "DISABLED"] },
+        signingVersion: { type: "integer", minimum: 1 },
+        previousSigningValidUntil: timestampSchema,
+        createdAt: { type: "string", format: "date-time" },
+        updatedAt: { type: "string", format: "date-time" },
+        disabledAt: timestampSchema,
+      },
+    };
+  }
   const applicationPassword = operationId === "applicationPassword.create";
   const identifier = applicationPassword
     ? "applicationPasswordId"

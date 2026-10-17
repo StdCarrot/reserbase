@@ -21,6 +21,7 @@ import { createMysqlCalendarProjectionMigration } from "./mysql/0000000000016-ca
 import { createMysqlExternalIdentityIssuerMigration } from "./mysql/0000000000017-external-identity-issuer.js";
 import { createMysqlOutboxMigration } from "./mysql/0000000000018-outbox.js";
 import { createMysqlNotificationsMigration } from "./mysql/0000000000019-notifications.js";
+import { createMysqlWebhooksMigration } from "./mysql/0000000000020-webhooks.js";
 import { createPostgresCompatibilityProofMigration } from "./postgres/0000000000001-compatibility-proof.js";
 import { createPostgresTenancyCatalogMigration } from "./postgres/0000000000003-tenancy-catalog.js";
 import { createPostgresAuditIdempotencyMigration } from "./postgres/0000000000004-audit-idempotency.js";
@@ -39,6 +40,7 @@ import { createPostgresCalendarProjectionMigration } from "./postgres/0000000000
 import { createPostgresExternalIdentityIssuerMigration } from "./postgres/0000000000017-external-identity-issuer.js";
 import { createPostgresOutboxMigration } from "./postgres/0000000000018-outbox.js";
 import { createPostgresNotificationsMigration } from "./postgres/0000000000019-notifications.js";
+import { createPostgresWebhooksMigration } from "./postgres/0000000000020-webhooks.js";
 import { createSqliteCompatibilityProofMigration } from "./sqlite/0000000000001-compatibility-proof.js";
 import { createSqliteProtocolRecordMigration } from "./sqlite/0000000000002-protocol-record.js";
 import { createSqliteTenancyCatalogMigration } from "./sqlite/0000000000003-tenancy-catalog.js";
@@ -58,6 +60,7 @@ import { createSqliteCalendarProjectionMigration } from "./sqlite/0000000000016-
 import { createSqliteExternalIdentityIssuerMigration } from "./sqlite/0000000000017-external-identity-issuer.js";
 import { createSqliteOutboxMigration } from "./sqlite/0000000000018-outbox.js";
 import { createSqliteNotificationsMigration } from "./sqlite/0000000000019-notifications.js";
+import { createSqliteWebhooksMigration } from "./sqlite/0000000000020-webhooks.js";
 
 export function createReserbaseMigrations(
   namespace: DatabaseNamespace,
@@ -83,6 +86,7 @@ export function createReserbaseMigrations(
         createPostgresExternalIdentityIssuerMigration(validatedNamespace),
         createPostgresOutboxMigration(validatedNamespace),
         createPostgresNotificationsMigration(validatedNamespace),
+        createPostgresWebhooksMigration(validatedNamespace),
       ]
     : validatedNamespace.dialect === "mysql"
       ? [
@@ -104,6 +108,7 @@ export function createReserbaseMigrations(
           createMysqlExternalIdentityIssuerMigration(validatedNamespace),
           createMysqlOutboxMigration(validatedNamespace),
           createMysqlNotificationsMigration(validatedNamespace),
+          createMysqlWebhooksMigration(validatedNamespace),
         ]
       : [
           createSqliteCompatibilityProofMigration(validatedNamespace),
@@ -125,6 +130,7 @@ export function createReserbaseMigrations(
           createSqliteExternalIdentityIssuerMigration(validatedNamespace),
           createSqliteOutboxMigration(validatedNamespace),
           createSqliteNotificationsMigration(validatedNamespace),
+          createSqliteWebhooksMigration(validatedNamespace),
         ];
 
   Object.freeze(migrations);

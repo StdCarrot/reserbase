@@ -488,6 +488,13 @@ export const CORE_OPERATION_IDS = Object.freeze([
   "waitlist.readOwn",
   "waitlist.leave",
   "waitlist.listManaged",
+  "webhookSubscription.create",
+  "webhookSubscription.read",
+  "webhookSubscription.update",
+  "webhookSubscription.disable",
+  "webhookSubscription.rotate",
+  "webhookSubscription.test",
+  "webhookSubscription.inspect",
   "audit.list",
   "audit.read",
   "user.list",
@@ -534,6 +541,7 @@ const REQUIRED_IDEMPOTENCY_OPERATION_IDS = Object.freeze([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
+  "webhookSubscription.test",
 ] as const satisfies readonly CoreOperationId[]);
 const REQUIRED_IDEMPOTENCY_OPERATION_ID_SET = new Set<string>(
   REQUIRED_IDEMPOTENCY_OPERATION_IDS,
@@ -576,6 +584,7 @@ const FAMILY_SCENARIOS = {
   ],
   bookingSeries: ["AC-02", "AC-05"],
   waitlist: ["MU-05", "AC-04"],
+  webhookSubscription: ["CX-05", "CX-06"],
   audit: ["MR-04", "CX-01", "CX-10"],
   user: ["CX-09"],
   authSession: ["CX-09"],
@@ -673,6 +682,14 @@ const applicationPasswordRead = authorization(alternative(
 const applicationPasswordManage = authorization(alternative(
   "reserbase.application-password.manage",
   { kind: "OWNERSHIP", relation: "REQUEST_PRINCIPAL" },
+));
+const webhookRead = authorization(alternative(
+  "reserbase.webhook.read",
+  { kind: "ORGANIZATION", roles: ["ORG_ADMIN"] },
+));
+const webhookManage = authorization(alternative(
+  "reserbase.webhook.manage",
+  { kind: "ORGANIZATION", roles: ["ORG_ADMIN"] },
 ));
 const organizationRead = authorization(alternative(
   "reserbase.organization.read",
@@ -1154,6 +1171,35 @@ const CORE_OPERATION_ERROR_CODES = {
   "waitlist.readOwn": TENANT_TARGET_ERRORS,
   "waitlist.leave": TENANT_TARGET_MUTATION_ERRORS,
   "waitlist.listManaged": ORGANIZATION_ERRORS,
+  "webhookSubscription.create": [
+    ...ORGANIZATION_ISSUANCE_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_CONFLICT",
+  ],
+  "webhookSubscription.read": [
+    ...TENANT_TARGET_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+  ],
+  "webhookSubscription.update": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+  ],
+  "webhookSubscription.disable": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+  ],
+  "webhookSubscription.rotate": [
+    ...ORGANIZATION_ISSUANCE_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+    "WEBHOOK_SECRET_ROTATION_CONFLICT",
+  ],
+  "webhookSubscription.test": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+  ],
+  "webhookSubscription.inspect": [
+    ...TENANT_TARGET_ERRORS,
+    "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+  ],
   "audit.list": ORGANIZATION_ERRORS,
   "audit.read": TENANT_TARGET_ERRORS,
   "user.list": AUTH_ERRORS,
@@ -1191,6 +1237,8 @@ const ONE_TIME_SECRET_OPERATION_IDS = new Set<CoreOperationId>([
   "oauthClient.create",
   "apiCredential.create",
   "applicationPassword.create",
+  "webhookSubscription.create",
+  "webhookSubscription.rotate",
 ]);
 
 function defineCoreOperation(
@@ -1407,6 +1455,27 @@ const CORE_OPERATION_DEFINITIONS = [
     authorization: waitlistLeave, mutation: true, success: "EMPTY",
   }),
   defineCoreOperation("waitlist.listManaged", { authorization: waitlistManage }),
+  defineCoreOperation("webhookSubscription.create", {
+    authorization: webhookManage, mutation: true, success: "CREATED",
+  }),
+  defineCoreOperation("webhookSubscription.read", {
+    authorization: webhookRead,
+  }),
+  defineCoreOperation("webhookSubscription.update", {
+    authorization: webhookManage, mutation: true,
+  }),
+  defineCoreOperation("webhookSubscription.disable", {
+    authorization: webhookManage, mutation: true, success: "EMPTY",
+  }),
+  defineCoreOperation("webhookSubscription.rotate", {
+    authorization: webhookManage, mutation: true,
+  }),
+  defineCoreOperation("webhookSubscription.test", {
+    authorization: webhookManage, mutation: true, success: "ACCEPTED",
+  }),
+  defineCoreOperation("webhookSubscription.inspect", {
+    authorization: webhookRead,
+  }),
   defineCoreOperation("audit.list", { authorization: auditRead }),
   defineCoreOperation("audit.read", { authorization: auditRead }),
   defineCoreOperation("user.list", { authorization: userRead }),

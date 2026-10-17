@@ -121,11 +121,11 @@ function jsonRequest(
 
 describe("versioned REST API", () => {
   test("maps the complete operation catalog to one unique authorized route", () => {
-    expect(CORE_ROUTES).toHaveLength(93);
+    expect(CORE_ROUTES).toHaveLength(100);
     expect(new Set(CORE_ROUTES.map(({ operationId }) => operationId)))
       .toEqual(new Set(CORE_OPERATION_IDS));
     expect(new Set(CORE_ROUTES.map(({ method, path }) => `${method} ${path}`)).size)
-      .toBe(93);
+      .toBe(100);
     expect(CORE_ROUTES.map(({ operationId }) => operationId))
       .toEqual(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId));
     expect(CORE_ROUTES.every(Object.isFrozen)).toBe(true);
@@ -283,6 +283,91 @@ describe("versioned REST API", () => {
       code: "IDEMPOTENCY_NOT_SUPPORTED",
     });
     expect(operations["apiCredential.create"]).toHaveBeenCalledTimes(1);
+  });
+
+  test("dispatches webhook creation, rotation, and test delivery contracts", async () => {
+    const issuance = createOneTimeSecretIssuance({
+      resource: Object.freeze({
+        organizationId: "organization-one",
+        subscriptionId: "subscription-one",
+        endpointUrl: "https://hooks.example.test/reserbase",
+        eventTypes: Object.freeze(["booking.created"]),
+        state: "ACTIVE",
+        signingVersion: 1,
+        previousSigningValidUntil: null,
+        createdAt: "2026-08-01T00:00:00.000Z",
+        updatedAt: "2026-08-01T00:00:00.000Z",
+        disabledAt: null,
+      }),
+      secret: "raw-webhook-secret-marker",
+    });
+    const operations = operationRegistry(async (operationId) => (
+      operationId === "webhookSubscription.create"
+        || operationId === "webhookSubscription.rotate"
+        ? issuance
+        : createApplicationResult({
+            category: "ACCEPTED",
+            payload: { eventId: "webhook-test-event" },
+          })
+    ));
+    const instance = server({ operations });
+
+    const created = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/webhook-subscriptions",
+      {
+        subscriptionId: "subscription-one",
+        endpointUrl: "https://hooks.example.test/reserbase",
+        eventTypes: ["booking.created"],
+      },
+    ));
+    expect(created.status).toBe(201);
+    expect(created.headers.get("cache-control")).toBe("no-store");
+    await expect(created.json()).resolves.toEqual(issuance);
+    expect(operations["webhookSubscription.create"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({ organizationId: "organization-one" }),
+      target: {},
+      arguments: [{
+        subscriptionId: "subscription-one",
+        endpointUrl: "https://hooks.example.test/reserbase",
+        eventTypes: ["booking.created"],
+      }],
+    });
+
+    const rotated = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/webhook-subscriptions/subscription-one/rotate",
+      { overlapSeconds: 300 },
+    ));
+    expect(rotated.status).toBe(200);
+    await expect(rotated.json()).resolves.toEqual(issuance);
+    expect(operations["webhookSubscription.rotate"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({ organizationId: "organization-one" }),
+      target: {},
+      arguments: [{ subscriptionId: "subscription-one", overlapSeconds: 300 }],
+    });
+
+    const missingKey = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/webhook-subscriptions/subscription-one/test",
+      {},
+    ));
+    expect(missingKey.status).toBe(400);
+    await expect(missingKey.json()).resolves.toMatchObject({
+      code: "IDEMPOTENCY_KEY_REQUIRED",
+    });
+    const tested = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/webhook-subscriptions/subscription-one/test",
+      {},
+      { "idempotency-key": "webhook-test-key" },
+    ));
+    expect(tested.status).toBe(202);
+    await expect(tested.json()).resolves.toEqual({ eventId: "webhook-test-event" });
+    expect(operations["webhookSubscription.test"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({ organizationId: "organization-one" }),
+      target: {},
+      arguments: [{
+        subscriptionId: "subscription-one",
+        idempotencyKey: "webhook-test-key",
+      }],
+    });
   });
 
   test("derives catalog scope and principal ownership targets from wrapped commands", async () => {

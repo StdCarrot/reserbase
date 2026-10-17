@@ -36,6 +36,8 @@ const EXPECTED_CORE_PERMISSION_IDS = [
   "reserbase.waitlist.read",
   "reserbase.waitlist.join",
   "reserbase.waitlist.manage",
+  "reserbase.webhook.read",
+  "reserbase.webhook.manage",
   "reserbase.audit.read",
   "reserbase.user.read",
   "reserbase.user.manage",
@@ -58,7 +60,7 @@ const EXPECTED_CORE_PERMISSION_IDS = [
 describe("public permission contracts", () => {
   test("publishes the exact closed core permission registry", () => {
     expect(CORE_PUBLIC_PERMISSION_IDS).toEqual(EXPECTED_CORE_PERMISSION_IDS);
-    expect(new Set(CORE_PUBLIC_PERMISSION_IDS).size).toBe(45);
+    expect(new Set(CORE_PUBLIC_PERMISSION_IDS).size).toBe(47);
     expect(Object.isFrozen(CORE_PUBLIC_PERMISSION_IDS)).toBe(true);
   });
 

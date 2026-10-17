@@ -23,6 +23,12 @@ export {
   notificationDeliveryBaseTableName,
   notificationDeliveryEntityName,
   type NotificationDeliveryRow,
+  webhookSubscriptionBaseTableName,
+  webhookSubscriptionEntityName,
+  webhookDeliveryBaseTableName,
+  webhookDeliveryEntityName,
+  type WebhookSubscriptionRow,
+  type WebhookDeliveryRow,
   MAX_SYSTEM_OPERATION_OUTCOME_LENGTH,
   systemAuditEntryBaseTableName,
   systemAuditEntryEntityName,
@@ -36,6 +42,10 @@ export {
   createTypeOrmNotificationRepository,
   type TypeOrmNotificationRepository,
 } from "./repositories/notification-repository.js";
+export {
+  createTypeOrmWebhookRepository,
+  type TypeOrmWebhookRepository,
+} from "./repositories/webhook-repository.js";
 export {
   createTypeOrmMaintenanceJobRepository,
   type TypeOrmMaintenanceJobRepositoryOptions,

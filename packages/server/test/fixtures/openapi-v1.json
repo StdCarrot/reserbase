@@ -6755,6 +6755,781 @@
         ]
       }
     },
+    "/webhook-subscriptions": {
+      "post": {
+        "operationId": "webhookSubscription.create",
+        "tags": [
+          "webhookSubscription"
+        ],
+        "parameters": [
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "subscriptionId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "endpointUrl": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "eventTypes": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "subscriptionId",
+                  "endpointUrl",
+                  "eventTypes"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The webhookSubscription.create secret was issued once.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Prevents storage of the one-time secret response.",
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "resource",
+                    "secret"
+                  ],
+                  "properties": {
+                    "resource": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "organizationId",
+                        "subscriptionId",
+                        "endpointUrl",
+                        "eventTypes",
+                        "state",
+                        "signingVersion",
+                        "previousSigningValidUntil",
+                        "createdAt",
+                        "updatedAt",
+                        "disabledAt"
+                      ],
+                      "properties": {
+                        "organizationId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "subscriptionId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "endpointUrl": {
+                          "type": "string",
+                          "format": "uri",
+                          "maxLength": 2048
+                        },
+                        "eventTypes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "ACTIVE",
+                            "DISABLED"
+                          ]
+                        },
+                        "signingVersion": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "previousSigningValidUntil": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "disabledAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "secret": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_NOT_SUPPORTED",
+          "WEBHOOK_SUBSCRIPTION_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "ONE_TIME_SECRET",
+        "x-reserbase-scenarios": [
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/webhook-subscriptions/{subscriptionId}": {
+      "get": {
+        "operationId": "webhookSubscription.read",
+        "tags": [
+          "webhookSubscription"
+        ],
+        "parameters": [
+          {
+            "name": "subscriptionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The webhookSubscription.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "WEBHOOK_SUBSCRIPTION_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-05",
+          "CX-06"
+        ]
+      },
+      "patch": {
+        "operationId": "webhookSubscription.update",
+        "tags": [
+          "webhookSubscription"
+        ],
+        "parameters": [
+          {
+            "name": "subscriptionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "endpointUrl": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "eventTypes": {
+                    "type": "array",
+                    "maxItems": 366,
+                    "items": {}
+                  }
+                },
+                "required": [
+                  "endpointUrl",
+                  "eventTypes"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The webhookSubscription.update operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "WEBHOOK_SUBSCRIPTION_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-05",
+          "CX-06"
+        ]
+      },
+      "delete": {
+        "operationId": "webhookSubscription.disable",
+        "tags": [
+          "webhookSubscription"
+        ],
+        "parameters": [
+          {
+            "name": "subscriptionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "WEBHOOK_SUBSCRIPTION_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/webhook-subscriptions/{subscriptionId}/rotate": {
+      "post": {
+        "operationId": "webhookSubscription.rotate",
+        "tags": [
+          "webhookSubscription"
+        ],
+        "parameters": [
+          {
+            "name": "subscriptionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "overlapSeconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "overlapSeconds"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The webhookSubscription.rotate secret was issued once.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Prevents storage of the one-time secret response.",
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "resource",
+                    "secret"
+                  ],
+                  "properties": {
+                    "resource": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "organizationId",
+                        "subscriptionId",
+                        "endpointUrl",
+                        "eventTypes",
+                        "state",
+                        "signingVersion",
+                        "previousSigningValidUntil",
+                        "createdAt",
+                        "updatedAt",
+                        "disabledAt"
+                      ],
+                      "properties": {
+                        "organizationId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "subscriptionId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "endpointUrl": {
+                          "type": "string",
+                          "format": "uri",
+                          "maxLength": 2048
+                        },
+                        "eventTypes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "ACTIVE",
+                            "DISABLED"
+                          ]
+                        },
+                        "signingVersion": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "previousSigningValidUntil": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "disabledAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "secret": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_NOT_SUPPORTED",
+          "WEBHOOK_SUBSCRIPTION_NOT_FOUND",
+          "WEBHOOK_SECRET_ROTATION_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "ONE_TIME_SECRET",
+        "x-reserbase-scenarios": [
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/webhook-subscriptions/{subscriptionId}/test": {
+      "post": {
+        "operationId": "webhookSubscription.test",
+        "tags": [
+          "webhookSubscription"
+        ],
+        "parameters": [
+          {
+            "name": "subscriptionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The webhookSubscription.test operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "WEBHOOK_SUBSCRIPTION_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/webhook-subscriptions/{subscriptionId}/deliveries": {
+      "get": {
+        "operationId": "webhookSubscription.inspect",
+        "tags": [
+          "webhookSubscription"
+        ],
+        "parameters": [
+          {
+            "name": "subscriptionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "serviceOfferingId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The webhookSubscription.inspect operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "WEBHOOK_SUBSCRIPTION_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
     "/audit": {
       "get": {
         "operationId": "audit.list",
@@ -8723,6 +9498,8 @@
     "reserbase.user.read",
     "reserbase.waitlist.join",
     "reserbase.waitlist.manage",
-    "reserbase.waitlist.read"
+    "reserbase.waitlist.read",
+    "reserbase.webhook.manage",
+    "reserbase.webhook.read"
   ]
 }
