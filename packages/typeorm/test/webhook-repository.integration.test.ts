@@ -23,7 +23,9 @@ afterEach(async () => {
   openDataSources.clear();
 });
 
-async function fixture() {
+async function fixture(input: Readonly<{
+  migrationCount?: number;
+}> = {}) {
   const tablePrefix = "webhook_";
   const namespace = createDatabaseNamespace({ dialect: "sqlite", tablePrefix });
   const configuration = createReserbaseDataSourceConfiguration(namespace);
@@ -31,7 +33,7 @@ async function fixture() {
     type: "better-sqlite3",
     database: ":memory:",
     entities: [...configuration.entities],
-    migrations: [...configuration.migrations],
+    migrations: [...configuration.migrations].slice(0, input.migrationCount),
   });
   openDataSources.add(dataSource);
   await dataSource.initialize();
@@ -66,7 +68,7 @@ async function fixture() {
 
 describe("webhook repository", () => {
   test("migration 20 creates exactly subscription and delivery tables and reverses", async () => {
-    const { dataSource, tablePrefix } = await fixture();
+    const { dataSource, tablePrefix } = await fixture({ migrationCount: 20 });
     const rows = await dataSource.query(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ? ORDER BY name",
       [`${tablePrefix}webhook_%`],
