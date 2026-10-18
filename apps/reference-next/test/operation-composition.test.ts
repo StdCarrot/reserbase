@@ -340,6 +340,7 @@ describe("reference public operation composition", () => {
     const resolveOAuthManagement = vi.fn(async () => {
       throw new Error("OAuth management must remain unresolved");
     });
+    const resolveProviderStates = vi.fn(async () => Object.freeze([]));
     const operations = createReferenceOperationServices({
       credentialProtectionKey,
       dataSource,
@@ -352,6 +353,7 @@ describe("reference public operation composition", () => {
       },
       resolveExchangeCredentials,
       resolveOAuthManagement,
+      resolveProviderStates,
       webhookSecrets: createReferenceWebhookSecretStore(credentialProtectionKey),
     });
     const requestContext = context({
@@ -423,6 +425,7 @@ describe("reference public operation composition", () => {
       }
       expect(resolveExchangeCredentials).not.toHaveBeenCalled();
       expect(resolveOAuthManagement).not.toHaveBeenCalled();
+      expect(resolveProviderStates).not.toHaveBeenCalled();
 
       getRepository.mockClear();
       await expect(operations["resource.list"]({
@@ -443,6 +446,7 @@ describe("reference public operation composition", () => {
       }
       expect(resolveExchangeCredentials).not.toHaveBeenCalled();
       expect(resolveOAuthManagement).not.toHaveBeenCalled();
+      expect(resolveProviderStates).not.toHaveBeenCalled();
     } finally {
       getRepository.mockRestore();
       await destroyReferenceDataSource();

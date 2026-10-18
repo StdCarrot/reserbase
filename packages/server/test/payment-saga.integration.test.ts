@@ -1,16 +1,24 @@
+import { createHmac } from "node:crypto";
+
 import * as core from "@reserbase/core";
 import * as typeormAdapter from "@reserbase/typeorm";
 import { DataSource } from "typeorm";
 import { afterEach, describe, expect, test } from "vitest";
 
+import * as payments from "../../payments/src/index.js";
+
 import {
+  PAYMENT_PROVIDER_CALLBACK_JOB_ID,
   PAYMENT_PROVIDER_JOB_ID,
   createBookingService,
   createJobRegistry,
   createJobRunner,
+  createPaymentProviderCallbackIngress,
+  createPaymentProviderCallbackReconciliationHandler,
   createPaymentRefundDeliveryEffect,
   createPaymentProviderDispatchHandler,
   createPaymentSagaService,
+  createPublicAuthorizationService,
 } from "../src/index.js";
 
 const openDataSources = new Set<DataSource>();
@@ -405,6 +413,123 @@ describe("payment saga", () => {
       requestId: "request-cross-organization",
     }), capturedEvent)).rejects.toMatchObject({
       code: "PAYMENT_PROVIDER_REFERENCE_CONFLICT",
+    });
+  });
+
+  test("verifies, authorizes, queues, and reconciles a provider callback through durable work", async () => {
+    const { context, dataSource } = await fixture();
+    const servicePrincipalId = "payment-callback-service";
+    const permissionId = "reserbase.payment.manage";
+    const serviceContext = core.requireOrganizationContext({
+      principal: { kind: "principal", principalId: servicePrincipalId },
+      organizationId: context.organizationId,
+      locale: "en",
+      timeZone: "UTC",
+      permissions: [{ permissionId }],
+      requestId: "payment-callback-service-seed",
+    });
+    const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(dataSource);
+    await dataSource.getRepository("ReserbasePrincipal").insert({
+      principalId: servicePrincipalId,
+      kind: "principal",
+    });
+    await tenancy.memberships.insert(serviceContext, {
+      membershipId: "payment-callback-service-membership",
+      principalId: servicePrincipalId,
+      roles: ["ORG_ADMIN"],
+      assignedScopeNodeIds: [],
+      permissionIds: [permissionId],
+      state: "ACTIVE",
+    });
+    const authorization = createPublicAuthorizationService({
+      state: typeormAdapter.createTypeOrmPublicAuthorizationStateRepository(
+        dataSource,
+      ),
+    });
+    const created = await createPaymentSagaService({ dataSource })
+      .paymentIntent.create(context, {
+        bookingId: "booking-payment-saga",
+        idempotencyKey: "payment-provider-callback-create",
+      });
+    const paymentIntentId = (created.payload as { paymentIntentId: string })
+      .paymentIntentId;
+    const providerEvent = Object.freeze({
+      amountMinor: 12_500,
+      currency: "USD",
+      eventId: "payment-provider-callback-captured",
+      intentKind: "PAYMENT" as const,
+      kind: "CAPTURED" as const,
+      organizationId: context.organizationId,
+      providerReference: "refpay_callback_ingress",
+      providerSequence: 2,
+      reserbaseIntentId: paymentIntentId,
+    });
+    const webhookSecret = "reference-callback-secret";
+    const body = Buffer.from(JSON.stringify(providerEvent));
+    const provider = payments.createReferencePaymentProvider({
+      webhookSecret,
+    });
+    const ingress = createPaymentProviderCallbackIngress({
+      attemptLimit: 8,
+      authorization,
+      outbox: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
+      provider,
+      servicePrincipalId,
+    });
+
+    const accepted = await ingress.accept({
+      body,
+      signature: createHmac("sha256", webhookSecret).update(body).digest("hex"),
+    });
+    await expect(ingress.accept({
+      body,
+      signature: createHmac("sha256", webhookSecret).update(body).digest("hex"),
+    })).resolves.toEqual(accepted);
+    expect(accepted).toMatchObject({
+      eventId: providerEvent.eventId,
+      jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID,
+      state: "AVAILABLE",
+    });
+    await expect(dataSource.getRepository("ReserbaseOutboxRecord").countBy({
+      eventId: providerEvent.eventId,
+    })).resolves.toBe(1);
+
+    await expect(createJobRunner({
+      outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
+      registry: createJobRegistry([
+        createPaymentProviderCallbackReconciliationHandler({
+          authorization,
+          dataSource,
+          servicePrincipalId,
+        }),
+      ]),
+    }).runOnce({
+      jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID,
+      batchSize: 1,
+      attemptLimit: 8,
+      deadlineMilliseconds: 5_000,
+      leaseDurationSeconds: 30,
+      leaseOwner: "payment-callback-worker",
+    })).resolves.toMatchObject({
+      claimed: 1,
+      retried: 0,
+      succeeded: 1,
+    });
+    await expect(dataSource.getRepository("ReserbasePaymentIntent")
+      .findOneByOrFail({ paymentIntentId }))
+      .resolves.toMatchObject({
+        state: "CAPTURED",
+        lastProviderEventId: providerEvent.eventId,
+        lastProviderSequence: 2,
+      });
+    await expect(dataSource.getRepository("ReserbaseAuditEntry").findOneByOrFail({
+      action: "payment.captured",
+      actorPrincipalId: servicePrincipalId,
+    })).resolves.toMatchObject({
+      targetId: paymentIntentId,
+      changeSummary: JSON.stringify({
+        operationId: "paymentIntent.reconcile",
+      }),
     });
   });
 

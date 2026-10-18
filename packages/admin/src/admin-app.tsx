@@ -440,6 +440,35 @@ export function AdminApp(props: Readonly<{
     }
   }, [client, currentContextGeneration, load, setCurrentState]);
 
+  const query = useCallback(async (
+    operationId: CoreOperationId,
+    input: OperationInput,
+  ) => {
+    if (contextGeneration.current !== currentContextGeneration) return;
+    const generation = operationGeneration.current + 1;
+    operationGeneration.current = generation;
+    retry.current = () => query(operationId, input);
+    setCurrentState(Object.freeze({ status: "loading" }));
+    try {
+      const data = await client.query(operationId, input);
+      if (
+        contextGeneration.current !== currentContextGeneration
+        || operationGeneration.current !== generation
+      ) return;
+      retry.current = load;
+      setCurrentState(Object.freeze({
+        status: "ready",
+        ...(data === undefined ? {} : { data }),
+      }));
+    } catch (error) {
+      if (
+        contextGeneration.current !== currentContextGeneration
+        || operationGeneration.current !== generation
+      ) return;
+      setCurrentState(failure(error));
+    }
+  }, [client, currentContextGeneration, load, setCurrentState]);
+
   useEffect(() => {
     const contextChanged = effectContextGeneration.current
       !== currentContextGeneration;
@@ -487,6 +516,7 @@ export function AdminApp(props: Readonly<{
               capabilities={capabilities}
               state={visibleState}
               onRetry={() => void retry.current()}
+              onQuery={query}
               onSubmit={submit}
               translator={translator}
             />

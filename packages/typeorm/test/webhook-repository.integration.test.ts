@@ -111,6 +111,9 @@ describe("webhook repository", () => {
       eventType: "booking.approved",
     })).resolves.toEqual([]);
 
+    const previousSecretValidUntil = new Date(
+      Date.now() + 24 * 60 * 60 * 1_000,
+    ).toISOString();
     const rotated = await repository.rotateSecret(scope, {
       subscriptionId: "subscription-a",
       secret: {
@@ -118,12 +121,12 @@ describe("webhook repository", () => {
         keyId: "envelope-key-b",
         version: 2,
       },
-      previousSecretValidUntil: "2026-07-30T00:00:00.000Z",
+      previousSecretValidUntil,
     });
     expect(rotated).toMatchObject({
       currentSecret: { reference: "external-secret-reference-v2", version: 2 },
       previousSecret: { reference: "external-secret-reference-v1", version: 1 },
-      previousSecretValidUntil: "2026-07-30T00:00:00.000Z",
+      previousSecretValidUntil,
     });
     const raw = JSON.stringify(await dataSource.query(
       `SELECT * FROM "${tablePrefix}webhook_subscription"`,

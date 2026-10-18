@@ -272,6 +272,66 @@ describe("administration public client", () => {
 });
 
 describe("administration policy and application views", () => {
+  test("executes a path-bound webhook query and renders its public result", async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const requests: Request[] = [];
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      const request = input instanceof Request ? input : new Request(input);
+      requests.push(request);
+      return Response.json({
+        subscriptionId: "webhook-query-one",
+        state: "ACTIVE",
+      });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<AdminApp
+        apiBaseUrl="https://example.test/api/reserbase/v1"
+        mountPath="/operations"
+        currentPath="/operations/webhooks"
+        session={{
+          authenticated: true,
+          principalId: "principal-webhook-query",
+          organizationId: "organization-webhook-query",
+          locale: "en",
+          timeZone: "UTC",
+          requestId: "request-webhook-query",
+          capabilities: capabilities("webhookRead"),
+        }}
+        initialState={{ status: "ready" }}
+      />));
+      const form = container.querySelector<HTMLFormElement>(
+        '[aria-labelledby="admin-query-webhookSubscription-read-title"]',
+      );
+      if (form === null) throw new TypeError("Webhook query form is missing.");
+      form.querySelector<HTMLInputElement>('[name="subscriptionId"]')!.value =
+        "webhook-query-one";
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", {
+          bubbles: true,
+          cancelable: true,
+        }));
+        await Promise.resolve();
+      });
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.method).toBe("GET");
+      expect(requests[0]!.url).toBe(
+        "https://example.test/api/reserbase/v1/webhook-subscriptions/webhook-query-one",
+      );
+      expect(container.textContent).toContain("webhook-query-one");
+      expect(container.textContent).toContain("ACTIVE");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+      globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+    }
+  });
+
   test("clears one-time secrets across real component lifecycle transitions", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const pending: Array<(response: Response) => void> = [];

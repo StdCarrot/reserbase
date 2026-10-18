@@ -498,6 +498,12 @@ importers:
       '@reserbase/core':
         specifier: workspace:*
         version: link:../core
+      '@reserbase/notifications':
+        specifier: workspace:*
+        version: link:../notifications
+      '@reserbase/payments':
+        specifier: workspace:*
+        version: link:../payments
       '@reserbase/typeorm':
         specifier: workspace:*
         version: link:../typeorm

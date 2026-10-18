@@ -139,9 +139,30 @@ async function seed(databasePath: string, credentialProtectionKey: Uint8Array) {
   }
 }
 
+async function readReplayedRecord(databasePath: string) {
+  const configuration = createReserbaseDataSourceConfiguration(
+    createDatabaseNamespace({ dialect: "sqlite" }),
+  );
+  const dataSource = new DataSource({
+    type: "better-sqlite3",
+    database: databasePath,
+    entities: [...configuration.entities],
+    migrations: [...configuration.migrations],
+  });
+  await dataSource.initialize();
+  try {
+    return await dataSource.getRepository("ReserbaseOutboxRecord").findOneByOrFail({
+      eventId: "stage-five-browser-dead-letter",
+    });
+  } finally {
+    await dataSource.destroy();
+  }
+}
+
 const temporaryDirectory = await mkdtemp(join(tmpdir(), "reserbase-stage-five-browser-"));
 const databasePath = join(temporaryDirectory, "delivery.sqlite");
 const credentialProtectionKey = randomBytes(32);
+const csrfToken = randomBytes(32).toString("base64url");
 const seeded = await seed(databasePath, credentialProtectionKey);
 const port = await availablePort();
 const origin = `http://127.0.0.1:${port}`;
@@ -160,6 +181,8 @@ const child = await startOwnedProcess({
   },
   listenerPaths: [origin],
 });
+let browserReplaySucceeded = false;
+let browserReplayEvidence = "";
 
 try {
   await usingOwnedProcess(child, async () => {
@@ -179,7 +202,7 @@ try {
       origin,
       expectedSnapshotText: "Replay dead letter",
       sessionPrefix: "reserbase-stage-five-delivery",
-      sensitiveValues: [seeded.sessionToken],
+      sensitiveValues: [seeded.sessionToken, csrfToken],
       interactionCommands: [
         [
           "cookies",
@@ -195,24 +218,49 @@ try {
           "--sameSite",
           "Lax",
         ],
+        [
+          "cookies",
+          "set",
+          "__Host-reserbase.csrf",
+          csrfToken,
+          "--url",
+          origin,
+          "--httpOnly",
+          "--secure",
+          "--path",
+          "/",
+          "--sameSite",
+          "Lax",
+        ],
         ["open", `${origin}/admin/reserbase/dead-letters`],
         ["wait", "1000"],
         ["fill", "input[name=eventId]", "stage-five-browser-dead-letter"],
         ["check", "input[name=confirmed]"],
+        ["click", "button[type=submit]"],
+        ["wait", "1000"],
         [
           "eval",
-          "(() => ({ evidence: { caseId: 'STAGE5-REPLAY', status: document.body.innerText.includes('DEAD_LETTER') && document.querySelector('input[name=confirmed]')?.checked ? 200 : 500 } }))()",
+          "(() => ({ evidence: { caseId: 'STAGE5-REPLAY', status: document.body.innerText.includes('AVAILABLE') ? 200 : 500 } }))()",
         ],
       ],
     });
-    if (!JSON.stringify(browserEvidence.batch.value).includes(
+    browserReplaySucceeded = JSON.stringify(browserEvidence.batch.value).includes(
       '"caseId":"STAGE5-REPLAY","status":200',
-    )) {
-      throw new Error(
-        `Browser replay did not expose the successful public state: ${browserEvidence.batch.stdout}`,
-      );
-    }
+    );
+    browserReplayEvidence = browserEvidence.batch.stdout;
   });
+  const replayed = await readReplayedRecord(databasePath);
+  if (
+    !browserReplaySucceeded
+    || replayed.state !== "AVAILABLE"
+    || replayed.cycleAttemptCount !== 0
+    || replayed.leaseOwner !== null
+    || replayed.leaseToken !== null
+  ) {
+    throw new Error(
+      `Browser replay was not observable and durable: ${browserReplayEvidence}; record=${JSON.stringify(replayed)}`,
+    );
+  }
 } finally {
   await rm(temporaryDirectory, { recursive: true, force: true });
 }

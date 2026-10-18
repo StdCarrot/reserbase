@@ -1,6 +1,5 @@
 import {
   STAGE_5_DELIVERY_OPERATION_CONTRACTS,
-  assertStage5DeliveryContracts,
 } from "@reserbase/testing";
 import { describe, expect, test } from "vitest";
 
@@ -29,44 +28,38 @@ function operationServices() {
 }
 
 describe("Stage 5 public delivery registry", () => {
-  test("matches permission, idempotency, scope, audit, service, and route ownership", () => {
+  test("matches observable permission, idempotency, scope, service, and route ownership", () => {
     const definitions = new Map<string, (typeof CORE_OPERATION_CATALOG)[number]>(CORE_OPERATION_CATALOG.map((definition) => [
       definition.operationId,
       definition,
     ]));
     const routeIds = new Set<string>(CORE_ROUTES.map(({ operationId }) => operationId));
     const services = operationServices();
-    const observations = STAGE_5_DELIVERY_OPERATION_CONTRACTS.map((expected) => {
+    for (const expected of STAGE_5_DELIVERY_OPERATION_CONTRACTS) {
       const definition = definitions.get(expected.operationId)!;
       const permissionIds = new Set(definition.authorization.alternatives.flatMap(
         ({ permissionIds }) => permissionIds,
       ));
       expect(permissionIds, expected.operationId).toContain(expected.permissionId);
-      return Object.freeze({
+      expect({
         operationId: definition.operationId,
-        permissionId: expected.permissionId,
         idempotency: definition.resultPolicy === "ONE_TIME_SECRET"
-          ? "UNSUPPORTED" as const
+          ? "UNSUPPORTED"
           : !definition.mutation
-            ? "NOT_APPLICABLE" as const
+            ? "NOT_APPLICABLE"
             : definition.idempotencyRequired
-              ? "REQUIRED" as const
-              : "OPTIONAL" as const,
-        scope: definition.organizationContextRequired
-          ? "ORGANIZATION" as const
-          : "ORGANIZATION" as const,
-        audit: definition.mutation
-          ? "AUDITED_MUTATION" as const
-          : "READ_ONLY" as const,
-        administrationPageId: expected.administrationPageId,
+              ? "REQUIRED"
+              : "OPTIONAL",
+        organizationContextRequired: definition.organizationContextRequired,
         serviceEntry: Object.hasOwn(services, expected.operationId),
         routeEntry: routeIds.has(expected.operationId),
+      }, expected.operationId).toEqual({
+        operationId: expected.operationId,
+        idempotency: expected.idempotency,
+        organizationContextRequired: true,
+        serviceEntry: true,
+        routeEntry: true,
       });
-    });
-
-    expect(observations.every((_, index) => (
-      definitions.get(observations[index]!.operationId)!.organizationContextRequired
-    ))).toBe(true);
-    expect(assertStage5DeliveryContracts(observations)).toBe(true);
+    }
   });
 });

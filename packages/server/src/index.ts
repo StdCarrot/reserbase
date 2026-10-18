@@ -56,6 +56,8 @@ export * from "./waitlist/promotion-service.js";
 export * from "./waitlist/promotion-job.js";
 export * from "./waitlist/promotion-outbox.js";
 export * from "./payments/payment-service.js";
+export * from "./payments/payment-provider-callback.js";
+export * from "./delivery/reference-delivery-runtime.js";
 export * from "./operations/commands/booking-command.js";
 export * from "./operations/commands/booking-series-command.js";
 export * from "./public-mount-paths.js";

@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 import {
   createAdminPublicClient,
 } from "@reserbase/admin";
@@ -9,6 +11,11 @@ import {
   createTypeOrmOutboxRepository,
   createTypeOrmTenancyRepositories,
 } from "@reserbase/typeorm";
+import {
+  BOOKING_DOMAIN_DELIVERY_JOB_ID,
+  PAYMENT_PROVIDER_CALLBACK_JOB_ID,
+  PAYMENT_PROVIDER_JOB_ID,
+} from "@reserbase/server";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, describe, expect, test } from "vitest";
 
@@ -16,13 +23,23 @@ import {
   renderReferenceAdministration,
 } from "../app/admin/reserbase/[[...path]]/page.js";
 import {
+  createReferencePaymentCallbackPost,
+  POST as receiveReferencePaymentCallback,
+} from "../app/api/reserbase/payments/callback/route.js";
+import {
   destroyReferenceDataSource,
   initializeReferenceDataSource,
 } from "../src/data-source.js";
 import {
+  REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
+  createReferenceDeliveryComposition,
+  createReferencePaymentWebhookSecret,
+} from "../src/delivery-runtime.js";
+import {
   referenceNextReserbase,
   referenceReserbase,
 } from "../src/reserbase.js";
+import { createReferenceWebhookSecretStore } from "../src/webhook-secret-store.js";
 
 const permissions = Object.freeze([
   "reserbase.waitlist.manage",
@@ -39,6 +56,148 @@ const permissions = Object.freeze([
 
 describe("reference delivery administration", () => {
   afterAll(destroyReferenceDataSource);
+
+  test("composes the bounded delivery jobs reported by provider administration", async () => {
+    await initializeReferenceDataSource();
+    const runtime = await referenceReserbase.resolveDeliveryRuntime();
+
+    expect(referenceReserbase.server.jobExecution).toBeDefined();
+    expect(runtime.registry.list().map(({ jobId }) => jobId)).toEqual([
+      BOOKING_DOMAIN_DELIVERY_JOB_ID,
+      PAYMENT_PROVIDER_JOB_ID,
+      PAYMENT_PROVIDER_CALLBACK_JOB_ID,
+    ]);
+    expect(runtime.providerStates).toEqual([
+      {
+        providerId: "payment.reference",
+        kind: "PAYMENT",
+        required: false,
+        state: "AVAILABLE",
+        errorCode: null,
+      },
+      {
+        providerId: "smtp",
+        kind: "NOTIFICATION",
+        required: false,
+        state: "UNCONFIGURED",
+        errorCode: "SMTP_NOT_CONFIGURED",
+      },
+      {
+        providerId: "webhook",
+        kind: "WEBHOOK",
+        required: false,
+        state: "AVAILABLE",
+        errorCode: null,
+      },
+    ]);
+  });
+
+  test("rejects an unverified payment callback before durable work is queued", async () => {
+    const dataSource = await initializeReferenceDataSource();
+    const eventId = "reference-payment-callback-invalid";
+    const response = await receiveReferencePaymentCallback(new Request(
+      "https://example.test/api/reserbase/payments/callback",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-reserbase-payment-signature": "invalid",
+        },
+        body: JSON.stringify({ eventId }),
+      },
+    ));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: { code: "PROVIDER_WEBHOOK_INVALID" },
+    });
+    await expect(dataSource.getRepository("ReserbaseOutboxRecord").countBy({
+      eventId,
+    })).resolves.toBe(0);
+  });
+
+  test("accepts a verified callback through the reference route and queues its job", async () => {
+    const dataSource = await initializeReferenceDataSource();
+    const organizationId = "reference-payment-callback-organization";
+    const permissionId = "reserbase.payment.manage";
+    const credentialProtectionKey = Uint8Array.from({ length: 32 }, () => 17);
+    const tenancy = createTypeOrmTenancyRepositories(dataSource);
+    await tenancy.systemOrganizations.insert({
+      displayName: "Reference payment callback organization",
+      organizationId,
+      state: "ACTIVE",
+    });
+    await dataSource.getRepository("ReserbasePrincipal").insert({
+      kind: "principal",
+      principalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
+    });
+    await tenancy.memberships.insert(requireOrganizationContext({
+      principal: {
+        kind: "principal",
+        principalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
+      },
+      organizationId,
+      locale: "en",
+      timeZone: "UTC",
+      permissions: [{ permissionId }],
+      requestId: "reference-payment-callback-service-seed",
+    }), {
+      assignedScopeNodeIds: [],
+      membershipId: "reference-payment-callback-service-membership",
+      permissionIds: [permissionId],
+      principalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
+      roles: ["ORG_ADMIN"],
+      state: "ACTIVE",
+    });
+    const delivery = createReferenceDeliveryComposition({
+      credentialProtectionKey,
+      dataSource,
+      async initializeDataSource() { return dataSource; },
+      webhookSecrets: createReferenceWebhookSecretStore(
+        credentialProtectionKey,
+      ),
+    });
+    const event = {
+      amountMinor: 1_500,
+      currency: "USD",
+      eventId: "reference-payment-callback-accepted",
+      intentKind: "PAYMENT",
+      kind: "CAPTURED",
+      organizationId,
+      providerReference: "reference_callback_provider",
+      providerSequence: 1,
+      reserbaseIntentId: "reference-payment-callback-intent",
+    } as const;
+    const body = Buffer.from(JSON.stringify(event));
+    const signature = createHmac(
+      "sha256",
+      createReferencePaymentWebhookSecret(credentialProtectionKey),
+    ).update(body).digest("hex");
+    const post = createReferencePaymentCallbackPost(
+      delivery.resolveRuntime,
+    );
+
+    const response = await post(new Request(
+      "https://example.test/api/reserbase/payments/callback",
+      {
+        method: "POST",
+        headers: { "x-reserbase-payment-signature": signature },
+        body,
+      },
+    ));
+
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toEqual({
+      eventId: event.eventId,
+      state: "AVAILABLE",
+    });
+    await expect(dataSource.getRepository("ReserbaseOutboxRecord")
+      .findOneByOrFail({ eventId: event.eventId }))
+      .resolves.toMatchObject({
+        jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID,
+        state: "AVAILABLE",
+      });
+  });
 
   test("uses public operations for provider state, templates, attempts, and replay", async () => {
     const dataSource = await initializeReferenceDataSource();

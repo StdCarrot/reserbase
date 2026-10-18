@@ -45,7 +45,9 @@ import {
 import {
   createTypeOrmCalendarRepository,
   createTypeOrmExchangeCredentialRepository,
+  createTypeOrmOutboxRepository,
 } from "@reserbase/typeorm";
+import { createReferenceDeliveryComposition } from "./delivery-runtime.js";
 
 function available(componentName: string): ProbeResult {
   return Object.freeze({
@@ -144,6 +146,12 @@ function createReferenceReserbase() {
       repository: createTypeOrmExchangeCredentialRepository(dataSource),
     });
   });
+  const delivery = createReferenceDeliveryComposition({
+    credentialProtectionKey,
+    dataSource,
+    initializeDataSource: initializeReferenceCompositionDataSource,
+    webhookSecrets,
+  });
   const operations = createReferenceOperationServices({
     credentialProtectionKey,
     dataSource,
@@ -151,6 +159,9 @@ function createReferenceReserbase() {
     initializeDataSource: initializeReferenceCompositionDataSource,
     resolveExchangeCredentials,
     resolveOAuthManagement,
+    async resolveProviderStates() {
+      return (await delivery.resolveRuntime()).providerStates;
+    },
     webhookSecrets,
   });
   const coreConfig = Object.freeze({
@@ -305,6 +316,9 @@ function createReferenceReserbase() {
       },
       store: createTypeOrmCalendarRepository(dataSource),
     },
+    cors: {
+      allowedOrigins: [identityConfiguration.publicOrigin],
+    },
     publicMountPaths,
     decorateResponse(response) {
       response.headers.set(
@@ -314,6 +328,14 @@ function createReferenceReserbase() {
       return response;
     },
     initializeDataSource: initializeReferenceCompositionDataSource,
+    jobExecution: {
+      delivery: {
+        outboxStore: (initializedDataSource) => (
+          createTypeOrmOutboxRepository(initializedDataSource)
+        ),
+        registry: delivery.registry,
+      },
+    },
   });
   const next = createNextReserbase({ server });
   const proxy = composeReserbaseProxy(next);
@@ -324,6 +346,7 @@ function createReferenceReserbase() {
     core,
     coreConfig,
     dataSource,
+    resolveDeliveryRuntime: delivery.resolveRuntime,
     operations,
     publicMountPaths,
     server,

@@ -26,6 +26,8 @@
     "@reserbase/auth": "workspace:*",
     "@reserbase/caldav": "workspace:*",
     "@reserbase/core": "workspace:*",
+    "@reserbase/notifications": "workspace:*",
+    "@reserbase/payments": "workspace:*",
     "@reserbase/typeorm": "workspace:*"
   },
   "devDependencies": {

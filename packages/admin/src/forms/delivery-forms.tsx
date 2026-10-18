@@ -4,8 +4,10 @@ import type { OperationInput } from "@reserbase/sdk";
 
 import type {
   AdminFormSubmit,
+  AdminQuerySubmit,
   CoreFormDefinition,
 } from "./core-forms.js";
+import { PathMutationForm } from "./core-forms.js";
 import type { AdminTranslator } from "../i18n/catalog.js";
 import { ENGLISH_ADMIN_TRANSLATOR } from "../i18n/resolve-locale.js";
 
@@ -38,6 +40,26 @@ export const WAITLIST_PROMOTE_FORM = Object.freeze({
 export const WEBHOOK_DISABLE_FORM = Object.freeze({
   operationId: "webhookSubscription.disable",
   title: "Disable webhook subscription",
+  pathFields: Object.freeze([
+    Object.freeze({ name: "subscriptionId", label: "Webhook subscription identifier" }),
+  ]),
+  bodyFields: Object.freeze([]),
+} as const satisfies DeliveryPathFormDefinition);
+
+export const WEBHOOK_ROTATE_FORM = Object.freeze({
+  operationId: "webhookSubscription.rotate",
+  title: "Rotate webhook secret",
+  pathFields: Object.freeze([
+    Object.freeze({ name: "subscriptionId", label: "Webhook subscription identifier" }),
+  ]),
+  bodyFields: Object.freeze([
+    Object.freeze({ name: "overlapSeconds", label: "Overlap seconds", kind: "json" }),
+  ]),
+} as const satisfies DeliveryPathFormDefinition);
+
+export const WEBHOOK_TEST_FORM = Object.freeze({
+  operationId: "webhookSubscription.test",
+  title: "Test webhook subscription",
   pathFields: Object.freeze([
     Object.freeze({ name: "subscriptionId", label: "Webhook subscription identifier" }),
   ]),
@@ -85,6 +107,94 @@ function requiredString(formData: FormData, name: string) {
     throw new TypeError(`${name} is required.`);
   }
   return value.trim();
+}
+
+function WebhookPathQueryForm(props: Readonly<{
+  operationId: "webhookSubscription.read" | "webhookSubscription.inspect";
+  title: string;
+  errorId?: string;
+  onQuery?: AdminQuerySubmit;
+  translator: AdminTranslator;
+}>) {
+  const submit = props.onQuery === undefined
+    ? undefined
+    : (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        const subscriptionId = requiredString(
+          new FormData(event.currentTarget),
+          "subscriptionId",
+        );
+        void props.onQuery!(props.operationId, {
+          path: Object.freeze({ subscriptionId }),
+        });
+      };
+  const formId = `admin-query-${props.operationId.replaceAll(".", "-")}`;
+  return (
+    <form
+      onSubmit={submit}
+      aria-labelledby={`${formId}-title`}
+      aria-describedby={props.errorId}
+    >
+      <h3 id={`${formId}-title`}>{props.title}</h3>
+      <label htmlFor={`${formId}-subscriptionId`}>
+        {props.translator.translate("field.webhookSubscriptionId")}
+      </label>
+      <input
+        id={`${formId}-subscriptionId`}
+        name="subscriptionId"
+        required
+      />
+      <button type="submit">
+        {props.translator.translate("form.submit", { title: props.title })}
+      </button>
+    </form>
+  );
+}
+
+export function WebhookAdministrationForms(props: Readonly<{
+  canManage: boolean;
+  errorId?: string;
+  onQuery?: AdminQuerySubmit;
+  onSubmit?: AdminFormSubmit;
+  translator?: AdminTranslator;
+}>) {
+  const translator = props.translator ?? ENGLISH_ADMIN_TRANSLATOR;
+  return (
+    <>
+      <WebhookPathQueryForm
+        operationId="webhookSubscription.read"
+        title={translator.translate("delivery.readWebhookSubscription")}
+        onQuery={props.onQuery}
+        errorId={props.errorId}
+        translator={translator}
+      />
+      <WebhookPathQueryForm
+        operationId="webhookSubscription.inspect"
+        title={translator.translate("delivery.inspectWebhookDeliveries")}
+        onQuery={props.onQuery}
+        errorId={props.errorId}
+        translator={translator}
+      />
+      {props.canManage && (
+        <>
+          <PathMutationForm
+            {...WEBHOOK_ROTATE_FORM}
+            title={translator.translate("delivery.rotateWebhookSecret")}
+            onSubmit={props.onSubmit}
+            errorId={props.errorId}
+            translator={translator}
+          />
+          <PathMutationForm
+            {...WEBHOOK_TEST_FORM}
+            title={translator.translate("delivery.testWebhookSubscription")}
+            onSubmit={props.onSubmit}
+            errorId={props.errorId}
+            translator={translator}
+          />
+        </>
+      )}
+    </>
+  );
 }
 
 export function DeadLetterReplayForm(props: Readonly<{

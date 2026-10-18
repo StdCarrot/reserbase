@@ -5,6 +5,7 @@ import {
   PathMutationForm,
   PolicyOverrideForm,
   type AdminFormSubmit,
+  type AdminQuerySubmit,
   type CoreFormDefinition,
 } from "../forms/core-forms.js";
 import type {
@@ -18,7 +19,10 @@ import {
 import type { AdminTranslator } from "../i18n/catalog.js";
 import { IDENTITY_ADMIN_PAGES } from "./identity-pages.js";
 import { DELIVERY_ADMIN_PAGES } from "./delivery-pages.js";
-import { DeadLetterReplayForm } from "../forms/delivery-forms.js";
+import {
+  DeadLetterReplayForm,
+  WebhookAdministrationForms,
+} from "../forms/delivery-forms.js";
 
 export type CoreAdminPageId =
   | "organization"
@@ -276,6 +280,7 @@ export function CoreAdminPage(props: Readonly<{
   capabilities: AdminCapabilities;
   state: AdminPageState;
   onRetry?: () => void;
+  onQuery?: AdminQuerySubmit;
   onSubmit?: AdminFormSubmit;
   translator?: AdminTranslator;
 }>) {
@@ -343,6 +348,15 @@ export function CoreAdminPage(props: Readonly<{
           errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
           translator={translator}
         />}
+      {props.page.id === "webhooks" && (
+        <WebhookAdministrationForms
+          canManage={canManage}
+          onQuery={props.onQuery}
+          onSubmit={props.onSubmit}
+          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+          translator={translator}
+        />
+      )}
       {props.page.id === "dead-letters"
         && props.capabilities.deadLetterManage === true
         && <DeadLetterReplayForm

@@ -42,6 +42,7 @@ import {
   type AuthorizedCoreOperationServices,
   type CoreOperationServiceFamilies,
   type CoreOperationServices,
+  type ProviderStateView,
   type PublicAuthorizationService,
 } from "@reserbase/server";
 import {
@@ -75,6 +76,7 @@ export interface ReferenceOperationCompositionConfig {
   initializeDataSource(): Promise<DataSource>;
   resolveExchangeCredentials(): Promise<ExchangeCredentialService>;
   resolveOAuthManagement(): Promise<OAuthManagementStore>;
+  resolveProviderStates(): Promise<readonly ProviderStateView[]>;
 }
 
 export function requireReferenceOperationBindings(
@@ -295,29 +297,7 @@ function createReferenceOperationFamilyComposer(
       mutations: await resolveOrganizationMutations(),
       notifications: createTypeOrmNotificationRepository(dataSource),
       outbox: createTypeOrmOutboxRepository(dataSource),
-      providerStates: [
-        {
-          providerId: "payment.reference",
-          kind: "PAYMENT",
-          required: false,
-          state: "AVAILABLE",
-          errorCode: null,
-        },
-        {
-          providerId: "smtp",
-          kind: "NOTIFICATION",
-          required: false,
-          state: "UNCONFIGURED",
-          errorCode: "SMTP_NOT_CONFIGURED",
-        },
-        {
-          providerId: "webhook",
-          kind: "WEBHOOK",
-          required: false,
-          state: "AVAILABLE",
-          errorCode: null,
-        },
-      ],
+      providerStates: await config.resolveProviderStates(),
     });
   });
 
@@ -517,6 +497,7 @@ export function createReferenceOperationServices(
     || typeof config.initializeDataSource !== "function"
     || typeof config.resolveExchangeCredentials !== "function"
     || typeof config.resolveOAuthManagement !== "function"
+    || typeof config.resolveProviderStates !== "function"
   ) {
     throw new TypeError("Reference operation composition is invalid.");
   }

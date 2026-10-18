@@ -27,6 +27,11 @@ export type AdminFormSubmit = (
   input: OperationInput,
 ) => Promise<void>;
 
+export type AdminQuerySubmit = (
+  operationId: CoreOperationId,
+  input: OperationInput,
+) => Promise<void>;
+
 export function createPolicyOverrideValue(
   state: PolicyOverrideState,
   serializedValue: string,
