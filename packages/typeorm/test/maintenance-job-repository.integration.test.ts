@@ -210,6 +210,11 @@ describe("TypeORM maintenance repository", () => {
     expect(await dataSource.getRepository("ReserbaseOccurrence").findOneByOrFail({ organizationId: "organization-a", occurrenceId: "occurrence" })).toMatchObject({ reservedQuantity: 0 });
     expect(await dataSource.getRepository("ReserbaseAuditEntry").countBy({ organizationId: "organization-a", action: "booking.hold.expired", targetId: "finite-hold" })).toBe(1);
     expect(await dataSource.getRepository("ReserbaseOutboxRecord").countBy({ organizationId: "organization-a", eventType: "booking.hold.expired", aggregateId: "finite-hold" })).toBe(1);
+    expect(await dataSource.getRepository("ReserbaseOutboxRecord").countBy({
+      organizationId: "organization-a",
+      jobId: "delivery.waitlist-promotion",
+      aggregateId: "finite-hold",
+    })).toBe(1);
   });
 
   test("keeps on-demand allocations for history while making expired capacity reusable", async () => {

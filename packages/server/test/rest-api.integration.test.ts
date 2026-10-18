@@ -121,11 +121,11 @@ function jsonRequest(
 
 describe("versioned REST API", () => {
   test("maps the complete operation catalog to one unique authorized route", () => {
-    expect(CORE_ROUTES).toHaveLength(106);
+    expect(CORE_ROUTES).toHaveLength(107);
     expect(new Set(CORE_ROUTES.map(({ operationId }) => operationId)))
       .toEqual(new Set(CORE_OPERATION_IDS));
     expect(new Set(CORE_ROUTES.map(({ method, path }) => `${method} ${path}`)).size)
-      .toBe(106);
+      .toBe(107);
     expect(CORE_ROUTES.map(({ operationId }) => operationId))
       .toEqual(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId));
     expect(CORE_ROUTES.every(Object.isFrozen)).toBe(true);
@@ -442,6 +442,30 @@ describe("versioned REST API", () => {
     ));
     expect(invalidAmount.status).toBe(400);
     expect(operations["refundIntent.createPartial"]).toHaveBeenCalledTimes(1);
+  });
+
+  test("dispatches manual waitlist promotion through the registered operation", async () => {
+    const operations = operationRegistry(async (operationId) => (
+      createApplicationResult({ category: "ACCEPTED", payload: { operationId } })
+    ));
+    const instance = server({ operations });
+    const response = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/waitlist/entry-one/promote",
+      {},
+      { "idempotency-key": "manual-promotion" },
+    ));
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toEqual({
+      operationId: "waitlist.promote",
+    });
+    expect(operations["waitlist.promote"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({ organizationId: "organization-one" }),
+      target: { waitlistEntryId: "entry-one" },
+      arguments: [{
+        waitlistEntryId: "entry-one",
+        idempotencyKey: "manual-promotion",
+      }],
+    });
   });
 
   test("derives catalog scope and principal ownership targets from wrapped commands", async () => {

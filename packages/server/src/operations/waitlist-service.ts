@@ -19,6 +19,10 @@ import {
   tenantRecordNotFound,
   type OrganizationMutationSupport,
 } from "./operation-service-support.js";
+import type {
+  WaitlistPromoteInput,
+  WaitlistPromotionService,
+} from "../waitlist/promotion-service.js";
 
 export interface WaitlistJoinCommand {
   readonly target: WaitlistTarget;
@@ -37,6 +41,7 @@ export interface WaitlistService {
   readOwn(context: TrustedOrganizationContext, waitlistEntryId: string): Promise<ReturnType<typeof operationResult>>;
   leave(context: TrustedOrganizationContext, input: WaitlistLeaveCommand): Promise<ReturnType<typeof operationResult>>;
   listManaged(context: TrustedOrganizationContext, query: PublicCursorQuery): Promise<ReturnType<typeof operationResult>>;
+  promote(context: TrustedOrganizationContext, input: WaitlistPromoteInput): ReturnType<WaitlistPromotionService["promote"]>;
 }
 
 function actor(context: TrustedOrganizationContext): string {
@@ -49,6 +54,7 @@ export function createWaitlistService(config: Readonly<{
   mutations: WaitlistRepository;
   databaseTime: () => Promise<string>;
   mutationSupport: OrganizationMutationSupport;
+  promotion: WaitlistPromotionService;
 }>): WaitlistService {
   return Object.freeze<WaitlistService>({
     join(context, input) {
@@ -131,6 +137,9 @@ export function createWaitlistService(config: Readonly<{
         "VALUE",
         await config.queries.listManaged(organizationScope(context), query),
       );
+    },
+    promote(context, input) {
+      return config.promotion.promote(context, input);
     },
   });
 }

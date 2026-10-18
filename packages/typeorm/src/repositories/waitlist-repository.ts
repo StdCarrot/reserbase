@@ -8,6 +8,8 @@ import {
   requireCreatedWaitlistLeaveCompareAndSetInput,
   requireCreatedWaitlistPromotionClaimByIdInput,
   requireCreatedWaitlistPromotionClaimInput,
+  requireCreatedWaitlistPromotionCompleteInput,
+  requireCreatedWaitlistPromotionExpireInput,
   requireIdentifier,
   requireTrustedOrganizationId,
   type TrustedOrganizationContext,
@@ -16,6 +18,8 @@ import {
   type WaitlistPromotionClaimByIdInput,
   type WaitlistPromotionClaimInput,
   type WaitlistPromotionClaimResult,
+  type WaitlistPromotionCompleteInput,
+  type WaitlistPromotionExpireInput,
   type WaitlistRepository,
   type WaitlistTarget,
 } from "@reserbase/core";
@@ -39,6 +43,7 @@ import {
   type OccurrenceRecord,
 } from "../entities/occurrence.js";
 import { resourcePoolEntityName } from "../entities/resource-pool.js";
+import { resourcePoolMembershipEntityName } from "../entities/resource-pool-membership.js";
 import { resourceEntityName } from "../entities/resource.js";
 import { serviceOfferingEntityName } from "../entities/service-offering.js";
 import {
@@ -50,7 +55,10 @@ import {
   normalizeForeignKeyFailure,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runSqliteImmediateTransaction } from "./transaction.js";
+import {
+  requireActiveTransactionManager,
+  runSqliteImmediateTransaction,
+} from "./transaction.js";
 
 type Actor = Readonly<{ organizationId: string; principalId: string }>;
 
@@ -74,8 +82,12 @@ function waitlistNotAvailable() {
 
 function runWaitlistTransaction<T>(
   dataSource: DataSource,
+  suppliedManager: EntityManager | undefined,
   operation: (manager: EntityManager) => Promise<T>,
 ) {
+  if (suppliedManager !== undefined) {
+    return operation(requireActiveTransactionManager(dataSource, suppliedManager));
+  }
   return dataSource.options.type === "better-sqlite3"
     ? runSqliteImmediateTransaction(dataSource, operation)
     : dataSource.transaction(operation);
@@ -337,11 +349,40 @@ function applyTargetWhere(
       endAt: new Date(target.endInstant),
     }).andWhere("entry.timeZone = :timeZone", {
       timeZone: target.timeZone,
-    }).andWhere("entry.resourcePreferences = :resourcePreferences", {
-      resourcePreferences: preferencesJson(target),
     });
   }
   return query;
+}
+
+async function onDemandTargetsOverlap(
+  manager: EntityManager,
+  organizationId: string,
+  candidate: Extract<WaitlistTarget, { kind: "ON_DEMAND" }>,
+  released: Extract<WaitlistTarget, { kind: "ON_DEMAND" }>,
+) {
+  for (const left of candidate.resourcePreferences) {
+    for (const right of released.resourcePreferences) {
+      if (left.targetKind === right.targetKind && left.targetId === right.targetId) {
+        return true;
+      }
+      const resourcePoolId = left.targetKind === "RESOURCE_POOL"
+        ? left.targetId
+        : right.targetKind === "RESOURCE_POOL" ? right.targetId : null;
+      const resourceId = left.targetKind === "RESOURCE"
+        ? left.targetId
+        : right.targetKind === "RESOURCE" ? right.targetId : null;
+      if (
+        resourcePoolId !== null
+        && resourceId !== null
+        && await manager.getRepository(resourcePoolMembershipEntityName).existsBy({
+          organizationId,
+          resourcePoolId,
+          resourceId,
+        })
+      ) return true;
+    }
+  }
+  return false;
 }
 
 function validateClaimInput(input: WaitlistPromotionClaimInput) {
@@ -380,7 +421,24 @@ async function claimCandidate(
   if (locksRows(manager)) {
     query.setLock("pessimistic_write");
   }
-  const rows = await query.getMany() as WaitlistEntryRecord[];
+  const storedRows = await query.getMany() as WaitlistEntryRecord[];
+  const rows: WaitlistEntryRecord[] = [];
+  for (const row of storedRows) {
+    if (input.target.kind !== "ON_DEMAND") {
+      rows.push(row);
+      continue;
+    }
+    const candidate = targetFor(row);
+    if (
+      candidate.kind === "ON_DEMAND"
+      && await onDemandTargetsOverlap(
+        manager,
+        actor.organizationId,
+        candidate,
+        input.target,
+      )
+    ) rows.push(row);
+  }
   const now = await readDatabaseTime(manager);
   const repository = manager.getRepository<WaitlistEntryRecord>(
     waitlistEntryEntityName,
@@ -450,10 +508,14 @@ async function claimCandidate(
 
 export function createTypeOrmWaitlistRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): WaitlistRepository {
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
   }
+  const readManager = suppliedManager === undefined
+    ? dataSource.manager
+    : requireActiveTransactionManager(dataSource, suppliedManager);
   return Object.freeze<WaitlistRepository>({
     async insert(context, suppliedEntry) {
       const actor = requireActor(context);
@@ -464,7 +526,7 @@ export function createTypeOrmWaitlistRepository(
       ) {
         throw tenantRecordNotFound();
       }
-      return runWaitlistTransaction(dataSource, async (manager) => {
+      return runWaitlistTransaction(dataSource, suppliedManager, async (manager) => {
         await requireStoredTarget(manager, actor.organizationId, entry.target);
         try {
           await manager.getRepository<WaitlistEntryRecord>(
@@ -481,7 +543,7 @@ export function createTypeOrmWaitlistRepository(
 
     async findById(context, waitlistEntryId) {
       const actor = requireActor(context);
-      const row = await dataSource.getRepository<WaitlistEntryRecord>(
+      const row = await readManager.getRepository<WaitlistEntryRecord>(
         waitlistEntryEntityName,
       )
         .findOneBy({
@@ -496,6 +558,7 @@ export function createTypeOrmWaitlistRepository(
       const input = validateClaimInput(suppliedInput);
       return runWaitlistTransaction(
         dataSource,
+        suppliedManager,
         (manager) => claimCandidate(manager, actor, input, null),
       );
     },
@@ -506,6 +569,7 @@ export function createTypeOrmWaitlistRepository(
       const waitlistEntryId = input.waitlistEntryId;
       return runWaitlistTransaction(
         dataSource,
+        suppliedManager,
         (manager) => claimCandidate(
           manager,
           actor,
@@ -513,6 +577,58 @@ export function createTypeOrmWaitlistRepository(
           waitlistEntryId,
         ),
       );
+    },
+
+    async completePromotion(
+      context,
+      suppliedInput: WaitlistPromotionCompleteInput,
+    ) {
+      const actor = requireActor(context);
+      const input = requireCreatedWaitlistPromotionCompleteInput(suppliedInput);
+      const entry = input.completedEntry;
+      if (entry.organizationId !== actor.organizationId) {
+        throw tenantRecordNotFound();
+      }
+      const result = await readManager.getRepository<WaitlistEntryRecord>(
+        waitlistEntryEntityName,
+      ).update({
+        organizationId: actor.organizationId,
+        waitlistEntryId: entry.waitlistEntryId,
+        state: "WAITING",
+        promotionClaimId: input.expectedClaimId,
+      }, {
+        state: entry.state,
+        offerExpiresAt: entry.offerExpiresAt === null
+          ? null
+          : new Date(entry.offerExpiresAt),
+        updatedAt: new Date(entry.updatedAt),
+      });
+      return result.affected === 1 ? entry : null;
+    },
+
+    async expirePromotion(
+      context,
+      suppliedInput: WaitlistPromotionExpireInput,
+    ) {
+      const actor = requireActor(context);
+      const input = requireCreatedWaitlistPromotionExpireInput(suppliedInput);
+      const entry = input.expiredEntry;
+      if (entry.organizationId !== actor.organizationId) {
+        throw tenantRecordNotFound();
+      }
+      const result = await readManager.getRepository<WaitlistEntryRecord>(
+        waitlistEntryEntityName,
+      ).update({
+        organizationId: actor.organizationId,
+        waitlistEntryId: entry.waitlistEntryId,
+        state: "OFFERED",
+        offerExpiresAt: new Date(input.expectedOfferExpiresAt),
+      }, {
+        state: "EXPIRED",
+        offerExpiresAt: null,
+        updatedAt: new Date(entry.updatedAt),
+      });
+      return result.affected === 1 ? entry : null;
     },
 
     async compareAndSetRemoved(
@@ -528,7 +644,7 @@ export function createTypeOrmWaitlistRepository(
       ) {
         throw tenantRecordNotFound();
       }
-      const result = await dataSource.getRepository<WaitlistEntryRecord>(
+      const result = await readManager.getRepository<WaitlistEntryRecord>(
         waitlistEntryEntityName,
       ).update({
         organizationId: actor.organizationId,

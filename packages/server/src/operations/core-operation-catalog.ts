@@ -488,6 +488,7 @@ export const CORE_OPERATION_IDS = Object.freeze([
   "waitlist.readOwn",
   "waitlist.leave",
   "waitlist.listManaged",
+  "waitlist.promote",
   "webhookSubscription.create",
   "webhookSubscription.read",
   "webhookSubscription.update",
@@ -547,6 +548,7 @@ const REQUIRED_IDEMPOTENCY_OPERATION_IDS = Object.freeze([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
+  "waitlist.promote",
   "webhookSubscription.test",
   "paymentIntent.create",
   "paymentIntent.cancel",
@@ -943,6 +945,10 @@ const waitlistManage = authorization(alternative(
   "reserbase.waitlist.manage",
   { kind: "SCOPE", roles: MANAGER_ROLES, target: "TARGET_SCOPE" },
 ));
+const waitlistPromote = authorization(alternative(
+  "reserbase.waitlist.manage",
+  { kind: "ORGANIZATION", roles: MANAGER_ROLES },
+));
 const paymentCreate = authorization(alternative(
   "reserbase.payment.create",
   { kind: "ORGANIZATION", roles: ALL_ORGANIZATION_ROLES },
@@ -1197,6 +1203,14 @@ const CORE_OPERATION_ERROR_CODES = {
   "waitlist.readOwn": TENANT_TARGET_ERRORS,
   "waitlist.leave": TENANT_TARGET_MUTATION_ERRORS,
   "waitlist.listManaged": ORGANIZATION_ERRORS,
+  "waitlist.promote": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    ...RESERVATION_ERRORS,
+    ...ASSIGNMENT_ERROR,
+    ...OCCURRENCE_RESERVATION_ERROR,
+    "WAITLIST_ENTRY_NOT_FOUND",
+    "WAITLIST_PROMOTION_CONFLICT",
+  ],
   "webhookSubscription.create": [
     ...ORGANIZATION_ISSUANCE_ERRORS,
     "WEBHOOK_SUBSCRIPTION_CONFLICT",
@@ -1516,6 +1530,9 @@ const CORE_OPERATION_DEFINITIONS = [
     authorization: waitlistLeave, mutation: true, success: "EMPTY",
   }),
   defineCoreOperation("waitlist.listManaged", { authorization: waitlistManage }),
+  defineCoreOperation("waitlist.promote", {
+    authorization: waitlistPromote, mutation: true, success: "ACCEPTED",
+  }),
   defineCoreOperation("webhookSubscription.create", {
     authorization: webhookManage, mutation: true, success: "CREATED",
   }),

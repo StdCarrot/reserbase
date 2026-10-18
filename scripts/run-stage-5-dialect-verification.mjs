@@ -56,6 +56,7 @@ const environment = {
 
 run("pnpm", ["--filter", "@reserbase/core", "build"], environment);
 run("pnpm", ["--filter", "@reserbase/typeorm", "build"], environment);
+run("pnpm", ["--filter", "@reserbase/server", "build"], environment);
 
 try {
   run("docker", [
@@ -81,10 +82,12 @@ try {
       "packages/typeorm/test/webhook-schema.integration.test.ts",
       "packages/typeorm/test/payment-schema.integration.test.ts",
       "packages/typeorm/test/stage-5-dialect-concurrency.integration.test.ts",
+      "packages/server/test/waitlist-promotion-dialect.integration.test.ts",
     ], {
       ...environment,
       RESERBASE_STAGE5_DIALECT: "postgres",
       RESERBASE_STAGE5_CONCURRENCY_DIALECT: "postgres",
+      RESERBASE_STAGE5_WAITLIST_VARIANT: "postgres",
     });
   } else {
     run("pnpm", [
@@ -94,10 +97,12 @@ try {
       "packages/typeorm/test/webhook-schema.integration.test.ts",
       "packages/typeorm/test/payment-schema.integration.test.ts",
       "packages/typeorm/test/stage-5-dialect-concurrency.integration.test.ts",
+      "packages/server/test/waitlist-promotion-dialect.integration.test.ts",
     ], {
       ...environment,
       RESERBASE_STAGE5_DIALECT: "mysql-database",
       RESERBASE_STAGE5_CONCURRENCY_DIALECT: "mysql",
+      RESERBASE_STAGE5_WAITLIST_VARIANT: "mysql-database",
     });
     run("pnpm", [
       ...commonVitestArguments,
@@ -105,9 +110,11 @@ try {
       "packages/typeorm/test/notification-schema.integration.test.ts",
       "packages/typeorm/test/webhook-schema.integration.test.ts",
       "packages/typeorm/test/payment-schema.integration.test.ts",
+      "packages/server/test/waitlist-promotion-dialect.integration.test.ts",
     ], {
       ...environment,
       RESERBASE_STAGE5_DIALECT: "mysql-prefix",
+      RESERBASE_STAGE5_WAITLIST_VARIANT: "mysql-prefix",
     });
   }
 } finally {

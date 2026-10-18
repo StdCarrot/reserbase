@@ -47,6 +47,7 @@ import type { DataSource, EntityManager } from "typeorm";
 
 import { createAuditService } from "../audit/audit-service.js";
 import { createIdempotencyService } from "../idempotency/idempotency-service.js";
+import { appendWaitlistPromotionRequest } from "../waitlist/promotion-outbox.js";
 import {
   createPublicBookingApproveCommand,
   createPublicBookingAssignCommand,
@@ -250,6 +251,30 @@ function outcome(booking: Booking, creating: boolean) {
 
 function digestIdentifiers(values: readonly string[]) {
   return createHash("sha256").update(JSON.stringify([...values].sort()), "utf8").digest("hex");
+}
+
+function releasedQuantity(previous: Booking, next: Booking) {
+  if (previous.occurrenceId !== null) {
+    return Math.max(0, previous.partySize - next.partySize);
+  }
+  const previousUnits = previous.allocations.reduce(
+    (total, allocation) => total + allocation.quantity,
+    0,
+  );
+  const nextUnits = next.allocations.reduce(
+    (total, allocation) => total + allocation.quantity,
+    0,
+  );
+  return Math.max(0, previousUnits - nextUnits);
+}
+
+function cancellationReleasedQuantity(booking: Booking) {
+  return booking.occurrenceId === null
+    ? booking.allocations.reduce(
+        (total, allocation) => total + allocation.quantity,
+        0,
+      )
+    : booking.partySize;
 }
 
 type MutationPlan = Readonly<{
@@ -993,9 +1018,10 @@ export function createBookingService(config: Readonly<{
 
     changePartySizePublic(context, suppliedInput) {
       const input = createPublicBookingPartySizeCommand(suppliedInput);
+      const auditEntryId = randomUUID();
       return mutate(context, {
         action: "booking.party_size.changed",
-        auditEntryId: randomUUID(),
+        auditEntryId,
         bookingId: input.bookingId,
         idempotencyKey: input.idempotencyKey,
         operation: "booking.changePartySize",
@@ -1022,7 +1048,7 @@ export function createBookingService(config: Readonly<{
             booking,
             resourceIds([...booking.allocations, ...replacements]),
           );
-          return repository.apply(
+          const changed = await repository.apply(
             context,
             changeBookingPartySize(booking, {
               allocations: replacements,
@@ -1031,6 +1057,12 @@ export function createBookingService(config: Readonly<{
             }),
             { allowOperationalSelection: true, operation: "PARTY_SIZE" },
           );
+          await appendWaitlistPromotionRequest(dataSource, manager, {
+            booking,
+            releasedQuantity: releasedQuantity(booking, changed),
+            sourceEventId: auditEntryId,
+          });
+          return changed;
         },
       });
     },
@@ -1038,9 +1070,10 @@ export function createBookingService(config: Readonly<{
     cancelPublic(context, suppliedInput) {
       const input = createPublicBookingCancelCommand(suppliedInput);
       const principalId = authenticatedPrincipalId(context);
+      const auditEntryId = randomUUID();
       return mutate(context, {
         action: "booking.cancelled",
-        auditEntryId: randomUUID(),
+        auditEntryId,
         bookingId: input.bookingId,
         idempotencyKey: input.idempotencyKey,
         operation: "booking.cancel",
@@ -1053,11 +1086,17 @@ export function createBookingService(config: Readonly<{
             booking,
             resourceIds(booking.allocations),
           );
-          return repository.apply(context, cancelBooking(booking, {
+          const cancelled = await repository.apply(context, cancelBooking(booking, {
             cancelledByPrincipalId: principalId,
             cancelledInstant: await currentInstant(manager),
             reason: input.reason,
           }));
+          await appendWaitlistPromotionRequest(dataSource, manager, {
+            booking,
+            releasedQuantity: cancellationReleasedQuantity(booking),
+            sourceEventId: auditEntryId,
+          });
+          return cancelled;
         },
       });
     },
@@ -1328,7 +1367,7 @@ export function createBookingService(config: Readonly<{
           changedInstant: input.changedInstant,
           partySize: input.partySize,
         },
-        async run(repository) {
+        async run(repository, manager) {
           const booking = await find(repository, context, input.bookingId);
           await requireParticipantOrManager(
             repository,
@@ -1336,7 +1375,7 @@ export function createBookingService(config: Readonly<{
             booking,
             resourceIds([...booking.allocations, ...input.allocations]),
           );
-          return repository.apply(
+          const changed = await repository.apply(
             context,
             changeBookingPartySize(booking, {
               allocations: input.allocations,
@@ -1348,6 +1387,12 @@ export function createBookingService(config: Readonly<{
               operation: "PARTY_SIZE",
             },
           );
+          await appendWaitlistPromotionRequest(dataSource, manager, {
+            booking,
+            releasedQuantity: releasedQuantity(booking, changed),
+            sourceEventId: input.auditEntryId,
+          });
+          return changed;
         },
       });
     },
@@ -1365,7 +1410,7 @@ export function createBookingService(config: Readonly<{
           cancelledInstant: input.cancelledInstant,
           reason: input.reason,
         },
-        async run(repository) {
+        async run(repository, manager) {
           const booking = await find(repository, context, input.bookingId);
           await requireParticipantOrManager(
             repository,
@@ -1373,11 +1418,17 @@ export function createBookingService(config: Readonly<{
             booking,
             resourceIds(booking.allocations),
           );
-          return repository.apply(context, cancelBooking(booking, {
+          const cancelled = await repository.apply(context, cancelBooking(booking, {
             cancelledByPrincipalId: principalId,
             cancelledInstant: input.cancelledInstant,
             reason: input.reason,
           }));
+          await appendWaitlistPromotionRequest(dataSource, manager, {
+            booking,
+            releasedQuantity: cancellationReleasedQuantity(booking),
+            sourceEventId: input.auditEntryId,
+          });
+          return cancelled;
         },
       });
     },

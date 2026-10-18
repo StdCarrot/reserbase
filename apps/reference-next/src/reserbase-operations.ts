@@ -34,6 +34,7 @@ import {
   createSystemAuditService,
   createSystemOrganizationService,
   createWaitlistService,
+  createWaitlistPromotionService,
   createWebhookSubscriptionOperationServices,
   createWebhookTestEnqueuer,
   operationResult,
@@ -421,6 +422,7 @@ function createReferenceOperationFamilyComposer(
           },
           mutationSupport: await resolveOrganizationMutations(),
           mutations: createTypeOrmWaitlistRepository(dataSource),
+          promotion: createWaitlistPromotionService({ dataSource }),
           queries: createTypeOrmPublicWaitlistQueryRepository(dataSource),
         }));
       case "webhookSubscription":

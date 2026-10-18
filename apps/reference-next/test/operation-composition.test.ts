@@ -105,6 +105,7 @@ const CURRENT_CORE_OPERATION_IDS = Object.freeze([
   "waitlist.readOwn",
   "waitlist.leave",
   "waitlist.listManaged",
+  "waitlist.promote",
   "webhookSubscription.create",
   "webhookSubscription.read",
   "webhookSubscription.update",
@@ -866,10 +867,14 @@ describe("reference public operation composition", () => {
       },
       {
         family: "waitlist",
-        operationId: "waitlist.listManaged",
+        operationId: "waitlist.promote",
         context: organizationRequestContext,
-        target: organizationTarget,
-        arguments: [query],
+        target: { waitlistEntryId: "reference-operation-missing-waitlist" },
+        arguments: [{
+          waitlistEntryId: "reference-operation-missing-waitlist",
+          idempotencyKey: "reference-operation-waitlist-promotion-probe",
+        }],
+        errorCode: "WAITLIST_ENTRY_NOT_FOUND",
       },
       {
         family: "webhookSubscription",

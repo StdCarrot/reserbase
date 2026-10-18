@@ -400,6 +400,13 @@ const definitions = [
     "waitlistEntryId",
   ),
   cursorRoute("waitlist.listManaged", "/waitlist/managed"),
+  directRoute(
+    "waitlist.promote",
+    "POST",
+    "/waitlist/:waitlistEntryId/promote",
+    [],
+    "waitlistEntryId",
+  ),
   directRoute("webhookSubscription.create", "POST", "/webhook-subscriptions", [
     "subscriptionId", "endpointUrl", "eventTypes",
   ]),

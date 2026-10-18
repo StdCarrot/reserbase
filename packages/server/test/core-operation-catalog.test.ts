@@ -80,6 +80,7 @@ const EXPECTED_OPERATION_IDS = [
   "waitlist.readOwn",
   "waitlist.leave",
   "waitlist.listManaged",
+  "waitlist.promote",
   "webhookSubscription.create",
   "webhookSubscription.read",
   "webhookSubscription.update",
@@ -137,6 +138,7 @@ const REQUIRED_IDEMPOTENCY_IDS = new Set<string>([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
+  "waitlist.promote",
   "webhookSubscription.test",
   "paymentIntent.create",
   "paymentIntent.cancel",
@@ -442,6 +444,14 @@ const EXPECTED_ERROR_CODE_MAP = {
   "waitlist.readOwn": TENANT_TARGET_ERRORS,
   "waitlist.leave": TENANT_TARGET_MUTATION_ERRORS,
   "waitlist.listManaged": ORGANIZATION_ERRORS,
+  "waitlist.promote": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    ...RESERVATION_ERRORS,
+    ...ASSIGNMENT_ERROR,
+    ...OCCURRENCE_RESERVATION_ERROR,
+    "WAITLIST_ENTRY_NOT_FOUND",
+    "WAITLIST_PROMOTION_CONFLICT",
+  ],
   "webhookSubscription.create": [
     ...ORGANIZATION_ISSUANCE_ERRORS,
     "WEBHOOK_SUBSCRIPTION_CONFLICT",
@@ -567,7 +577,7 @@ describe("core public operation catalog", () => {
     expect(CORE_OPERATION_IDS).toEqual(EXPECTED_OPERATION_IDS);
     expect(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId))
       .toEqual(EXPECTED_OPERATION_IDS);
-    expect(new Set(CORE_OPERATION_IDS).size).toBe(106);
+    expect(new Set(CORE_OPERATION_IDS).size).toBe(107);
     expect(Object.isFrozen(CORE_OPERATION_IDS)).toBe(true);
     expect(Object.isFrozen(CORE_OPERATION_CATALOG)).toBe(true);
   });
@@ -578,9 +588,9 @@ describe("core public operation catalog", () => {
     expect(Object.keys(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
       .toEqual(EXPECTED_OPERATION_IDS);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
-      .toHaveLength(106);
+      .toHaveLength(107);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS)
-      .filter(Boolean)).toHaveLength(25);
+      .filter(Boolean)).toHaveLength(26);
 
     for (const operation of CORE_OPERATION_CATALOG) {
       expect(operation.idempotencyRequired)

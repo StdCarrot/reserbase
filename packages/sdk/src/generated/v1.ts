@@ -658,6 +658,12 @@ export const CORE_OPERATIONS = Object.freeze([
     resultPolicy: "APPLICATION"
   },
   {
+    operationId: "waitlist.promote",
+    method: "POST",
+    path: "/waitlist/{waitlistEntryId}/promote",
+    resultPolicy: "APPLICATION"
+  },
+  {
     operationId: "waitlist.readOwn",
     method: "GET",
     path: "/waitlist/{waitlistEntryId}",
@@ -812,6 +818,7 @@ export type CoreOperationId = "apiCredential.create"
   | "waitlist.join"
   | "waitlist.leave"
   | "waitlist.listManaged"
+  | "waitlist.promote"
   | "waitlist.readOwn"
   | "webhookSubscription.create"
   | "webhookSubscription.disable"
@@ -1350,6 +1357,10 @@ export class ReserbaseClient {
 
   waitlistListManaged(input: OperationInput = {}) {
     return this.invoke("waitlist.listManaged", input);
+  }
+
+  waitlistPromote(input: OperationInput = {}) {
+    return this.invoke("waitlist.promote", input);
   }
 
   waitlistReadOwn(input: OperationInput = {}) {

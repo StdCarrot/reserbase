@@ -262,4 +262,54 @@ describe("waitlist contracts", () => {
       claimedAt: "2026-07-16T10:02:00.000Z",
     })).toThrow("Waitlist promotion claim predates the entry.");
   });
+
+  test("completes hold and automatic promotions and expires an elapsed offer", () => {
+    const claim = requireFunction<(
+      value: WaitlistEntry,
+      input: Record<string, unknown>,
+    ) => Readonly<{ entry: WaitlistEntry }>>(
+      "claimWaitlistPromotion",
+    )(entry(fixedTarget()), {
+      claimId: "claim-complete",
+      claimedAt: "2026-07-16T10:01:00.000Z",
+    });
+    const complete = requireFunction<(
+      value: WaitlistEntry,
+      input: Record<string, unknown>,
+    ) => WaitlistEntry>("completeWaitlistPromotion");
+    const offered = complete(claim.entry, {
+      completedAt: "2026-07-16T10:02:00.000Z",
+      offerExpiresAt: "2026-07-16T10:17:00.000Z",
+    });
+    expect(offered).toMatchObject({
+      state: "OFFERED",
+      offerExpiresAt: "2026-07-16T10:17:00.000Z",
+    });
+    expect(requireFunction<(
+      value: WaitlistEntry,
+      input: Record<string, unknown>,
+    ) => WaitlistEntry>("expireWaitlistOffer")(offered, {
+      expiredAt: "2026-07-16T10:17:00.000Z",
+    })).toMatchObject({ state: "EXPIRED", offerExpiresAt: null });
+
+    const automaticClaim = requireFunction<(
+      value: WaitlistEntry,
+      input: Record<string, unknown>,
+    ) => Readonly<{ entry: WaitlistEntry }>>(
+      "claimWaitlistPromotion",
+    )(entry(fixedTarget(), { promotionPolicy: "AUTO_CONFIRM" }), {
+      claimId: "claim-automatic-complete",
+      claimedAt: "2026-07-16T10:01:00.000Z",
+    });
+    expect(complete(automaticClaim.entry, {
+      completedAt: "2026-07-16T10:02:00.000Z",
+      offerExpiresAt: null,
+    })).toMatchObject({ state: "PROMOTED", offerExpiresAt: null });
+    expect(() => requireFunction<(
+      value: WaitlistEntry,
+      input: Record<string, unknown>,
+    ) => WaitlistEntry>("expireWaitlistOffer")(offered, {
+      expiredAt: "2026-07-16T10:16:59.999Z",
+    })).toThrow("Waitlist offer expiration predates the offer deadline.");
+  });
 });

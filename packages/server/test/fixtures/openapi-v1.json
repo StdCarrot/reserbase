@@ -6755,6 +6755,93 @@
         ]
       }
     },
+    "/waitlist/{waitlistEntryId}/promote": {
+      "post": {
+        "operationId": "waitlist.promote",
+        "tags": [
+          "waitlist"
+        ],
+        "parameters": [
+          {
+            "name": "waitlistEntryId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The waitlist.promote operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "POLICY_VALUE_UNRESOLVED",
+          "SCHEDULE_NOT_AVAILABLE",
+          "INVENTORY_CAPACITY_CONFLICT",
+          "INVENTORY_CONTENTION",
+          "RESOURCE_ASSIGNMENT_CONFLICT",
+          "OCCURRENCE_NOT_ELIGIBLE",
+          "WAITLIST_ENTRY_NOT_FOUND",
+          "WAITLIST_PROMOTION_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "MU-05",
+          "AC-04"
+        ]
+      }
+    },
     "/webhook-subscriptions": {
       "post": {
         "operationId": "webhookSubscription.create",

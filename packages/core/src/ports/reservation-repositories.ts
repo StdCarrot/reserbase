@@ -248,11 +248,112 @@ export interface WaitlistPromotionClaimByIdInput
 const createdWaitlistPromotionClaimInputs = new WeakSet<object>();
 const createdWaitlistPromotionClaimByIdInputs = new WeakSet<object>();
 const createdWaitlistLeaveCompareAndSetInputs = new WeakSet<object>();
+const createdWaitlistPromotionCompleteInputs = new WeakSet<object>();
+const createdWaitlistPromotionExpireInputs = new WeakSet<object>();
 
 export interface WaitlistLeaveCompareAndSetInput {
   readonly expectedState: "WAITING" | "OFFERED";
   readonly expectedUpdatedAt: UtcInstant;
   readonly removedEntry: WaitlistEntry;
+}
+
+export interface WaitlistPromotionCompleteInput {
+  readonly expectedClaimId: string;
+  readonly completedEntry: WaitlistEntry;
+}
+
+export interface WaitlistPromotionExpireInput {
+  readonly expectedOfferExpiresAt: UtcInstant;
+  readonly expiredEntry: WaitlistEntry;
+}
+
+export function createWaitlistPromotionExpireInput(
+  value: WaitlistPromotionExpireInput,
+): WaitlistPromotionExpireInput {
+  const snapshot = snapshotPlainRecord(
+    value,
+    "Waitlist promotion expire input",
+  );
+  if (
+    Object.keys(snapshot).length !== 2
+    || !Object.hasOwn(snapshot, "expectedOfferExpiresAt")
+    || !Object.hasOwn(snapshot, "expiredEntry")
+  ) {
+    throw new TypeError("Waitlist promotion expire input has invalid fields.");
+  }
+  const expiredEntry = requireCreatedWaitlistEntry(
+    snapshot.expiredEntry as WaitlistEntry,
+  );
+  if (expiredEntry.state !== "EXPIRED") {
+    throw new TypeError("Waitlist promotion expiration state is invalid.");
+  }
+  const input = Object.freeze({
+    expectedOfferExpiresAt: requireUtcInstant(snapshot.expectedOfferExpiresAt),
+    expiredEntry,
+  });
+  createdWaitlistPromotionExpireInputs.add(input);
+  return input;
+}
+
+export function requireCreatedWaitlistPromotionExpireInput(
+  value: WaitlistPromotionExpireInput,
+): WaitlistPromotionExpireInput {
+  if (
+    typeof value !== "object"
+    || value === null
+    || !createdWaitlistPromotionExpireInputs.has(value)
+  ) {
+    throw new TypeError(
+      "Waitlist promotion expire input must be created by its factory.",
+    );
+  }
+  return value;
+}
+
+export function createWaitlistPromotionCompleteInput(
+  value: WaitlistPromotionCompleteInput,
+): WaitlistPromotionCompleteInput {
+  const snapshot = snapshotPlainRecord(
+    value,
+    "Waitlist promotion complete input",
+  );
+  if (
+    Object.keys(snapshot).length !== 2
+    || !Object.hasOwn(snapshot, "expectedClaimId")
+    || !Object.hasOwn(snapshot, "completedEntry")
+  ) {
+    throw new TypeError("Waitlist promotion complete input has invalid fields.");
+  }
+  const completedEntry = requireCreatedWaitlistEntry(
+    snapshot.completedEntry as WaitlistEntry,
+  );
+  if (
+    completedEntry.state !== "OFFERED"
+    && completedEntry.state !== "PROMOTED"
+  ) {
+    throw new TypeError("Waitlist promotion completion state is invalid.");
+  }
+  const input = Object.freeze({
+    expectedClaimId: requireIdentifier(snapshot.expectedClaimId),
+    completedEntry,
+  });
+  createdWaitlistPromotionCompleteInputs.add(input);
+  return input;
+}
+
+export function requireCreatedWaitlistPromotionCompleteInput(
+  value: WaitlistPromotionCompleteInput,
+): WaitlistPromotionCompleteInput {
+  if (
+    typeof value !== "object"
+    || value === null
+    || !createdWaitlistPromotionCompleteInputs.has(value)
+  ) {
+    throw new TypeError(
+      "Waitlist promotion complete input must be created by its factory.",
+    );
+  }
+  return value;
 }
 
 export function createWaitlistLeaveCompareAndSetInput(
@@ -403,6 +504,14 @@ export interface WaitlistRepository {
     context: TrustedOrganizationContext,
     input: WaitlistPromotionClaimByIdInput,
   ): Promise<WaitlistPromotionClaimResult | null>;
+  completePromotion(
+    context: TrustedOrganizationContext,
+    input: WaitlistPromotionCompleteInput,
+  ): Promise<WaitlistEntry | null>;
+  expirePromotion(
+    context: TrustedOrganizationContext,
+    input: WaitlistPromotionExpireInput,
+  ): Promise<WaitlistEntry | null>;
   compareAndSetRemoved(
     context: TrustedOrganizationContext,
     input: WaitlistLeaveCompareAndSetInput,

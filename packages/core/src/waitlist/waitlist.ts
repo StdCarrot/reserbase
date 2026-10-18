@@ -93,6 +93,15 @@ export interface WaitlistLeaveInput {
   readonly removedAt: UtcInstant;
 }
 
+export interface WaitlistPromotionCompletionInput {
+  readonly completedAt: UtcInstant;
+  readonly offerExpiresAt: UtcInstant | null;
+}
+
+export interface WaitlistOfferExpirationInput {
+  readonly expiredAt: UtcInstant;
+}
+
 const createdTargets = new WeakSet<object>();
 const createdEntries = new WeakSet<object>();
 
@@ -383,5 +392,75 @@ export function leaveWaitlistEntry(
     state: "REMOVED",
     offerExpiresAt: null,
     updatedAt: removedAt,
+  });
+}
+
+export function completeWaitlistPromotion(
+  suppliedEntry: WaitlistEntry,
+  suppliedInput: WaitlistPromotionCompletionInput,
+): WaitlistEntry {
+  const entry = requireCreatedWaitlistEntry(suppliedEntry);
+  const input = snapshotPlainRecord(
+    suppliedInput,
+    "Waitlist promotion completion input",
+  );
+  if (
+    Object.keys(input).length !== 2
+    || !Object.hasOwn(input, "completedAt")
+    || !Object.hasOwn(input, "offerExpiresAt")
+  ) {
+    throw new TypeError("Waitlist promotion completion input has invalid fields.");
+  }
+  if (
+    entry.state !== "WAITING"
+    || entry.promotionClaim === null
+    || entry.eligibility.status !== "ELIGIBLE"
+  ) {
+    throw new TypeError("Only claimed eligible entries can complete promotion.");
+  }
+  const completedAt = requireUtcInstant(input.completedAt);
+  if (completedAt < entry.updatedAt) {
+    throw new TypeError("Waitlist promotion completion predates the claim.");
+  }
+  const offerExpiresAt = input.offerExpiresAt === null
+    ? null
+    : requireUtcInstant(input.offerExpiresAt);
+  if (offerExpiresAt !== null && offerExpiresAt <= completedAt) {
+    throw new TypeError("Waitlist promotion offer must expire in the future.");
+  }
+  return createWaitlistEntry({
+    ...entry,
+    state: offerExpiresAt === null ? "PROMOTED" : "OFFERED",
+    offerExpiresAt,
+    updatedAt: completedAt,
+  });
+}
+
+export function expireWaitlistOffer(
+  suppliedEntry: WaitlistEntry,
+  suppliedInput: WaitlistOfferExpirationInput,
+): WaitlistEntry {
+  const entry = requireCreatedWaitlistEntry(suppliedEntry);
+  const input = snapshotPlainRecord(
+    suppliedInput,
+    "Waitlist offer expiration input",
+  );
+  if (
+    Object.keys(input).length !== 1
+    || !Object.hasOwn(input, "expiredAt")
+    || entry.state !== "OFFERED"
+    || entry.offerExpiresAt === null
+  ) {
+    throw new TypeError("Only an offered waitlist entry can expire.");
+  }
+  const expiredAt = requireUtcInstant(input.expiredAt);
+  if (expiredAt < entry.offerExpiresAt) {
+    throw new TypeError("Waitlist offer expiration predates the offer deadline.");
+  }
+  return createWaitlistEntry({
+    ...entry,
+    state: "EXPIRED",
+    offerExpiresAt: null,
+    updatedAt: expiredAt,
   });
 }

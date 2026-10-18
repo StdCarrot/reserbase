@@ -154,6 +154,7 @@ const CORRECTIVE_OPERATION_IDS = Object.freeze([
   "waitlist.readOwn",
   "waitlist.leave",
   "waitlist.listManaged",
+  "waitlist.promote",
 ] as const satisfies readonly CoreOperationId[]);
 
 const CORRECTIVE_MUTATION_IDS = Object.freeze([
@@ -413,6 +414,7 @@ describe("public operation service contracts", () => {
       },
       waitlist: {
         join: other(), readOwn: other(), leave: other(), listManaged: other(),
+        promote: other(),
       },
       webhookSubscription: {
         create: issuanceProvenElsewhere(), read: other(), update: other(),
@@ -683,6 +685,12 @@ describe("public operation service contracts", () => {
       mutations: waitlistMutations,
       databaseTime: vi.fn(async () => "2026-07-21T00:01:00.000Z"),
       mutationSupport: mutation.support,
+      promotion: {
+        promote: vi.fn(async () => createApplicationResult({
+          category: "ACCEPTED",
+          payload: { state: "NO_CANDIDATE" },
+        })),
+      },
     } as never);
 
     const operations = createCoreOperationServices({
@@ -951,6 +959,10 @@ describe("public operation service contracts", () => {
       idempotencyKey: "waitlist-leave-key",
     });
     await invoke("waitlist.listManaged", query);
+    await invoke("waitlist.promote", {
+      waitlistEntryId: "waitlist-existing",
+      idempotencyKey: "waitlist-promote-key",
+    });
 
     expect(executed).toEqual(CORRECTIVE_OPERATION_IDS);
     expect(new Set([
@@ -1056,6 +1068,7 @@ describe("public operation service contracts", () => {
       mutations: {},
       databaseTime: vi.fn(),
       mutationSupport: mutation.support,
+      promotion: { promote: vi.fn() },
     } as never);
 
     const reads = [
