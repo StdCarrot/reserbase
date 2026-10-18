@@ -544,6 +544,7 @@ describe("tenancy entity schemas", () => {
       "0000000000018",
       "0000000000019",
       "0000000000020",
+      "0000000000021",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -565,6 +566,7 @@ describe("tenancy entity schemas", () => {
       "0000000000018",
       "0000000000019",
       "0000000000020",
+      "0000000000021",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -587,6 +589,7 @@ describe("tenancy entity schemas", () => {
       "0000000000018",
       "0000000000019",
       "0000000000020",
+      "0000000000021",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const namespace = createDatabaseNamespace(config);
@@ -594,15 +597,15 @@ describe("tenancy entity schemas", () => {
     const names = migrations.map(migrationVersion);
 
     expect(names).toEqual(expectedOrder);
-    const WebhooksMigration = migrations.at(-1)!;
-    const migration = new WebhooksMigration();
-    expect(WebhooksMigration.name).toBe(
-      "Webhooks0000000000020",
+    const PaymentsMigration = migrations.at(-1)!;
+    const migration = new PaymentsMigration();
+    expect(PaymentsMigration.name).toBe(
+      "Payments0000000000021",
     );
     expect(migration.name).toBe(
-      `ReserbaseWebhooks_${
+      `ReserbasePayments_${
         databaseNamespaceFingerprint(namespace)
-      }_0000000000020`,
+      }_0000000000021`,
     );
   });
 
@@ -759,6 +762,7 @@ describe("tenancy entity schemas", () => {
         "0000000000018",
         "0000000000019",
         "0000000000020",
+        "0000000000021",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -1209,6 +1213,17 @@ describe("tenancy entity schemas", () => {
         dataSource,
         "tenant_external_identity",
       )).toEqual([["principal_id"]]);
+
+      await dataSource.undoLastMigration();
+
+      const tablesAfterPaymentsDown = await sqliteTableNames(dataSource);
+      for (const tableName of [
+        "tenant_payment_intent",
+        "tenant_refund_intent",
+      ]) {
+        expect(tablesAfterPaymentsDown).not.toContain(tableName);
+      }
+      expect(tablesAfterPaymentsDown).toContain("tenant_webhook_subscription");
 
       await dataSource.undoLastMigration();
 

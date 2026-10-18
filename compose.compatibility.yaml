@@ -12,6 +12,7 @@ services:
       retries: 20
     volumes:
       - compatibility-postgres:/var/lib/postgresql
+    mem_limit: ${RESERBASE_POSTGRES_MEMORY_LIMIT:-384m}
 
   mysql:
     image: mysql:8.4
@@ -31,6 +32,7 @@ services:
       retries: 30
     volumes:
       - compatibility-mysql:/var/lib/mysql
+    mem_limit: ${RESERBASE_MYSQL_MEMORY_LIMIT:-512m}
 
 volumes:
   compatibility-mysql:

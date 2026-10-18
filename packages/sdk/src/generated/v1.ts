@@ -238,6 +238,24 @@ export const CORE_OPERATIONS = Object.freeze([
     resultPolicy: "APPLICATION"
   },
   {
+    operationId: "deadLetter.list",
+    method: "GET",
+    path: "/dead-letters",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "deadLetter.read",
+    method: "GET",
+    path: "/dead-letters/{eventId}",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "deadLetter.replay",
+    method: "POST",
+    path: "/dead-letters/{eventId}/replay",
+    resultPolicy: "APPLICATION"
+  },
+  {
     operationId: "externalIdentity.link",
     method: "POST",
     path: "/system/external-identities",
@@ -295,6 +313,30 @@ export const CORE_OPERATIONS = Object.freeze([
     operationId: "multiFactor.reset",
     method: "DELETE",
     path: "/system/users/{principalId}/multi-factor",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "notificationTemplate.disable",
+    method: "DELETE",
+    path: "/notification-templates/{templateId}",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "notificationTemplate.list",
+    method: "GET",
+    path: "/notification-templates",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "notificationTemplate.put",
+    method: "PUT",
+    path: "/notification-templates/{templateId}",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "notificationTemplate.read",
+    method: "GET",
+    path: "/notification-templates/{templateId}",
     resultPolicy: "APPLICATION"
   },
   {
@@ -391,6 +433,12 @@ export const CORE_OPERATIONS = Object.freeze([
     operationId: "policy.removeOverride",
     method: "POST",
     path: "/policies/override/remove",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "providerState.list",
+    method: "GET",
+    path: "/provider-state",
     resultPolicy: "APPLICATION"
   },
   {
@@ -748,6 +796,9 @@ export type CoreOperationId = "apiCredential.create"
   | "bookingSeries.editWhole"
   | "bookingSeries.read"
   | "bookingSeries.splitForward"
+  | "deadLetter.list"
+  | "deadLetter.read"
+  | "deadLetter.replay"
   | "externalIdentity.link"
   | "externalIdentity.list"
   | "externalIdentity.revoke"
@@ -758,6 +809,10 @@ export type CoreOperationId = "apiCredential.create"
   | "membership.update"
   | "multiFactor.read"
   | "multiFactor.reset"
+  | "notificationTemplate.disable"
+  | "notificationTemplate.list"
+  | "notificationTemplate.put"
+  | "notificationTemplate.read"
   | "oauthClient.create"
   | "oauthClient.list"
   | "oauthClient.revoke"
@@ -774,6 +829,7 @@ export type CoreOperationId = "apiCredential.create"
   | "policy.putOverride"
   | "policy.readResolved"
   | "policy.removeOverride"
+  | "providerState.list"
   | "refundIntent.createFull"
   | "refundIntent.createPartial"
   | "refundIntent.reconcile"
@@ -1079,6 +1135,18 @@ export class ReserbaseClient {
     return this.invoke("bookingSeries.splitForward", input);
   }
 
+  deadLetterList(input: OperationInput = {}) {
+    return this.invoke("deadLetter.list", input);
+  }
+
+  deadLetterRead(input: OperationInput = {}) {
+    return this.invoke("deadLetter.read", input);
+  }
+
+  deadLetterReplay(input: OperationInput = {}) {
+    return this.invoke("deadLetter.replay", input);
+  }
+
   externalIdentityLink(input: OperationInput = {}) {
     return this.invoke("externalIdentity.link", input);
   }
@@ -1117,6 +1185,22 @@ export class ReserbaseClient {
 
   multiFactorReset(input: OperationInput = {}) {
     return this.invoke("multiFactor.reset", input);
+  }
+
+  notificationTemplateDisable(input: OperationInput = {}) {
+    return this.invoke("notificationTemplate.disable", input);
+  }
+
+  notificationTemplateList(input: OperationInput = {}) {
+    return this.invoke("notificationTemplate.list", input);
+  }
+
+  notificationTemplatePut(input: OperationInput = {}) {
+    return this.invoke("notificationTemplate.put", input);
+  }
+
+  notificationTemplateRead(input: OperationInput = {}) {
+    return this.invoke("notificationTemplate.read", input);
   }
 
   oauthClientCreate(input: OneTimeSecretOperationInput = {}) {
@@ -1181,6 +1265,10 @@ export class ReserbaseClient {
 
   policyRemoveOverride(input: OperationInput = {}) {
     return this.invoke("policy.removeOverride", input);
+  }
+
+  providerStateList(input: OperationInput = {}) {
+    return this.invoke("providerState.list", input);
   }
 
   refundIntentCreateFull(input: OperationInput = {}) {

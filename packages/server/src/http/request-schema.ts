@@ -19,6 +19,7 @@ const INTEGER_FIELDS = new Set([
   "overlapSeconds",
   "partySize",
   "quantity",
+  "revision",
 ]);
 const ARRAY_FIELDS = new Set([
   "additionalScopeNodeIds",
@@ -50,6 +51,7 @@ const UNCONSTRAINED_JSON_FIELDS = new Set([
   "value",
 ]);
 const NULLABLE_STRING_FIELDS = new Set([
+  "html",
   "newParentScopeNodeId",
   "parentScopeNodeId",
   "reason",

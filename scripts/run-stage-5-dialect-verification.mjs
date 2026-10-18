@@ -49,6 +49,8 @@ const composeArguments = [
 ];
 const environment = {
   ...process.env,
+  RESERBASE_POSTGRES_MEMORY_LIMIT: "384m",
+  RESERBASE_MYSQL_MEMORY_LIMIT: "512m",
   ...(dialect === "postgres"
     ? { RESERBASE_POSTGRES_PORT: String(port) }
     : { RESERBASE_MYSQL_PORT: String(port) }),
@@ -82,11 +84,13 @@ try {
       "packages/typeorm/test/webhook-schema.integration.test.ts",
       "packages/typeorm/test/payment-schema.integration.test.ts",
       "packages/typeorm/test/stage-5-dialect-concurrency.integration.test.ts",
+      "packages/typeorm/test/stage-5-process-recovery.integration.test.ts",
       "packages/server/test/waitlist-promotion-dialect.integration.test.ts",
     ], {
       ...environment,
       RESERBASE_STAGE5_DIALECT: "postgres",
       RESERBASE_STAGE5_CONCURRENCY_DIALECT: "postgres",
+      RESERBASE_STAGE5_PROCESS_DIALECT: "postgres",
       RESERBASE_STAGE5_WAITLIST_VARIANT: "postgres",
     });
   } else {
@@ -97,11 +101,13 @@ try {
       "packages/typeorm/test/webhook-schema.integration.test.ts",
       "packages/typeorm/test/payment-schema.integration.test.ts",
       "packages/typeorm/test/stage-5-dialect-concurrency.integration.test.ts",
+      "packages/typeorm/test/stage-5-process-recovery.integration.test.ts",
       "packages/server/test/waitlist-promotion-dialect.integration.test.ts",
     ], {
       ...environment,
       RESERBASE_STAGE5_DIALECT: "mysql-database",
       RESERBASE_STAGE5_CONCURRENCY_DIALECT: "mysql",
+      RESERBASE_STAGE5_PROCESS_DIALECT: "mysql",
       RESERBASE_STAGE5_WAITLIST_VARIANT: "mysql-database",
     });
     run("pnpm", [

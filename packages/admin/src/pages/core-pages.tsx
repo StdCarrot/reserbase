@@ -17,6 +17,8 @@ import {
 } from "../i18n/resolve-locale.js";
 import type { AdminTranslator } from "../i18n/catalog.js";
 import { IDENTITY_ADMIN_PAGES } from "./identity-pages.js";
+import { DELIVERY_ADMIN_PAGES } from "./delivery-pages.js";
+import { DeadLetterReplayForm } from "../forms/delivery-forms.js";
 
 export type CoreAdminPageId =
   | "organization"
@@ -36,7 +38,14 @@ export type CoreAdminPageId =
   | "credentials"
   | "oauth-clients"
   | "signing-keys"
-  | "multi-factor";
+  | "multi-factor"
+  | "waitlists"
+  | "webhooks"
+  | "payments"
+  | "refunds"
+  | "notification-templates"
+  | "provider-state"
+  | "dead-letters";
 
 export interface CoreAdminPageDefinition extends AdminNavigationDefinition {
   readonly id: CoreAdminPageId;
@@ -221,6 +230,7 @@ const pages: readonly CoreAdminPageDefinition[] = [
     queryOperation: "audit.list",
   },
   ...IDENTITY_ADMIN_PAGES,
+  ...DELIVERY_ADMIN_PAGES,
 ] as const;
 
 function freezePage(page: CoreAdminPageDefinition): CoreAdminPageDefinition {
@@ -329,6 +339,13 @@ export function CoreAdminPage(props: Readonly<{
       {props.page.id === "scopes"
         && props.capabilities.policyManage === true
         && <PolicyOverrideForm
+          onSubmit={props.onSubmit}
+          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+          translator={translator}
+        />}
+      {props.page.id === "dead-letters"
+        && props.capabilities.deadLetterManage === true
+        && <DeadLetterReplayForm
           onSubmit={props.onSubmit}
           errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
           translator={translator}

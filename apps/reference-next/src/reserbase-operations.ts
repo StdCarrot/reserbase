@@ -19,6 +19,7 @@ import {
   createCatalogService,
   createCredentialOperationServices,
   createCurrentOrganizationService,
+  createDeliveryAdministrationOperationServices,
   createIdentityOperationServices,
   createIdempotencyService,
   createMembershipService,
@@ -46,6 +47,7 @@ import {
 import {
   createTypeOrmAuditRepository,
   createTypeOrmIdempotencyRepository,
+  createTypeOrmNotificationRepository,
   createTypeOrmPublicAuditQueryRepository,
   createTypeOrmPublicAuthorizationStateRepository,
   createTypeOrmPublicBookingQueryRepository,
@@ -287,6 +289,37 @@ function createReferenceOperationFamilyComposer(
       dataSource: await requireInitializedDataSource(config),
     })
   ));
+  const resolveDeliveryAdministration = retryableSingleFlight(async () => {
+    const dataSource = await requireInitializedDataSource(config);
+    return createDeliveryAdministrationOperationServices({
+      mutations: await resolveOrganizationMutations(),
+      notifications: createTypeOrmNotificationRepository(dataSource),
+      outbox: createTypeOrmOutboxRepository(dataSource),
+      providerStates: [
+        {
+          providerId: "payment.reference",
+          kind: "PAYMENT",
+          required: false,
+          state: "AVAILABLE",
+          errorCode: null,
+        },
+        {
+          providerId: "smtp",
+          kind: "NOTIFICATION",
+          required: false,
+          state: "UNCONFIGURED",
+          errorCode: "SMTP_NOT_CONFIGURED",
+        },
+        {
+          providerId: "webhook",
+          kind: "WEBHOOK",
+          required: false,
+          state: "AVAILABLE",
+          errorCode: null,
+        },
+      ],
+    });
+  });
 
   return async (
     family: ReferenceOperationFamily,
@@ -438,6 +471,10 @@ function createReferenceOperationFamilyComposer(
       case "paymentIntent":
       case "refundIntent":
         return asFamilyService((await resolvePayments())[family]);
+      case "notificationTemplate":
+      case "providerState":
+      case "deadLetter":
+        return asFamilyService((await resolveDeliveryAdministration())[family]);
       case "audit":
         return asFamilyService(createAuditQueryService({
           repository: createTypeOrmPublicAuditQueryRepository(dataSource),

@@ -29,10 +29,11 @@ import {
   createPublicBookingSeriesOccurrenceEditCommand,
   createPublicBookingSeriesWholeEditCommand,
 } from "../operations/commands/booking-series-command.js";
+import { DELIVERY_ROUTES } from "./delivery-routes.js";
 
 export type CoreRouteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-type Adapter =
+export type CoreRouteAdapter =
   | "NO_ARGUMENTS"
   | "CURSOR"
   | "IDENTIFIER"
@@ -69,7 +70,7 @@ export interface CoreRouteDefinition {
   readonly bodyRequired: boolean;
   readonly queryKeys: readonly string[];
   readonly numericQueryKeys: readonly string[];
-  readonly adapter: Adapter;
+  readonly adapter: CoreRouteAdapter;
   readonly identifierParameter?: string;
 }
 
@@ -77,7 +78,7 @@ type RouteInput = Readonly<{
   operationId: CoreOperationId;
   method: CoreRouteMethod;
   path: string;
-  adapter: Adapter;
+  adapter: CoreRouteAdapter;
   bodyKeys?: readonly string[];
   bodyRequired?: boolean;
   queryKeys?: readonly string[];
@@ -490,6 +491,7 @@ const definitions = [
     [],
     "refundIntentId",
   ),
+  ...DELIVERY_ROUTES,
   cursorRoute("audit.list", "/audit"),
   readRoute("audit.read", "/audit/:auditEntryId", "auditEntryId"),
   cursorRoute("user.list", "/system/users"),

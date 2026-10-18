@@ -63,7 +63,7 @@ export function createOutboxRecordEntity(namespace: DatabaseNamespace) {
       organizationId: { name: "organization_id", type: String, length: 64, nullable: true },
       aggregateType: { name: "aggregate_type", type: String, length: 128 },
       aggregateId: { name: "aggregate_id", type: String, length: 64 },
-      payload: { type: "text" },
+      payload: { type: namespace.dialect === "mysql" ? "longtext" : "text" },
       jobId: { name: "job_id", type: String, length: 128 },
       occurredAt: { name: "occurred_at", ...timestampColumnOptions(namespace) },
       availableAt: { name: "available_at", ...timestampColumnOptions(namespace) },

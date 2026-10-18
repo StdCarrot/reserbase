@@ -94,6 +94,14 @@ const EXPECTED_OPERATION_IDS = [
   "refundIntent.createFull",
   "refundIntent.createPartial",
   "refundIntent.reconcile",
+  "notificationTemplate.list",
+  "notificationTemplate.read",
+  "notificationTemplate.put",
+  "notificationTemplate.disable",
+  "providerState.list",
+  "deadLetter.list",
+  "deadLetter.read",
+  "deadLetter.replay",
   "audit.list",
   "audit.read",
   "user.list",
@@ -187,6 +195,9 @@ const FAMILY_SCENARIOS = {
   webhookSubscription: ["CX-05", "CX-06"],
   paymentIntent: ["CX-04", "CX-05", "CX-06"],
   refundIntent: ["CX-04", "CX-05", "CX-06"],
+  notificationTemplate: ["CX-04"],
+  providerState: ["CX-04", "CX-05", "CX-06"],
+  deadLetter: ["CX-04", "CX-05", "CX-06"],
   audit: ["MR-04", "CX-01", "CX-10"],
   user: ["CX-09"],
   authSession: ["CX-09"],
@@ -516,6 +527,24 @@ const EXPECTED_ERROR_CODE_MAP = {
     ...TENANT_TARGET_MUTATION_ERRORS,
     "REFUND_INTENT_NOT_FOUND",
   ],
+  "notificationTemplate.list": ORGANIZATION_ERRORS,
+  "notificationTemplate.read": TENANT_TARGET_ERRORS,
+  "notificationTemplate.put": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "NOTIFICATION_TEMPLATE_CONFLICT",
+  ],
+  "notificationTemplate.disable": TENANT_TARGET_MUTATION_ERRORS,
+  "providerState.list": ORGANIZATION_ERRORS,
+  "deadLetter.list": ORGANIZATION_ERRORS,
+  "deadLetter.read": [
+    ...TENANT_TARGET_ERRORS,
+    "OUTBOX_DEAD_LETTER_NOT_FOUND",
+  ],
+  "deadLetter.replay": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "OUTBOX_DEAD_LETTER_NOT_FOUND",
+    "OUTBOX_REPLAY_FORBIDDEN",
+  ],
   "audit.list": ORGANIZATION_ERRORS,
   "audit.read": TENANT_TARGET_ERRORS,
   "user.list": AUTH_ERRORS,
@@ -577,7 +606,7 @@ describe("core public operation catalog", () => {
     expect(CORE_OPERATION_IDS).toEqual(EXPECTED_OPERATION_IDS);
     expect(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId))
       .toEqual(EXPECTED_OPERATION_IDS);
-    expect(new Set(CORE_OPERATION_IDS).size).toBe(107);
+    expect(new Set(CORE_OPERATION_IDS).size).toBe(115);
     expect(Object.isFrozen(CORE_OPERATION_IDS)).toBe(true);
     expect(Object.isFrozen(CORE_OPERATION_CATALOG)).toBe(true);
   });
@@ -588,7 +617,7 @@ describe("core public operation catalog", () => {
     expect(Object.keys(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
       .toEqual(EXPECTED_OPERATION_IDS);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
-      .toHaveLength(107);
+      .toHaveLength(115);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS)
       .filter(Boolean)).toHaveLength(26);
 
@@ -756,6 +785,9 @@ describe("core public operation catalog", () => {
     expect(authorities("schedule.replace")).toContain("RESOURCE");
     expect(authorities("booking.read")).toContain("OWNERSHIP");
     expect(authorities("booking.approve")).toContain("RESOURCE");
+    expect(authorities("notificationTemplate.put")).toContain("ORGANIZATION");
+    expect(authorities("providerState.list")).toContain("ORGANIZATION");
+    expect(authorities("deadLetter.replay")).toContain("ORGANIZATION");
     expect(authorities("audit.list")).toEqual(expect.arrayContaining(["SYSTEM", "SCOPE"]));
   });
 

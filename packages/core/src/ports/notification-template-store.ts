@@ -1,3 +1,8 @@
+import type {
+  PublicCursorQuery,
+  PublicPage,
+} from "./public-operation-repositories.js";
+
 export type NotificationTemplateLifecycleState = "ACTIVE" | "INACTIVE";
 
 export interface NotificationTemplate {
@@ -17,6 +22,23 @@ export interface NotificationTemplateStore {
     organizationId: string;
     eventType: string;
     locale: string;
+  }>): Promise<NotificationTemplate | null>;
+}
+
+export interface NotificationTemplateAdministrationStore
+  extends NotificationTemplateStore {
+  list(
+    organizationId: string,
+    query: PublicCursorQuery,
+  ): Promise<PublicPage<NotificationTemplate>>;
+  findById(
+    organizationId: string,
+    templateId: string,
+  ): Promise<NotificationTemplate | null>;
+  putTemplate(template: NotificationTemplate): Promise<NotificationTemplate>;
+  disableTemplate(input: Readonly<{
+    organizationId: string;
+    templateId: string;
   }>): Promise<NotificationTemplate | null>;
 }
 

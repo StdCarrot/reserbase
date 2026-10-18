@@ -105,6 +105,9 @@ export interface CoreOperationServiceFamilies {
   >;
   readonly paymentIntent: Family<"create" | "cancel" | "reconcile">;
   readonly refundIntent: Family<"createFull" | "createPartial" | "reconcile">;
+  readonly notificationTemplate: Family<"list" | "read" | "put" | "disable">;
+  readonly providerState: Family<"list">;
+  readonly deadLetter: Family<"list" | "read" | "replay">;
   readonly audit: Family<"list" | "read">;
   readonly user: Family<"list" | "create">;
   readonly authSession: Family<"list" | "revoke">;
@@ -173,6 +176,9 @@ const FAMILY_METHODS = Object.freeze({
   ],
   paymentIntent: ["create", "cancel", "reconcile"],
   refundIntent: ["createFull", "createPartial", "reconcile"],
+  notificationTemplate: ["list", "read", "put", "disable"],
+  providerState: ["list"],
+  deadLetter: ["list", "read", "replay"],
   audit: ["list", "read"],
   user: ["list", "create"],
   authSession: ["list", "revoke"],
@@ -305,6 +311,14 @@ export function createCoreOperationServices(
     "refundIntent.createFull": f.refundIntent.createFull,
     "refundIntent.createPartial": f.refundIntent.createPartial,
     "refundIntent.reconcile": f.refundIntent.reconcile,
+    "notificationTemplate.list": f.notificationTemplate.list,
+    "notificationTemplate.read": f.notificationTemplate.read,
+    "notificationTemplate.put": f.notificationTemplate.put,
+    "notificationTemplate.disable": f.notificationTemplate.disable,
+    "providerState.list": f.providerState.list,
+    "deadLetter.list": f.deadLetter.list,
+    "deadLetter.read": f.deadLetter.read,
+    "deadLetter.replay": f.deadLetter.replay,
     "audit.list": f.audit.list,
     "audit.read": f.audit.read,
     "user.list": f.user.list,

@@ -451,6 +451,8 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000017",
       "0000000000018",
       "0000000000019",
+      "0000000000020",
+      "0000000000021",
     ]
     : [
       "0000000000001",
@@ -471,6 +473,8 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000017",
       "0000000000018",
       "0000000000019",
+      "0000000000020",
+      "0000000000021",
     ];
 }
 
@@ -1257,7 +1261,13 @@ describe("empty-database migration matrix", () => {
       });
       await dataSource.destroy();
 
-      dataSource = fixture.createDataSource(configuration);
+      dataSource = fixture.createDataSource({
+        ...configuration,
+        migrations: migrationsThroughOrdinal(
+          configuration.migrations,
+          "0000000000017",
+        ),
+      });
       await dataSource.initialize();
       await expect(dataSource.runMigrations()).resolves.toHaveLength(1);
       await expect(dataSource.getRepository("ReserbaseExternalIdentity")

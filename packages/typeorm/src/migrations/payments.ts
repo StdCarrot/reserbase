@@ -6,6 +6,10 @@ import { paymentIntentBaseTableName } from "../entities/payment-intent.js";
 import { refundIntentBaseTableName } from "../entities/refund-intent.js";
 import { tenancySchemaObjectName } from "../entities/tenancy-schema.js";
 import { namespaceTableName, type DatabaseNamespace } from "../namespace.js";
+import {
+  paymentIntentV1CheckExpressions,
+  refundIntentV1CheckExpressions,
+} from "./payments-schema-v1.js";
 
 function quote(namespace: DatabaseNamespace, identifier: string) {
   const delimiter = namespace.dialect === "mysql" ? "`" : "\"";
@@ -33,18 +37,6 @@ function engine(namespace: DatabaseNamespace) {
   return namespace.dialect === "mysql" ? " ENGINE=InnoDB" : "";
 }
 
-function integerCheck(namespace: DatabaseNamespace, columnName: string, positive: boolean) {
-  const column = quote(namespace, columnName);
-  const lower = positive ? 1 : 0;
-  if (namespace.dialect === "sqlite") {
-    return `typeof(${column}) = 'integer' AND ${column} BETWEEN ${lower} AND 9007199254740991`;
-  }
-  const integral = namespace.dialect === "postgres"
-    ? `${column} = trunc(${column})`
-    : `${column} = FLOOR(${column})`;
-  return `${integral} AND ${column} BETWEEN ${lower} AND 9007199254740991`;
-}
-
 export async function upPayments(
   queryRunner: QueryRunner,
   namespace: DatabaseNamespace,
@@ -55,6 +47,8 @@ export async function upPayments(
   const organization = table(namespace, organizationBaseTableName);
   const booking = table(namespace, bookingBaseTableName);
   const timestamp = timestampType(namespace);
+  const paymentChecks = paymentIntentV1CheckExpressions(namespace);
+  const refundChecks = refundIntentV1CheckExpressions(namespace);
 
   await queryRunner.query(
     `CREATE TABLE ${payment} (`
@@ -78,16 +72,12 @@ export async function upPayments(
       + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "uq_payment_intent_booking"))} UNIQUE (${q("organization_id")}, ${q("booking_id")}), `
       + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "fk_payment_intent_org"))} FOREIGN KEY (${q("organization_id")}) REFERENCES ${organization} (${q("organization_id")}) ON DELETE CASCADE, `
       + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "fk_payment_intent_booking"))} FOREIGN KEY (${q("organization_id")}, ${q("booking_id")}) REFERENCES ${booking} (${q("organization_id")}, ${q("booking_id")}), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_amount"))} CHECK (${integerCheck(namespace, "amount_minor", true)}), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_sequence"))} CHECK (${integerCheck(namespace, "last_provider_sequence", false)}), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_currency"))} CHECK (length(${q("currency")}) = 3 AND ${q("currency")} = upper(${q("currency")})), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_refund_policy"))} CHECK (${q("refund_policy")} IN ('NONE', 'FULL_ONLY', 'FULL_OR_PARTIAL')), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_state"))} CHECK (${q("state")} IN ('DISPATCH_PENDING', 'RECONCILING', 'CAPTURED', 'CANCEL_PENDING', 'CANCELLED', 'FAILED')), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_lifecycle"))} CHECK ((`
-        + `${q("state")} IN ('DISPATCH_PENDING', 'RECONCILING', 'CANCEL_PENDING') AND ${q("captured_at")} IS NULL AND ${q("cancelled_at")} IS NULL AND ${q("failed_at")} IS NULL) OR (`
-        + `${q("state")} = 'CAPTURED' AND ${q("captured_at")} IS NOT NULL AND ${q("cancelled_at")} IS NULL AND ${q("failed_at")} IS NULL) OR (`
-        + `${q("state")} = 'CANCELLED' AND ${q("captured_at")} IS NULL AND ${q("cancelled_at")} IS NOT NULL AND ${q("failed_at")} IS NULL) OR (`
-        + `${q("state")} = 'FAILED' AND ${q("captured_at")} IS NULL AND ${q("cancelled_at")} IS NULL AND ${q("failed_at")} IS NOT NULL))`
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_amount"))} CHECK (${paymentChecks.amount}), `
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_sequence"))} CHECK (${paymentChecks.sequence}), `
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_currency"))} CHECK (${paymentChecks.currency}), `
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_refund_policy"))} CHECK (${paymentChecks.refundPolicy}), `
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_state"))} CHECK (${paymentChecks.state}), `
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_payment_intent_lifecycle"))} CHECK (${paymentChecks.lifecycle})`
       + `)${engine(namespace)}`,
   );
 
@@ -112,15 +102,12 @@ export async function upPayments(
       + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "fk_refund_intent_org"))} FOREIGN KEY (${q("organization_id")}) REFERENCES ${organization} (${q("organization_id")}) ON DELETE CASCADE, `
       + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "fk_refund_intent_payment"))} FOREIGN KEY (${q("organization_id")}, ${q("payment_intent_id")}) REFERENCES ${payment} (${q("organization_id")}, ${q("payment_intent_id")}), `
       + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "fk_refund_intent_booking"))} FOREIGN KEY (${q("organization_id")}, ${q("booking_id")}) REFERENCES ${booking} (${q("organization_id")}, ${q("booking_id")}), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_amount"))} CHECK (${integerCheck(namespace, "amount_minor", true)}), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_sequence"))} CHECK (${integerCheck(namespace, "last_provider_sequence", false)}), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_currency"))} CHECK (length(${q("currency")}) = 3 AND ${q("currency")} = upper(${q("currency")})), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_mode"))} CHECK (${q("mode")} IN ('FULL', 'PARTIAL')), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_state"))} CHECK (${q("state")} IN ('DISPATCH_PENDING', 'RECONCILING', 'SUCCEEDED', 'FAILED')), `
-      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_lifecycle"))} CHECK ((`
-        + `${q("state")} IN ('DISPATCH_PENDING', 'RECONCILING') AND ${q("succeeded_at")} IS NULL AND ${q("failed_at")} IS NULL) OR (`
-        + `${q("state")} = 'SUCCEEDED' AND ${q("succeeded_at")} IS NOT NULL AND ${q("failed_at")} IS NULL) OR (`
-        + `${q("state")} = 'FAILED' AND ${q("succeeded_at")} IS NULL AND ${q("failed_at")} IS NOT NULL))`
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_amount"))} CHECK (${refundChecks.amount}), `
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_sequence"))} CHECK (${refundChecks.sequence}), `
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_currency"))} CHECK (${refundChecks.currency}), `
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_mode"))} CHECK (${refundChecks.mode}), `
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_state"))} CHECK (${refundChecks.state}), `
+      + `CONSTRAINT ${q(tenancySchemaObjectName(namespace, "ck_refund_intent_lifecycle"))} CHECK (${refundChecks.lifecycle})`
       + `)${engine(namespace)}`,
   );
   await queryRunner.query(

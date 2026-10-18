@@ -8135,6 +8135,648 @@
         ]
       }
     },
+    "/notification-templates": {
+      "get": {
+        "operationId": "notificationTemplate.list",
+        "tags": [
+          "notificationTemplate"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The notificationTemplate.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04"
+        ]
+      }
+    },
+    "/notification-templates/{templateId}": {
+      "get": {
+        "operationId": "notificationTemplate.read",
+        "tags": [
+          "notificationTemplate"
+        ],
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The notificationTemplate.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04"
+        ]
+      },
+      "put": {
+        "operationId": "notificationTemplate.put",
+        "tags": [
+          "notificationTemplate"
+        ],
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "eventType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "locale": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "lifecycleState": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "subject": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "html": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "eventType",
+                  "locale",
+                  "revision",
+                  "lifecycleState",
+                  "subject",
+                  "text",
+                  "html"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The notificationTemplate.put operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "NOTIFICATION_TEMPLATE_CONFLICT"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04"
+        ]
+      },
+      "delete": {
+        "operationId": "notificationTemplate.disable",
+        "tags": [
+          "notificationTemplate"
+        ],
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The operation completed without a response body."
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04"
+        ]
+      }
+    },
+    "/provider-state": {
+      "get": {
+        "operationId": "providerState.list",
+        "tags": [
+          "providerState"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The providerState.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04",
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/dead-letters": {
+      "get": {
+        "operationId": "deadLetter.list",
+        "tags": [
+          "deadLetter"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The deadLetter.list operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04",
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/dead-letters/{eventId}": {
+      "get": {
+        "operationId": "deadLetter.read",
+        "tags": [
+          "deadLetter"
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The deadLetter.read operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "OUTBOX_DEAD_LETTER_NOT_FOUND"
+        ],
+        "x-reserbase-idempotency-scope": "NONE",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04",
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
+    "/dead-letters/{eventId}/replay": {
+      "post": {
+        "operationId": "deadLetter.replay",
+        "tags": [
+          "deadLetter"
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The deadLetter.replay operation completed.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "OUTBOX_DEAD_LETTER_NOT_FOUND",
+          "OUTBOX_REPLAY_FORBIDDEN"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "CX-04",
+          "CX-05",
+          "CX-06"
+        ]
+      }
+    },
     "/audit": {
       "get": {
         "operationId": "audit.list",
@@ -10077,12 +10719,16 @@
     "reserbase.catalog.manage",
     "reserbase.catalog.publish",
     "reserbase.catalog.read",
+    "reserbase.dead-letter.manage",
+    "reserbase.dead-letter.read",
     "reserbase.external-identity.manage",
     "reserbase.external-identity.read",
     "reserbase.membership.manage",
     "reserbase.membership.read",
     "reserbase.multi-factor.manage",
     "reserbase.multi-factor.read",
+    "reserbase.notification.manage",
+    "reserbase.notification.read",
     "reserbase.oauth-client.manage",
     "reserbase.oauth-client.read",
     "reserbase.occurrence.manage",
@@ -10093,6 +10739,7 @@
     "reserbase.payment.manage",
     "reserbase.policy.manage",
     "reserbase.policy.read",
+    "reserbase.provider.read",
     "reserbase.refund.manage",
     "reserbase.schedule.manage",
     "reserbase.schedule.read",

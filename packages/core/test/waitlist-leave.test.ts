@@ -84,7 +84,13 @@ describe("waitlist leave", () => {
 
   test("defines an authenticated compare-and-set repository input", () => {
     expectTypeOf<keyof WaitlistRepository>().toEqualTypeOf<
-      "insert" | "findById" | "claimNext" | "claimById" | "compareAndSetRemoved"
+      | "insert"
+      | "findById"
+      | "claimNext"
+      | "claimById"
+      | "compareAndSetRemoved"
+      | "completePromotion"
+      | "expirePromotion"
     >();
     expectTypeOf<WaitlistLeaveCompareAndSetInput>().toEqualTypeOf<{
       readonly expectedState: "WAITING" | "OFFERED";

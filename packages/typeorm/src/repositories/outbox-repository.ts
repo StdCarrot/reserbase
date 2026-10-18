@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import {
   StableError,
   createInheritedValue,
+  createPublicCursorQuery,
+  createPublicPage,
   requireCreatedOperationScope,
   requireCreatedOutboxFailureMetadata,
   requireIdentifier,
@@ -10,6 +12,7 @@ import {
   type JsonCompatibleValue,
   type OperationScope,
   type OutboxAppendInput,
+  type OutboxAdministrationStore,
   type OutboxAttempt,
   type OutboxClaimInput,
   type OutboxClaimedRecord,
@@ -154,6 +157,21 @@ function attemptFromRow(row: OutboxAttemptRow): OutboxAttempt {
   });
 }
 
+function deadLetterCursor(value: string | null) {
+  if (value === null) return null;
+  const decoded = Buffer.from(value, "base64url").toString("utf8");
+  if (Buffer.from(decoded, "utf8").toString("base64url") !== value) {
+    throw new TypeError("Outbox dead-letter cursor is invalid.");
+  }
+  return requireIdentifier(decoded);
+}
+
+function nextDeadLetterCursor(rows: readonly OutboxRecordRow[], limit: number) {
+  return rows.length > limit
+    ? Buffer.from(rows[limit - 1]!.eventId, "utf8").toString("base64url")
+    : null;
+}
+
 function leaseLost(): StableError {
   return new StableError("OUTBOX_LEASE_LOST", "The outbox lease is no longer owned by this worker.");
 }
@@ -181,13 +199,13 @@ async function leasedRow(manager: EntityManager, input: OutboxLeaseIdentity) {
 export function createTypeOrmOutboxRepository(
   dataSource: DataSource,
   suppliedManager?: EntityManager,
-): OutboxStore {
+): OutboxStore & OutboxAdministrationStore {
   if (!dataSource.isInitialized) throw new TypeError("The supplied DataSource must be initialized.");
   const manager = suppliedManager === undefined
     ? undefined
     : requireActiveTransactionManager(dataSource, suppliedManager);
 
-  return Object.freeze<OutboxStore>({
+  return Object.freeze<OutboxStore & OutboxAdministrationStore>({
     async append(suppliedInput) {
       const input = appendInput(suppliedInput);
       const operation = async (activeManager: EntityManager) => {
@@ -479,6 +497,64 @@ export function createTypeOrmOutboxRepository(
           order: { attemptNumber: "ASC" },
         });
         return Object.freeze(rows.map(attemptFromRow));
+      };
+      return manager === undefined
+        ? runDatabaseOperation(dataSource, () => operation(dataSource.manager))
+        : operation(requireActiveTransactionManager(dataSource, manager));
+    },
+
+    async listDeadLetters(suppliedScope, suppliedQuery) {
+      const scope = requireCreatedOperationScope(suppliedScope);
+      const query = createPublicCursorQuery(suppliedQuery);
+      const cursor = deadLetterCursor(query.cursor);
+      const operation = async (activeManager: EntityManager) => {
+        const builder = activeManager.getRepository<OutboxRecordRow>(
+          outboxRecordEntityName,
+        ).createQueryBuilder("outbox")
+          .where("outbox.state = :state", { state: "DEAD_LETTER" })
+          .orderBy("outbox.eventId", "ASC")
+          .take(query.limit + 1);
+        if (scope.kind === "ORGANIZATION") {
+          builder.andWhere(
+            "outbox.scopeKind = :scopeKind AND outbox.organizationId = :organizationId",
+            {
+              scopeKind: "ORGANIZATION",
+              organizationId: scope.organizationId,
+            },
+          );
+        }
+        if (cursor !== null) {
+          builder.andWhere("outbox.eventId > :cursor", { cursor });
+        }
+        const rows = await builder.getMany();
+        return createPublicPage({
+          items: rows.slice(0, query.limit).map(recordFromRow),
+          nextCursor: nextDeadLetterCursor(rows, query.limit),
+        });
+      };
+      return manager === undefined
+        ? runDatabaseOperation(dataSource, () => operation(dataSource.manager))
+        : operation(requireActiveTransactionManager(dataSource, manager));
+    },
+
+    async findDeadLetter(suppliedScope, eventId) {
+      const scope = requireCreatedOperationScope(suppliedScope);
+      const identifier = requireIdentifier(eventId);
+      const operation = async (activeManager: EntityManager) => {
+        const row = await activeManager.getRepository<OutboxRecordRow>(
+          outboxRecordEntityName,
+        ).findOneBy({ eventId: identifier, state: "DEAD_LETTER" });
+        if (
+          row === null
+          || (
+            scope.kind === "ORGANIZATION"
+            && (
+              row.scopeKind !== "ORGANIZATION"
+              || row.organizationId !== scope.organizationId
+            )
+          )
+        ) return null;
+        return recordFromRow(row);
       };
       return manager === undefined
         ? runDatabaseOperation(dataSource, () => operation(dataSource.manager))

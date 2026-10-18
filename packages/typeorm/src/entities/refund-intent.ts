@@ -1,12 +1,12 @@
 import type { RefundIntentState } from "@reserbase/core";
 import { EntitySchema } from "typeorm";
 
+import { refundIntentV1CheckExpressions } from "../migrations/payments-schema-v1.js";
 import { namespaceTableName, type DatabaseNamespace } from "../namespace.js";
 import { bookingEntityName } from "./booking.js";
 import { organizationEntityName } from "./organization.js";
 import { paymentIntentEntityName } from "./payment-intent.js";
 import {
-  enumCheckExpression,
   nonnegativeSafeIntegerDecimalTransformer,
   safeIntegerDecimalTransformer,
   tenancySchemaObjectName,
@@ -35,14 +35,19 @@ export const refundIntentEntityName = "ReserbaseRefundIntent";
 export const refundIntentBaseTableName = "refund_intent";
 
 export function createRefundIntentEntity(namespace: DatabaseNamespace) {
+  const checks = refundIntentV1CheckExpressions(namespace);
+  const primaryKeyConstraintName = tenancySchemaObjectName(
+    namespace,
+    "pk_refund_intent",
+  );
   return new EntitySchema<RefundIntentRow>({
     name: refundIntentEntityName,
     tableName: namespaceTableName(namespace, refundIntentBaseTableName),
     ...(namespace.strategy === "schema" ? { schema: namespace.schema } : {}),
     ...(namespace.strategy === "database" ? { database: namespace.database } : {}),
     columns: {
-      organizationId: { name: "organization_id", type: String, length: 64, primary: true },
-      refundIntentId: { name: "refund_intent_id", type: String, length: 64, primary: true },
+      organizationId: { name: "organization_id", type: String, length: 64, primary: true, primaryKeyConstraintName },
+      refundIntentId: { name: "refund_intent_id", type: String, length: 64, primary: true, primaryKeyConstraintName },
       paymentIntentId: { name: "payment_intent_id", type: String, length: 64 },
       bookingId: { name: "booking_id", type: String, length: 64 },
       amountMinor: { name: "amount_minor", type: "decimal", precision: 46, scale: 30, transformer: safeIntegerDecimalTransformer },
@@ -78,16 +83,34 @@ export function createRefundIntentEntity(namespace: DatabaseNamespace) {
         referencedColumnNames: ["organizationId", "bookingId"],
       },
     ],
+    indices: [{
+      name: tenancySchemaObjectName(namespace, "ix_refund_intent_payment"),
+      columns: ["organizationId", "paymentIntentId", "state", "refundIntentId"],
+    }],
     checks: [
       {
+        name: tenancySchemaObjectName(namespace, "ck_refund_intent_amount"),
+        expression: checks.amount,
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "ck_refund_intent_sequence"),
+        expression: checks.sequence,
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "ck_refund_intent_currency"),
+        expression: checks.currency,
+      },
+      {
         name: tenancySchemaObjectName(namespace, "ck_refund_intent_state"),
-        expression: enumCheckExpression(namespace, "state", [
-          "DISPATCH_PENDING", "RECONCILING", "SUCCEEDED", "FAILED",
-        ]),
+        expression: checks.state,
       },
       {
         name: tenancySchemaObjectName(namespace, "ck_refund_intent_mode"),
-        expression: enumCheckExpression(namespace, "mode", ["FULL", "PARTIAL"]),
+        expression: checks.mode,
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "ck_refund_intent_lifecycle"),
+        expression: checks.lifecycle,
       },
     ],
   });

@@ -1,0 +1,232 @@
+import * as core from "@reserbase/core";
+import * as typeormAdapter from "@reserbase/typeorm";
+import { DataSource } from "typeorm";
+import { afterEach, describe, expect, test } from "vitest";
+
+import {
+  createDeliveryAdministrationOperationServices,
+  createIdempotencyService,
+  createOrganizationMutationSupport,
+  createPublicMutationExecutor,
+} from "../src/index.js";
+
+const openDataSources = new Set<DataSource>();
+
+afterEach(async () => {
+  for (const dataSource of openDataSources) {
+    if (dataSource.isInitialized) await dataSource.destroy();
+  }
+  openDataSources.clear();
+});
+
+function context(organizationId: string) {
+  return core.requireOrganizationContext({
+    principal: { kind: "principal", principalId: "administrator" },
+    organizationId,
+    locale: "en",
+    timeZone: "UTC",
+    permissions: [],
+    requestId: `delivery-administration-${organizationId}`,
+  });
+}
+
+async function fixture() {
+  const namespace = typeormAdapter.createDatabaseNamespace({
+    dialect: "sqlite",
+    tablePrefix: "delivery_admin_",
+  });
+  const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(
+    namespace,
+  );
+  const dataSource = new DataSource({
+    type: "better-sqlite3",
+    database: ":memory:",
+    entities: [...configuration.entities],
+    migrations: [...configuration.migrations],
+  });
+  openDataSources.add(dataSource);
+  await dataSource.initialize();
+  await dataSource.runMigrations();
+  const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(dataSource);
+  await tenancy.systemOrganizations.insert({
+    organizationId: "organization-a",
+    displayName: "Organization A",
+    state: "ACTIVE",
+  });
+  await tenancy.systemOrganizations.insert({
+    organizationId: "organization-b",
+    displayName: "Organization B",
+    state: "ACTIVE",
+  });
+  await dataSource.getRepository("ReserbasePrincipal").insert({
+    principalId: "administrator",
+    kind: "principal",
+  });
+  const notifications = typeormAdapter.createTypeOrmNotificationRepository(
+    dataSource,
+  );
+  const outbox = typeormAdapter.createTypeOrmOutboxRepository(dataSource);
+  const mutations = createOrganizationMutationSupport({
+    audit: typeormAdapter.createTypeOrmAuditRepository(dataSource),
+    executor: createPublicMutationExecutor({
+      idempotency: createIdempotencyService({
+        store: typeormAdapter.createTypeOrmIdempotencyRepository(dataSource),
+      }),
+    }),
+  });
+  const service = createDeliveryAdministrationOperationServices({
+    mutations,
+    notifications,
+    outbox,
+    providerStates: [
+      {
+        providerId: "webhook",
+        kind: "WEBHOOK",
+        required: false,
+        state: "AVAILABLE",
+        errorCode: null,
+      },
+      {
+        providerId: "smtp",
+        kind: "NOTIFICATION",
+        required: false,
+        state: "UNCONFIGURED",
+        errorCode: "SMTP_NOT_CONFIGURED",
+      },
+    ],
+  });
+  return { dataSource, notifications, outbox, service };
+}
+
+describe("delivery administration operations", () => {
+  test("puts, lists, reads, and disables organization notification templates", async () => {
+    const current = await fixture();
+    const trusted = context("organization-a");
+    await expect(current.service.notificationTemplate.put(trusted, {
+      templateId: "booking-confirmed-en",
+      eventType: "booking.confirmed",
+      locale: "en",
+      revision: 1,
+      lifecycleState: "ACTIVE",
+      subject: "Booking {{aggregateId}} confirmed",
+      text: "Your booking is confirmed.",
+      html: null,
+      idempotencyKey: "template-put",
+    })).resolves.toMatchObject({
+      category: "VALUE",
+      payload: { organizationId: "organization-a", revision: 1 },
+    });
+    await expect(current.service.notificationTemplate.list(trusted, {
+      cursor: null,
+      limit: 10,
+    })).resolves.toMatchObject({
+      payload: {
+        items: [{ templateId: "booking-confirmed-en" }],
+        nextCursor: null,
+      },
+    });
+    await expect(current.service.notificationTemplate.read(
+      trusted,
+      "booking-confirmed-en",
+    )).resolves.toMatchObject({ payload: { lifecycleState: "ACTIVE" } });
+    await expect(current.service.notificationTemplate.disable(trusted, {
+      templateId: "booking-confirmed-en",
+      idempotencyKey: "template-disable",
+    })).resolves.toMatchObject({ category: "EMPTY", payload: null });
+    await expect(current.notifications.findById(
+      "organization-a",
+      "booking-confirmed-en",
+    )).resolves.toMatchObject({ lifecycleState: "INACTIVE", revision: 2 });
+    await expect(current.dataSource.getRepository("ReserbaseAuditEntry").count())
+      .resolves.toBe(2);
+  });
+
+  test("shows bounded dead-letter history and replays only inside its organization", async () => {
+    const current = await fixture();
+    await current.outbox.append({
+      schemaVersion: 1,
+      eventId: "dead-letter-event",
+      eventType: "booking.created",
+      scope: { kind: "ORGANIZATION", organizationId: "organization-a" },
+      aggregate: { type: "booking", id: "booking-a" },
+      payload: { bookingId: "booking-a" },
+      jobId: "delivery.booking-domain-event",
+      attemptLimit: 1,
+    });
+    const [claim] = await current.outbox.claim({
+      batchSize: 1,
+      attemptLimit: 1,
+      jobId: "delivery.booking-domain-event",
+      leaseDurationSeconds: 30,
+      leaseOwner: "failed-worker",
+    });
+    await current.outbox.retry({
+      eventId: claim!.eventId,
+      leaseOwner: claim!.leaseOwner,
+      leaseToken: claim!.leaseToken,
+      attemptLimit: 1,
+      failure: core.createOutboxFailureMetadata(
+        "CLASSIFIED_PERMANENT_JOB_ERROR",
+      ),
+      retryDelaySeconds: 1,
+    });
+
+    const trusted = context("organization-a");
+    const inspected = await current.service.deadLetter.read(
+      trusted,
+      "dead-letter-event",
+    );
+    expect(inspected).toMatchObject({
+      payload: {
+        record: { eventId: "dead-letter-event", state: "DEAD_LETTER" },
+        attempts: [{
+          attemptNumber: 1,
+          outcome: "DEAD_LETTER",
+          errorCode: "CLASSIFIED_PERMANENT_JOB_ERROR",
+        }],
+        nextRetryAt: null,
+      },
+    });
+    expect(JSON.stringify(inspected)).not.toContain("leaseToken");
+    await expect(current.service.deadLetter.read(
+      context("organization-b"),
+      "dead-letter-event",
+    )).rejects.toMatchObject({ code: "OUTBOX_DEAD_LETTER_NOT_FOUND" });
+    await expect(current.service.deadLetter.replay(trusted, {
+      eventId: "dead-letter-event",
+      idempotencyKey: "dead-letter-replay",
+    })).resolves.toMatchObject({
+      category: "ACCEPTED",
+      payload: { eventId: "dead-letter-event", state: "AVAILABLE" },
+    });
+    await expect(current.outbox.findDeadLetter(
+      core.createOrganizationOperationScope(trusted),
+      "dead-letter-event",
+    )).resolves.toBeNull();
+  });
+
+  test("returns stable paginated provider support without configuration secrets", async () => {
+    const current = await fixture();
+    const first = await current.service.providerState.list(
+      context("organization-a"),
+      { cursor: null, limit: 1 },
+    );
+    expect(first).toMatchObject({
+      payload: {
+        items: [{ providerId: "smtp", state: "UNCONFIGURED" }],
+        nextCursor: expect.any(String),
+      },
+    });
+    const cursor = (first.payload as { nextCursor: string }).nextCursor;
+    await expect(current.service.providerState.list(
+      context("organization-a"),
+      { cursor, limit: 1 },
+    )).resolves.toMatchObject({
+      payload: {
+        items: [{ providerId: "webhook", state: "AVAILABLE" }],
+        nextCursor: null,
+      },
+    });
+    expect(JSON.stringify(first)).not.toMatch(/secret|credential/i);
+  });
+});

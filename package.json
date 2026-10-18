@@ -23,6 +23,8 @@
     "test:stage-4-1:caldav-runner-self-test": "node tests/stage-4-1-caldav-client-acceptance.mjs --self-test",
     "test:stage-4-2:caldav-profiles": "pnpm --filter @reserbase/testing build && pnpm --filter @reserbase/reference-next build && node tests/stage-4-2-caldav-profile-acceptance.mjs",
     "test:stage-5:dialect": "node scripts/run-stage-5-dialect-verification.mjs",
+    "test:stage-5:reference": "pnpm --filter @reserbase/reference-next build && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/operation-composition.test.ts test/delivery-administration.test.ts test/administration.test.ts --no-file-parallelism",
+    "test:stage-5:browser": "pnpm --filter @reserbase/testing build && node --enable-source-maps --experimental-strip-types tests/stage-5-delivery-browser.browser.ts",
     "test:stage-4:reference": "pnpm --filter @reserbase/reference-next build && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/production-server.test.ts test/oauth-endpoints.test.ts test/auth-browser.test.ts test/shared-auth-persistence.test.ts --no-file-parallelism",
     "test:stage-4-1:reference": "pnpm --filter @reserbase/reference-next build && pnpm --dir apps/reference-next exec vitest run --config vitest.config.ts test/operation-composition.test.ts test/public-api.test.ts test/administration.test.ts test/production-server.test.ts test/oauth-endpoints.test.ts test/auth-browser.test.ts test/shared-auth-persistence.test.ts --no-file-parallelism",
     "typecheck": "pnpm --recursive --if-present run typecheck",
@@ -42,7 +44,9 @@
     "verify:stage-4-1": "node scripts/verify-stage-4-1.mjs",
     "verify:stage-4-1:minimum": "node scripts/verify-stage-4-1.mjs --minimum",
     "verify:stage-4-2": "node scripts/verify-stage-4-2.mjs",
-    "verify:stage-4-2:minimum": "node scripts/verify-stage-4-2.mjs --minimum"
+    "verify:stage-4-2:minimum": "node scripts/verify-stage-4-2.mjs --minimum",
+    "verify:stage-5": "node scripts/verify-stage-5.mjs",
+    "verify:stage-5:minimum": "node scripts/verify-stage-5.mjs --minimum"
   },
   "devDependencies": {
     "typescript": "catalog:",

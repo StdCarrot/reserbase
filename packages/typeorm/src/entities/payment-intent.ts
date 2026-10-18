@@ -4,11 +4,11 @@ import type {
 } from "@reserbase/core";
 import { EntitySchema } from "typeorm";
 
+import { paymentIntentV1CheckExpressions } from "../migrations/payments-schema-v1.js";
 import { namespaceTableName, type DatabaseNamespace } from "../namespace.js";
 import { bookingEntityName } from "./booking.js";
 import { organizationEntityName } from "./organization.js";
 import {
-  enumCheckExpression,
   nonnegativeSafeIntegerDecimalTransformer,
   safeIntegerDecimalTransformer,
   tenancySchemaObjectName,
@@ -38,14 +38,19 @@ export const paymentIntentEntityName = "ReserbasePaymentIntent";
 export const paymentIntentBaseTableName = "payment_intent";
 
 export function createPaymentIntentEntity(namespace: DatabaseNamespace) {
+  const checks = paymentIntentV1CheckExpressions(namespace);
+  const primaryKeyConstraintName = tenancySchemaObjectName(
+    namespace,
+    "pk_payment_intent",
+  );
   return new EntitySchema<PaymentIntentRow>({
     name: paymentIntentEntityName,
     tableName: namespaceTableName(namespace, paymentIntentBaseTableName),
     ...(namespace.strategy === "schema" ? { schema: namespace.schema } : {}),
     ...(namespace.strategy === "database" ? { database: namespace.database } : {}),
     columns: {
-      organizationId: { name: "organization_id", type: String, length: 64, primary: true },
-      paymentIntentId: { name: "payment_intent_id", type: String, length: 64, primary: true },
+      organizationId: { name: "organization_id", type: String, length: 64, primary: true, primaryKeyConstraintName },
+      paymentIntentId: { name: "payment_intent_id", type: String, length: 64, primary: true, primaryKeyConstraintName },
       bookingId: { name: "booking_id", type: String, length: 64 },
       amountMinor: { name: "amount_minor", type: "decimal", precision: 46, scale: 30, transformer: safeIntegerDecimalTransformer },
       currency: { type: String, length: 3 },
@@ -82,17 +87,28 @@ export function createPaymentIntentEntity(namespace: DatabaseNamespace) {
     }],
     checks: [
       {
+        name: tenancySchemaObjectName(namespace, "ck_payment_intent_amount"),
+        expression: checks.amount,
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "ck_payment_intent_sequence"),
+        expression: checks.sequence,
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "ck_payment_intent_currency"),
+        expression: checks.currency,
+      },
+      {
         name: tenancySchemaObjectName(namespace, "ck_payment_intent_state"),
-        expression: enumCheckExpression(namespace, "state", [
-          "DISPATCH_PENDING", "RECONCILING", "CAPTURED", "CANCEL_PENDING",
-          "CANCELLED", "FAILED",
-        ]),
+        expression: checks.state,
       },
       {
         name: tenancySchemaObjectName(namespace, "ck_payment_intent_refund_policy"),
-        expression: enumCheckExpression(namespace, "refund_policy", [
-          "NONE", "FULL_ONLY", "FULL_OR_PARTIAL",
-        ]),
+        expression: checks.refundPolicy,
+      },
+      {
+        name: tenancySchemaObjectName(namespace, "ck_payment_intent_lifecycle"),
+        expression: checks.lifecycle,
       },
     ],
   });

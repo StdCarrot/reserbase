@@ -502,6 +502,14 @@ export const CORE_OPERATION_IDS = Object.freeze([
   "refundIntent.createFull",
   "refundIntent.createPartial",
   "refundIntent.reconcile",
+  "notificationTemplate.list",
+  "notificationTemplate.read",
+  "notificationTemplate.put",
+  "notificationTemplate.disable",
+  "providerState.list",
+  "deadLetter.list",
+  "deadLetter.read",
+  "deadLetter.replay",
   "audit.list",
   "audit.read",
   "user.list",
@@ -601,6 +609,9 @@ const FAMILY_SCENARIOS = {
   webhookSubscription: ["CX-05", "CX-06"],
   paymentIntent: ["CX-04", "CX-05", "CX-06"],
   refundIntent: ["CX-04", "CX-05", "CX-06"],
+  notificationTemplate: ["CX-04"],
+  providerState: ["CX-04", "CX-05", "CX-06"],
+  deadLetter: ["CX-04", "CX-05", "CX-06"],
   audit: ["MR-04", "CX-01", "CX-10"],
   user: ["CX-09"],
   authSession: ["CX-09"],
@@ -961,6 +972,26 @@ const refundManage = authorization(alternative(
   "reserbase.refund.manage",
   { kind: "ORGANIZATION", roles: MANAGER_ROLES },
 ));
+const notificationRead = authorization(alternative(
+  "reserbase.notification.read",
+  { kind: "ORGANIZATION", roles: ["ORG_ADMIN"] },
+));
+const notificationManage = authorization(alternative(
+  "reserbase.notification.manage",
+  { kind: "ORGANIZATION", roles: ["ORG_ADMIN"] },
+));
+const providerRead = authorization(alternative(
+  "reserbase.provider.read",
+  { kind: "ORGANIZATION", roles: ["ORG_ADMIN"] },
+));
+const deadLetterRead = authorization(alternative(
+  "reserbase.dead-letter.read",
+  { kind: "ORGANIZATION", roles: ["ORG_ADMIN"] },
+));
+const deadLetterManage = authorization(alternative(
+  "reserbase.dead-letter.manage",
+  { kind: "ORGANIZATION", roles: ["ORG_ADMIN"] },
+));
 const auditRead = authorization(
   alternative(
     "reserbase.audit.read",
@@ -1275,6 +1306,24 @@ const CORE_OPERATION_ERROR_CODES = {
     ...TENANT_TARGET_MUTATION_ERRORS,
     "REFUND_INTENT_NOT_FOUND",
   ],
+  "notificationTemplate.list": ORGANIZATION_ERRORS,
+  "notificationTemplate.read": TENANT_TARGET_ERRORS,
+  "notificationTemplate.put": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "NOTIFICATION_TEMPLATE_CONFLICT",
+  ],
+  "notificationTemplate.disable": TENANT_TARGET_MUTATION_ERRORS,
+  "providerState.list": ORGANIZATION_ERRORS,
+  "deadLetter.list": ORGANIZATION_ERRORS,
+  "deadLetter.read": [
+    ...TENANT_TARGET_ERRORS,
+    "OUTBOX_DEAD_LETTER_NOT_FOUND",
+  ],
+  "deadLetter.replay": [
+    ...TENANT_TARGET_MUTATION_ERRORS,
+    "OUTBOX_DEAD_LETTER_NOT_FOUND",
+    "OUTBOX_REPLAY_FORBIDDEN",
+  ],
   "audit.list": ORGANIZATION_ERRORS,
   "audit.read": TENANT_TARGET_ERRORS,
   "user.list": AUTH_ERRORS,
@@ -1571,6 +1620,30 @@ const CORE_OPERATION_DEFINITIONS = [
   }),
   defineCoreOperation("refundIntent.reconcile", {
     authorization: refundManage, mutation: true, success: "ACCEPTED",
+  }),
+  defineCoreOperation("notificationTemplate.list", {
+    authorization: notificationRead,
+  }),
+  defineCoreOperation("notificationTemplate.read", {
+    authorization: notificationRead,
+  }),
+  defineCoreOperation("notificationTemplate.put", {
+    authorization: notificationManage, mutation: true,
+  }),
+  defineCoreOperation("notificationTemplate.disable", {
+    authorization: notificationManage, mutation: true, success: "EMPTY",
+  }),
+  defineCoreOperation("providerState.list", {
+    authorization: providerRead,
+  }),
+  defineCoreOperation("deadLetter.list", {
+    authorization: deadLetterRead,
+  }),
+  defineCoreOperation("deadLetter.read", {
+    authorization: deadLetterRead,
+  }),
+  defineCoreOperation("deadLetter.replay", {
+    authorization: deadLetterManage, mutation: true, success: "ACCEPTED",
   }),
   defineCoreOperation("audit.list", { authorization: auditRead }),
   defineCoreOperation("audit.read", { authorization: auditRead }),

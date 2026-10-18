@@ -162,5 +162,14 @@ export {
   type Stage42ReliabilityTaskCommit,
   type Stage42ReliabilityTaskId,
 } from "./stage-4-2/stage-5-readiness-matrix.js";
+export {
+  STAGE_5_DELIVERY_OPERATION_CONTRACTS,
+  STAGE_5_DELIVERY_OPERATION_IDS,
+  assertStage5DeliveryContracts,
+  type Stage5AuditClassification,
+  type Stage5DeliveryOperationContract,
+  type Stage5DeliveryOperationObservation,
+  type Stage5IdempotencyClassification,
+} from "./stage-5/delivery-contracts.js";
 
 export const packageName = "@reserbase/testing" as const;

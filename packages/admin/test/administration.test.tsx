@@ -47,6 +47,13 @@ describe("administration navigation", () => {
       "oauth-clients",
       "signing-keys",
       "multi-factor",
+      "waitlists",
+      "webhooks",
+      "payments",
+      "refunds",
+      "notification-templates",
+      "provider-state",
+      "dead-letters",
     ]);
   });
 

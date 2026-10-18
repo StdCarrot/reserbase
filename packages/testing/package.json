@@ -19,7 +19,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/stage-5',{recursive:true}); fs.copyFileSync('src/stage-5/process-interruption-worker.mjs','dist/stage-5/process-interruption-worker.mjs')\"",
     "test": "vitest run --config ../../vitest.config.ts --project unit packages/testing/test --passWithNoTests",
     "test:readiness": "vitest run --config ../../vitest.config.ts --project unit packages/testing/test/stage-2-1-readiness.test.ts",
     "test:integration": "vitest run --config ../../vitest.config.ts --project integration packages/testing/test --passWithNoTests",

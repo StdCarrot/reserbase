@@ -121,11 +121,11 @@ function jsonRequest(
 
 describe("versioned REST API", () => {
   test("maps the complete operation catalog to one unique authorized route", () => {
-    expect(CORE_ROUTES).toHaveLength(107);
+    expect(CORE_ROUTES).toHaveLength(115);
     expect(new Set(CORE_ROUTES.map(({ operationId }) => operationId)))
       .toEqual(new Set(CORE_OPERATION_IDS));
     expect(new Set(CORE_ROUTES.map(({ method, path }) => `${method} ${path}`)).size)
-      .toBe(107);
+      .toBe(115);
     expect(CORE_ROUTES.map(({ operationId }) => operationId))
       .toEqual(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId));
     expect(CORE_ROUTES.every(Object.isFrozen)).toBe(true);
@@ -464,6 +464,82 @@ describe("versioned REST API", () => {
       arguments: [{
         waitlistEntryId: "entry-one",
         idempotencyKey: "manual-promotion",
+      }],
+    });
+  });
+
+  test("dispatches delivery administration without exposing internal lease fields", async () => {
+    const operations = operationRegistry(async (operationId) => (
+      createApplicationResult({
+        category: operationId === "deadLetter.replay" ? "ACCEPTED" : "VALUE",
+        payload: { operationId },
+      })
+    ));
+    const instance = server({ operations });
+    const headers = {
+      accept: "application/json",
+      "x-organization-id": "organization-one",
+      "x-principal-id": "principal-one",
+    };
+
+    for (const [path, operationId] of [
+      ["/api/reserbase/v1/notification-templates?limit=10", "notificationTemplate.list"],
+      ["/api/reserbase/v1/provider-state?limit=10", "providerState.list"],
+      ["/api/reserbase/v1/dead-letters?limit=10", "deadLetter.list"],
+      ["/api/reserbase/v1/dead-letters/event-one", "deadLetter.read"],
+    ] as const) {
+      const response = await instance.handle(new Request(
+        `https://example.test${path}`,
+        { headers },
+      ));
+      expect(response.status, operationId).toBe(200);
+      await expect(response.json()).resolves.toEqual({ operationId });
+    }
+    expect(operations["deadLetter.read"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({ organizationId: "organization-one" }),
+      target: {},
+      arguments: ["event-one"],
+    });
+
+    const put = await instance.handle(new Request(
+      "https://example.test/api/reserbase/v1/notification-templates/template-one",
+      {
+        method: "PUT",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({
+          eventType: "booking.created",
+          locale: "en",
+          revision: 1,
+          lifecycleState: "ACTIVE",
+          subject: "Booking created",
+          text: "Booking {{bookingId}} was created.",
+          html: null,
+        }),
+      },
+    ));
+    const putPayload = await put.json();
+    expect(put.status, JSON.stringify(putPayload)).toBe(200);
+    expect(operations["notificationTemplate.put"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({ organizationId: "organization-one" }),
+      target: {},
+      arguments: [expect.objectContaining({
+        templateId: "template-one",
+        revision: 1,
+      })],
+    });
+
+    const replay = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/dead-letters/event-one/replay",
+      {},
+      { "idempotency-key": "dead-letter-replay" },
+    ));
+    expect(replay.status).toBe(202);
+    expect(operations["deadLetter.replay"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({ organizationId: "organization-one" }),
+      target: {},
+      arguments: [{
+        eventId: "event-one",
+        idempotencyKey: "dead-letter-replay",
       }],
     });
   });

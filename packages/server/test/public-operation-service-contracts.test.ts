@@ -102,6 +102,14 @@ const PREVIOUSLY_PROVEN_OPERATION_IDS = Object.freeze([
   "refundIntent.createFull",
   "refundIntent.createPartial",
   "refundIntent.reconcile",
+  "notificationTemplate.list",
+  "notificationTemplate.read",
+  "notificationTemplate.put",
+  "notificationTemplate.disable",
+  "providerState.list",
+  "deadLetter.list",
+  "deadLetter.read",
+  "deadLetter.replay",
 ] as const satisfies readonly CoreOperationId[]);
 
 const CORRECTIVE_OPERATION_IDS = Object.freeze([
@@ -423,6 +431,11 @@ describe("public operation service contracts", () => {
       },
       paymentIntent: { create: other(), cancel: other(), reconcile: other() },
       refundIntent: { createFull: other(), createPartial: other(), reconcile: other() },
+      notificationTemplate: {
+        list: other(), read: other(), put: other(), disable: other(),
+      },
+      providerState: { list: other() },
+      deadLetter: { list: other(), read: other(), replay: other() },
       audit: { list: other(), read: other() },
       user: identity.user,
       authSession: identity.authSession,
@@ -753,6 +766,15 @@ describe("public operation service contracts", () => {
       refundIntent: {
         createFull: provenElsewhere(), createPartial: provenElsewhere(),
         reconcile: provenElsewhere(),
+      },
+      notificationTemplate: {
+        list: provenElsewhere(), read: provenElsewhere(),
+        put: provenElsewhere(), disable: provenElsewhere(),
+      },
+      providerState: { list: provenElsewhere() },
+      deadLetter: {
+        list: provenElsewhere(), read: provenElsewhere(),
+        replay: provenElsewhere(),
       },
       audit: {
         list: provenElsewhere(),

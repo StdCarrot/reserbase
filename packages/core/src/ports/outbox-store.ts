@@ -1,6 +1,10 @@
 import type { JsonCompatibleValue } from "../policy/inherited-value.js";
 import { rejectSensitiveJsonKeys } from "../internal/sensitive-json.js";
 import type { OperationScope } from "./operation-scope.js";
+import type {
+  PublicCursorQuery,
+  PublicPage,
+} from "./public-operation-repositories.js";
 
 export type OutboxScope =
   | Readonly<{ kind: "SYSTEM"; organizationId: null }>
@@ -171,6 +175,23 @@ export interface OutboxStore {
   claim(input: OutboxClaimInput): Promise<readonly OutboxClaimedRecord[]>;
   complete(input: OutboxLeaseIdentity): Promise<OutboxRecord>;
   retry(input: OutboxRetryInput): Promise<OutboxRecord>;
+  replayDeadLetter(
+    scope: OperationScope,
+    eventId: string,
+    authorize: OutboxReplayAuthorizer,
+  ): Promise<OutboxRecord>;
+  listAttempts(eventId: string): Promise<readonly OutboxAttempt[]>;
+}
+
+export interface OutboxAdministrationStore {
+  listDeadLetters(
+    scope: OperationScope,
+    query: PublicCursorQuery,
+  ): Promise<PublicPage<OutboxRecord>>;
+  findDeadLetter(
+    scope: OperationScope,
+    eventId: string,
+  ): Promise<OutboxRecord | null>;
   replayDeadLetter(
     scope: OperationScope,
     eventId: string,

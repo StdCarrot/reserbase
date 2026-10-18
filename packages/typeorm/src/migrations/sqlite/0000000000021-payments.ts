@@ -1,12 +1,29 @@
 import type { MigrationInterface, QueryRunner } from "typeorm";
 
-import { type DatabaseNamespace } from "../../namespace.js";
+import { databaseNamespaceFingerprint } from "../../namespace-fingerprint.js";
+import type { DatabaseNamespace } from "../../namespace.js";
 import { downPayments, upPayments } from "../payments.js";
+import type { MigrationConstructor } from "../migration-constructor.js";
+import {
+  assertStableDatabaseNamespace,
+  compatibilityMigrationName,
+} from "../namespace-guard.js";
 
-export function createSqlitePaymentsMigration(namespace: DatabaseNamespace) {
-  return class ReserbaseSqlitePayments0000000000021 implements MigrationInterface {
-    name = "ReserbaseSqlitePayments_0000000000021";
-    up(queryRunner: QueryRunner) { return upPayments(queryRunner, namespace); }
-    down(queryRunner: QueryRunner) { return downPayments(queryRunner, namespace); }
+export function createSqlitePaymentsMigration(
+  namespace: Extract<DatabaseNamespace, { dialect: "sqlite" }>,
+): MigrationConstructor {
+  const name = `ReserbasePayments_${databaseNamespaceFingerprint(namespace)}_0000000000021`;
+  return class Payments0000000000021 implements MigrationInterface {
+    readonly name = name;
+    async up(queryRunner: QueryRunner) {
+      await assertStableDatabaseNamespace(
+        queryRunner,
+        compatibilityMigrationName(namespace),
+      );
+      await upPayments(queryRunner, namespace);
+    }
+    async down(queryRunner: QueryRunner) {
+      await downPayments(queryRunner, namespace);
+    }
   };
 }

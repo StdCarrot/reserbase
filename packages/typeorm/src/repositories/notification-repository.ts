@@ -1,5 +1,7 @@
 import {
   StableError,
+  createPublicCursorQuery,
+  createPublicPage,
   requireCreatedNotificationSafeFailureMetadata,
   requireNotificationTemplate,
   type NotificationDelivery,
@@ -8,7 +10,7 @@ import {
   type NotificationDeliveryStore,
   type NotificationSafeFailureMetadata,
   type NotificationTemplate,
-  type NotificationTemplateStore,
+  type NotificationTemplateAdministrationStore,
 } from "@reserbase/core";
 import type { DataSource, EntityManager } from "typeorm";
 
@@ -268,8 +270,28 @@ async function deliveryRow(
 }
 
 export interface TypeOrmNotificationRepository
-  extends NotificationTemplateStore, NotificationDeliveryStore {
-  putTemplate(template: NotificationTemplate): Promise<NotificationTemplate>;
+  extends NotificationTemplateAdministrationStore, NotificationDeliveryStore {}
+
+function templateCursor(value: string | null) {
+  if (value === null) return null;
+  const decoded = Buffer.from(value, "base64url").toString("utf8");
+  if (Buffer.from(decoded, "utf8").toString("base64url") !== value) {
+    throw new TypeError("Notification template cursor is invalid.");
+  }
+  return boundedIdentifier(
+    decoded,
+    "Notification template cursor identifier",
+    64,
+  );
+}
+
+function nextTemplateCursor(
+  rows: readonly NotificationTemplateRow[],
+  limit: number,
+) {
+  return rows.length > limit
+    ? Buffer.from(rows[limit - 1]!.templateId, "utf8").toString("base64url")
+    : null;
 }
 
 export function createTypeOrmNotificationRepository(
@@ -280,6 +302,50 @@ export function createTypeOrmNotificationRepository(
   }
 
   return Object.freeze<TypeOrmNotificationRepository>({
+    async list(organizationId, suppliedQuery) {
+      const acceptedOrganizationId = boundedIdentifier(
+        organizationId,
+        "Notification organization identifier",
+        64,
+      );
+      const query = createPublicCursorQuery(suppliedQuery);
+      const cursor = templateCursor(query.cursor);
+      const builder = dataSource.getRepository<NotificationTemplateRow>(
+        notificationTemplateEntityName,
+      ).createQueryBuilder("template")
+        .where("template.organizationId = :organizationId", {
+          organizationId: acceptedOrganizationId,
+        })
+        .orderBy("template.templateId", "ASC")
+        .take(query.limit + 1);
+      if (cursor !== null) {
+        builder.andWhere("template.templateId > :cursor", { cursor });
+      }
+      const rows = await builder.getMany();
+      return createPublicPage({
+        items: rows.slice(0, query.limit).map(templateFromRow),
+        nextCursor: nextTemplateCursor(rows, query.limit),
+      });
+    },
+
+    async findById(organizationId, templateId) {
+      const row = await dataSource.getRepository<NotificationTemplateRow>(
+        notificationTemplateEntityName,
+      ).findOneBy({
+        organizationId: boundedIdentifier(
+          organizationId,
+          "Notification organization identifier",
+          64,
+        ),
+        templateId: boundedIdentifier(
+          templateId,
+          "Notification template identifier",
+          64,
+        ),
+      });
+      return row === null ? null : templateFromRow(row);
+    },
+
     async putTemplate(suppliedTemplate) {
       const template = requireNotificationTemplate(suppliedTemplate);
       return writeTransaction(dataSource, async (manager) => {
@@ -342,6 +408,42 @@ export function createTypeOrmNotificationRepository(
         return templateFromRow(await repository.findOneByOrFail({
           organizationId: template.organizationId,
           templateId: template.templateId,
+        }));
+      });
+    },
+
+    async disableTemplate(input) {
+      const organizationId = boundedIdentifier(
+        input.organizationId,
+        "Notification organization identifier",
+        64,
+      );
+      const templateId = boundedIdentifier(
+        input.templateId,
+        "Notification template identifier",
+        64,
+      );
+      return writeTransaction(dataSource, async (manager) => {
+        const repository = manager.getRepository<NotificationTemplateRow>(
+          notificationTemplateEntityName,
+        );
+        const existing = await repository.findOneBy({
+          organizationId,
+          templateId,
+        });
+        if (existing === null) return null;
+        if (existing.lifecycleState === "INACTIVE") {
+          return templateFromRow(existing);
+        }
+        const now = await readDatabaseTime(manager);
+        await repository.update({ organizationId, templateId }, {
+          revision: Number(existing.revision) + 1,
+          lifecycleState: "INACTIVE",
+          updatedAt: now,
+        });
+        return templateFromRow(await repository.findOneByOrFail({
+          organizationId,
+          templateId,
         }));
       });
     },

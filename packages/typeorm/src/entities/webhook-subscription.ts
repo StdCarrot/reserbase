@@ -37,6 +37,19 @@ export const webhookSubscriptionEntityName = "ReserbaseWebhookSubscription";
 export const webhookSubscriptionBaseTableName = "webhook_subscription";
 
 export function createWebhookSubscriptionEntity(namespace: DatabaseNamespace) {
+  const eventTypesColumn = namespace.dialect === "mysql"
+    ? {
+      type: "longtext" as const,
+      transformer: {
+        to(value: readonly string[]) {
+          return JSON.stringify(value);
+        },
+        from(value: unknown) {
+          return typeof value === "string" ? JSON.parse(value) : value;
+        },
+      },
+    }
+    : { type: "simple-json" as const };
   return new EntitySchema<WebhookSubscriptionRow>({
     name: webhookSubscriptionEntityName,
     tableName: namespaceTableName(namespace, webhookSubscriptionBaseTableName),
@@ -64,7 +77,7 @@ export function createWebhookSubscriptionEntity(namespace: DatabaseNamespace) {
         ),
       },
       endpointUrl: { name: "endpoint_url", type: String, length: 2_048 },
-      eventTypes: { name: "event_types", type: "simple-json" },
+      eventTypes: { name: "event_types", ...eventTypesColumn },
       state: { type: String, length: 16 },
       currentSecretReference: {
         name: "current_secret_reference",

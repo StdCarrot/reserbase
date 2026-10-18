@@ -58,7 +58,7 @@ export function createOccurrenceTemplateEntity(namespace: DatabaseNamespace) {
       localStartTime: { name: "local_start_time", type: String, length: 5 },
       durationMinutes: { name: "duration_minutes", type: "decimal", precision: safeIntegerDecimalPrecision, scale: safeIntegerDecimalScale, transformer: safeIntegerDecimalTransformer },
       intervalWeeks: { name: "interval_weeks", type: "decimal", precision: safeIntegerDecimalPrecision, scale: safeIntegerDecimalScale, transformer: safeIntegerDecimalTransformer },
-      weekdays: { type: "text" },
+      weekdays: { type: namespace.dialect === "mysql" ? "longtext" : "text" },
       capacityState: { name: "capacity_state", type: String, length: 16 },
       capacity: { type: "decimal", precision: safeIntegerDecimalPrecision, scale: safeIntegerDecimalScale, nullable: true, transformer: safeIntegerDecimalTransformer },
       lifecycleState: { name: "lifecycle_state", type: String, length: 16 },

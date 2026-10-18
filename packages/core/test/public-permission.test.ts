@@ -41,6 +41,11 @@ const EXPECTED_CORE_PERMISSION_IDS = [
   "reserbase.payment.create",
   "reserbase.payment.manage",
   "reserbase.refund.manage",
+  "reserbase.notification.read",
+  "reserbase.notification.manage",
+  "reserbase.provider.read",
+  "reserbase.dead-letter.read",
+  "reserbase.dead-letter.manage",
   "reserbase.audit.read",
   "reserbase.user.read",
   "reserbase.user.manage",
@@ -63,7 +68,7 @@ const EXPECTED_CORE_PERMISSION_IDS = [
 describe("public permission contracts", () => {
   test("publishes the exact closed core permission registry", () => {
     expect(CORE_PUBLIC_PERMISSION_IDS).toEqual(EXPECTED_CORE_PERMISSION_IDS);
-    expect(new Set(CORE_PUBLIC_PERMISSION_IDS).size).toBe(50);
+    expect(new Set(CORE_PUBLIC_PERMISSION_IDS).size).toBe(55);
     expect(Object.isFrozen(CORE_PUBLIC_PERMISSION_IDS)).toBe(true);
   });
 
