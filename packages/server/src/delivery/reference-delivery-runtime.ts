@@ -41,6 +41,8 @@ import {
   createPaymentProviderDispatchHandler,
   createPaymentRefundDeliveryEffect,
 } from "../payments/payment-service.js";
+import { createWaitlistPromotionJob } from "../waitlist/promotion-job.js";
+import { WAITLIST_PROMOTION_JOB_ID } from "../waitlist/promotion-outbox.js";
 
 export const REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID =
   "reference-delivery-service" as const;
@@ -49,6 +51,7 @@ const DELIVERY_JOB_IDS = Object.freeze([
   BOOKING_DOMAIN_DELIVERY_JOB_ID,
   PAYMENT_PROVIDER_JOB_ID,
   PAYMENT_PROVIDER_CALLBACK_JOB_ID,
+  WAITLIST_PROMOTION_JOB_ID,
 ] as const);
 
 export interface ReferenceDeliveryRuntime {
@@ -172,6 +175,10 @@ export function createReferenceDeliveryComposition(config: Readonly<{
         authorization,
         dataSource,
         servicePrincipalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
+      }),
+      createWaitlistPromotionJob({
+        actorPrincipalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
+        dataSource,
       }),
     ]);
     const callbackIngress = createPaymentProviderCallbackIngress({

@@ -5,20 +5,29 @@ import {
 } from "@reserbase/admin";
 import {
   createBookingLifecyclePolicySnapshot,
+  createFixedOccurrenceWaitlistTarget,
   createOutboxFailureMetadata,
+  createSchedule,
+  createScheduleOwnerReference,
+  createWaitlistEntry,
   requireOrganizationContext,
   type ReserbaseRequestContext,
 } from "@reserbase/core";
 import {
+  createTypeOrmAuditRepository,
   createTypeOrmOutboxRepository,
+  createTypeOrmScheduleRepository,
   createTypeOrmSystemAuditRepository,
   createTypeOrmTenancyRepositories,
+  createTypeOrmWaitlistRepository,
   type SystemIdempotencyRecordRow,
 } from "@reserbase/typeorm";
 import {
   BOOKING_DOMAIN_DELIVERY_JOB_ID,
   PAYMENT_PROVIDER_CALLBACK_JOB_ID,
   PAYMENT_PROVIDER_JOB_ID,
+  WAITLIST_PROMOTION_JOB_ID,
+  appendWaitlistPromotionTargetRequest,
   createBookingService,
 } from "@reserbase/server";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -168,15 +177,49 @@ describe("reference delivery administration", () => {
   afterAll(destroyReferenceDataSource);
 
   test("composes the bounded delivery jobs reported by provider administration", async () => {
-    await initializeReferenceDataSource();
-    const runtime = await referenceReserbase.resolveDeliveryRuntime();
+    const dataSource = await initializeReferenceDataSource();
+    const credentialProtectionKey = Uint8Array.from({ length: 32 }, () => 29);
+    const delivery = createReferenceDeliveryComposition({
+      credentialProtectionKey,
+      dataSource,
+      async initializeDataSource() { return dataSource; },
+      webhookSecrets: createReferenceWebhookSecretStore(
+        credentialProtectionKey,
+      ),
+    });
+    const emittedStage5Jobs = Object.freeze([
+      { source: "booking transitions", jobId: BOOKING_DOMAIN_DELIVERY_JOB_ID },
+      { source: "payment provider dispatch", jobId: PAYMENT_PROVIDER_JOB_ID },
+      { source: "refund provider dispatch", jobId: PAYMENT_PROVIDER_JOB_ID },
+      { source: "payment provider callback", jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID },
+      { source: "notification delivery", jobId: BOOKING_DOMAIN_DELIVERY_JOB_ID },
+      { source: "webhook delivery", jobId: BOOKING_DOMAIN_DELIVERY_JOB_ID },
+      { source: "refund result delivery", jobId: BOOKING_DOMAIN_DELIVERY_JOB_ID },
+      { source: "released capacity", jobId: WAITLIST_PROMOTION_JOB_ID },
+    ]);
+    const expectedJobIds = [...new Set(
+      emittedStage5Jobs.map(({ jobId }) => jobId),
+    )];
+    const lazyRegistryJobIds = delivery.registry.list().map(({ jobId }) => jobId);
+
+    expect(delivery.registry.resolve(WAITLIST_PROMOTION_JOB_ID)).not.toBeNull();
+    expect(lazyRegistryJobIds).toEqual(expectedJobIds);
+    expect(new Set(lazyRegistryJobIds).size).toBe(lazyRegistryJobIds.length);
+    for (const { jobId } of emittedStage5Jobs) {
+      expect(delivery.registry.resolve(jobId)).not.toBeNull();
+    }
+
+    const runtime = await delivery.resolveRuntime();
+    const initializedRegistryJobIds = runtime.registry.list()
+      .map(({ jobId }) => jobId);
 
     expect(referenceReserbase.server.jobExecution).toBeDefined();
-    expect(runtime.registry.list().map(({ jobId }) => jobId)).toEqual([
-      BOOKING_DOMAIN_DELIVERY_JOB_ID,
-      PAYMENT_PROVIDER_JOB_ID,
-      PAYMENT_PROVIDER_CALLBACK_JOB_ID,
-    ]);
+    expect(initializedRegistryJobIds).toEqual(expectedJobIds);
+    expect(new Set(initializedRegistryJobIds).size)
+      .toBe(initializedRegistryJobIds.length);
+    for (const { jobId } of emittedStage5Jobs) {
+      expect(runtime.registry.resolve(jobId)).not.toBeNull();
+    }
     expect(runtime.providerStates).toEqual([
       {
         providerId: "payment.reference",
@@ -200,6 +243,236 @@ describe("reference delivery administration", () => {
         errorCode: null,
       },
     ]);
+  });
+
+  test("promotes committed waitlist work through the reference job entry point", async () => {
+    const dataSource = await initializeReferenceDataSource();
+    const organizationId = "reference-waitlist-promotion-organization";
+    const systemAdministratorId = "reference-waitlist-promotion-system-admin";
+    const customerId = "reference-waitlist-promotion-customer";
+    const scopeNodeId = "reference-waitlist-promotion-location";
+    const serviceOfferingId = "reference-waitlist-promotion-offering";
+    const occurrenceId = "reference-waitlist-promotion-occurrence";
+    const waitlistEntryId = "reference-waitlist-promotion-entry";
+    const sourceEventId = "reference-waitlist-promotion-source";
+    const occurrenceStart = new Date(Date.now() + 7 * 24 * 60 * 60_000);
+    occurrenceStart.setUTCSeconds(0, 0);
+    const occurrenceEnd = new Date(occurrenceStart.getTime() + 60 * 60_000);
+    const customerContext = requireOrganizationContext(requestContext({
+      organizationId,
+      permissionIds: [],
+      principalId: customerId,
+      requestId: "reference-waitlist-promotion-seed",
+    }));
+    const tenancy = createTypeOrmTenancyRepositories(dataSource);
+
+    await seedSystemAdministrator(dataSource, systemAdministratorId);
+    await referenceReserbase.operations["systemOrganization.create"](
+      organizationCreateInvocation({
+        displayName: "Reference waitlist promotion organization",
+        idempotencyKey: "reference-waitlist-promotion-organization-create",
+        organizationId,
+        principalId: systemAdministratorId,
+        requestId: "reference-waitlist-promotion-organization-create",
+      }),
+    );
+    await dataSource.getRepository("ReserbasePrincipal").insert({
+      kind: "principal",
+      principalId: customerId,
+    });
+    await tenancy.scopeHierarchy.createScope(customerContext, {
+      displayName: "Reference waitlist promotion location",
+      kind: "LOCATION",
+      parentScopeNodeId: null,
+      scopeNodeId,
+      state: "ACTIVE",
+    });
+    await tenancy.services.insert(customerContext, {
+      displayName: "Reference waitlist promotion service",
+      serviceId: "reference-waitlist-promotion-service",
+      state: "ACTIVE",
+    });
+    await tenancy.serviceOfferings.insert(customerContext, {
+      displayName: "Reference waitlist promotion offering",
+      inventoryMode: "FIXED_OCCURRENCE",
+      ownership: { kind: "ORGANIZATION" },
+      priceDefinition: null,
+      scopeNodeId,
+      serviceId: "reference-waitlist-promotion-service",
+      serviceOfferingId,
+      state: "ACTIVE",
+      visibility: "ORGANIZATION",
+    });
+    await createTypeOrmScheduleRepository(dataSource).replace(
+      customerContext,
+      createScheduleOwnerReference({
+        kind: "OFFERING",
+        ownerId: serviceOfferingId,
+      }),
+      createSchedule({
+        cleanupBufferMinutes: 0,
+        duration: { kind: "FIXED", minutes: 60 },
+        exceptions: [],
+        leadTimeMinutes: 0,
+        bookingHorizonMinutes: 525_600,
+        rules: [{
+          intervals: [{ startTime: "00:00", endTime: "23:59" }],
+          weekdays: [1, 2, 3, 4, 5, 6, 7],
+        }],
+        setupBufferMinutes: 0,
+        startIncrementMinutes: 1,
+        timeZone: "UTC",
+      }),
+    );
+    await dataSource.getRepository("ReserbaseOccurrence").insert({
+      capacity: 1,
+      capacityState: "FINITE",
+      endAt: occurrenceEnd,
+      occurrenceId,
+      organizationId,
+      reservedQuantity: 0,
+      scopeNodeId,
+      serviceOfferingId,
+      startAt: occurrenceStart,
+      state: "PUBLISHED",
+      timeZone: "UTC",
+    });
+    const target = createFixedOccurrenceWaitlistTarget({
+      bookingSeriesId: null,
+      capacityState: "FINITE",
+      kind: "FIXED_OCCURRENCE",
+      occurrenceId,
+      recurrenceId: null,
+      scopeNodeId,
+      serviceOfferingId,
+    });
+    const waitlist = createTypeOrmWaitlistRepository(dataSource);
+    await waitlist.insert(customerContext, createWaitlistEntry({
+      createdAt: "2026-08-04T00:00:00.000Z",
+      createdByPrincipalId: customerId,
+      eligibility: { status: "ELIGIBLE" },
+      offerExpiresAt: null,
+      organizationId,
+      promotionClaim: null,
+      promotionPolicy: "FIFO_HOLD",
+      quantity: 1,
+      state: "WAITING",
+      target,
+      updatedAt: "2026-08-04T00:00:00.000Z",
+      waitlistEntryId,
+    }));
+    const promotionRecord = await dataSource.transaction(async (manager) => {
+      const record = await appendWaitlistPromotionTargetRequest(
+        dataSource,
+        manager,
+        {
+          aggregateId: "reference-waitlist-released-booking",
+          organizationId,
+          releasedQuantity: 1,
+          sourceEventId,
+          target,
+        },
+      );
+      expect(record).toMatchObject({
+        eventId: expect.stringMatching(/^[\da-f]{64}$/u),
+        jobId: WAITLIST_PROMOTION_JOB_ID,
+        state: "AVAILABLE",
+      });
+      return record;
+    });
+    const eventId = promotionRecord.eventId;
+    await expect(dataSource.getRepository("ReserbaseOutboxRecord")
+      .findOneByOrFail({ eventId })).resolves.toMatchObject({
+        attemptCount: 0,
+        jobId: WAITLIST_PROMOTION_JOB_ID,
+        state: "AVAILABLE",
+      });
+
+    const runResult = await referenceReserbase.server.jobExecution!.runOnce({
+      kind: "DELIVERY_OUTBOX",
+      jobId: WAITLIST_PROMOTION_JOB_ID,
+      batchSize: 1,
+      attemptLimit: 8,
+      deadlineMilliseconds: 5_000,
+      leaseDurationSeconds: 10,
+      leaseOwner: "reference-waitlist-promotion-worker",
+    });
+    const attempts = await createTypeOrmOutboxRepository(dataSource)
+      .listAttempts(eventId);
+    expect({ attempts, runResult }).toMatchObject({
+      attempts: [{
+        classification: null,
+        errorCode: null,
+        errorMessage: null,
+        outcome: "SUCCEEDED",
+      }],
+      runResult: {
+        claimed: 1,
+        deadLettered: 0,
+        jobId: WAITLIST_PROMOTION_JOB_ID,
+        kind: "DELIVERY_OUTBOX",
+        retried: 0,
+        succeeded: 1,
+        timedOut: false,
+      },
+    });
+
+    const promotedEntry = await waitlist.findById(
+      customerContext,
+      waitlistEntryId,
+    );
+    expect(promotedEntry).toMatchObject({
+      offerExpiresAt: expect.any(String),
+      promotionClaim: {
+        claimId: expect.stringMatching(/^[\da-f]{64}$/u),
+        claimedAt: expect.any(String),
+      },
+      state: "OFFERED",
+    });
+    const bookings = await dataSource.getRepository("ReserbaseBooking")
+      .findBy({ organizationId });
+    expect(bookings).toHaveLength(1);
+    expect(bookings[0]).toMatchObject({
+      occurrenceId,
+      partySize: 1,
+      status: "HOLD",
+    });
+    expect(JSON.parse(bookings[0]!.metadata)).toEqual({ waitlistEntryId });
+    await expect(createTypeOrmAuditRepository(dataSource).list(customerContext))
+      .resolves.toEqual([
+        expect.objectContaining({
+          action: "waitlist.offered",
+          actorPrincipalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
+          target: { type: "waitlist-entry", id: waitlistEntryId },
+        }),
+      ]);
+    await expect(dataSource.getRepository("ReserbaseOutboxRecord")
+      .findOneByOrFail({ eventId })).resolves.toMatchObject({
+        attemptCount: 1,
+        completedAt: expect.any(Date),
+        state: "COMPLETED",
+      });
+    const occurrence = await dataSource.getRepository("ReserbaseOccurrence")
+      .findOneByOrFail({ organizationId, occurrenceId });
+    expect({
+      bookingQuantity: bookings.reduce(
+        (quantity, booking) => quantity + booking.partySize,
+        0,
+      ),
+      capacity: occurrence.capacity,
+      reservedQuantity: occurrence.reservedQuantity,
+    }).toEqual({
+      bookingQuantity: 1,
+      capacity: 1,
+      reservedQuantity: 1,
+    });
+    await dataSource.getRepository("ReserbaseAuditEntry").delete({
+      organizationId,
+    });
+    await dataSource.getRepository("ReserbaseIdempotencyRecord").delete({
+      organizationId,
+      principalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
+    });
   });
 
   test("rejects an unverified payment callback before durable work is queued", async () => {
