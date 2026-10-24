@@ -68,6 +68,11 @@ import {
 } from "@reserbase/typeorm";
 import type { DataSource } from "typeorm";
 
+import {
+  findReferenceDeliveryOnboardingRecovery,
+  provisionReferenceDeliveryServiceAuthority,
+} from "./delivery-service-principal.js";
+
 export interface ReferenceOperationCompositionConfig {
   readonly credentialProtectionKey: Uint8Array;
   readonly dataSource: DataSource;
@@ -310,11 +315,51 @@ function createReferenceOperationFamilyComposer(
     switch (family) {
       case "systemOrganization": {
         const system = await resolveSystemFoundation();
-        return asFamilyService(createSystemOrganizationService({
+        const service = createSystemOrganizationService({
           audit: system.audit,
           mutationExecutor: system.mutationExecutor,
           mutations: tenancy.systemOrganizations,
           queries: publicTenancy.systemOrganizations,
+        });
+        return asFamilyService(Object.freeze({
+          ...service,
+          async create(...arguments_: Parameters<typeof service.create>) {
+            const [scope, input] = arguments_;
+            const { idempotencyKey: _, ...createInput } = input;
+            const recovery = await findReferenceDeliveryOnboardingRecovery(
+              dataSource,
+              createInput,
+            );
+            const result = recovery === null
+              ? await service.create(...arguments_)
+              : await system.mutationExecutor.execute(scope, {
+                  operationId: "systemOrganization.create",
+                  idempotencyKey: input.idempotencyKey,
+                  requestValue: createInput,
+                  async run() {
+                    return { category: "CREATED", payload: recovery };
+                  },
+                });
+            const payload = result.payload;
+            const organizationId = (
+              typeof payload !== "object"
+              || payload === null
+              || Array.isArray(payload)
+            )
+              ? undefined
+              : (payload as Readonly<Record<string, unknown>>).organizationId;
+            if (typeof organizationId !== "string") {
+              throw new TypeError(
+                "Reference organization onboarding returned an invalid result.",
+              );
+            }
+            await provisionReferenceDeliveryServiceAuthority(
+              dataSource,
+              organizationId,
+              scope,
+            );
+            return result;
+          },
         }));
       }
       case "organization":

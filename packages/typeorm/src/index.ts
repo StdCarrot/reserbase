@@ -44,6 +44,7 @@ export {
   type SystemIdempotencyRecordRow,
 } from "./entities/index.js";
 export { createTypeOrmOutboxRepository } from "./repositories/outbox-repository.js";
+export { runInTransaction } from "./repositories/transaction.js";
 export {
   createTypeOrmNotificationRepository,
   type TypeOrmNotificationRepository,

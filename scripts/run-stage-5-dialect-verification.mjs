@@ -86,12 +86,14 @@ try {
       "packages/typeorm/test/stage-5-dialect-concurrency.integration.test.ts",
       "packages/typeorm/test/stage-5-process-recovery.integration.test.ts",
       "packages/server/test/waitlist-promotion-dialect.integration.test.ts",
+      "apps/reference-next/test/delivery-service-principal-dialect.integration.test.ts",
     ], {
       ...environment,
       RESERBASE_STAGE5_DIALECT: "postgres",
       RESERBASE_STAGE5_CONCURRENCY_DIALECT: "postgres",
       RESERBASE_STAGE5_PROCESS_DIALECT: "postgres",
       RESERBASE_STAGE5_WAITLIST_VARIANT: "postgres",
+      RESERBASE_STAGE5_REFERENCE_DIALECT: "postgres",
     });
   } else {
     run("pnpm", [
@@ -103,12 +105,14 @@ try {
       "packages/typeorm/test/stage-5-dialect-concurrency.integration.test.ts",
       "packages/typeorm/test/stage-5-process-recovery.integration.test.ts",
       "packages/server/test/waitlist-promotion-dialect.integration.test.ts",
+      "apps/reference-next/test/delivery-service-principal-dialect.integration.test.ts",
     ], {
       ...environment,
       RESERBASE_STAGE5_DIALECT: "mysql-database",
       RESERBASE_STAGE5_CONCURRENCY_DIALECT: "mysql",
       RESERBASE_STAGE5_PROCESS_DIALECT: "mysql",
       RESERBASE_STAGE5_WAITLIST_VARIANT: "mysql-database",
+      RESERBASE_STAGE5_REFERENCE_DIALECT: "mysql",
     });
     run("pnpm", [
       ...commonVitestArguments,
