@@ -216,6 +216,191 @@ function runner(
   });
 }
 
+type CallbackAuthority = Readonly<{
+  membershipOrganizationId?: string;
+  permissionIds: readonly string[];
+  roles: readonly core.OrganizationRole[];
+  state: core.OrganizationMembershipState;
+}>;
+
+type CallbackScenario = Awaited<ReturnType<typeof callbackScenario>>;
+
+async function callbackScenario(input: Readonly<{
+  authority: CallbackAuthority | null;
+  eventId: string;
+  intentKind?: "PAYMENT" | "REFUND";
+}>) {
+  const { context, dataSource } = await fixture();
+  const intentKind = input.intentKind ?? "PAYMENT";
+  const servicePrincipalId = "payment-callback-service";
+  const membershipId = "payment-callback-service-membership";
+  const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(dataSource);
+  await dataSource.getRepository("ReserbasePrincipal").insert({
+    principalId: servicePrincipalId,
+    kind: "principal",
+  });
+  if (input.authority !== null) {
+    const membershipOrganizationId = input.authority.membershipOrganizationId
+      ?? context.organizationId;
+    if (membershipOrganizationId !== context.organizationId) {
+      await tenancy.systemOrganizations.insert({
+        organizationId: membershipOrganizationId,
+        displayName: "Callback authority organization",
+        state: "ACTIVE",
+      });
+    }
+    const membershipContext = core.requireOrganizationContext({
+      principal: { kind: "principal", principalId: servicePrincipalId },
+      organizationId: membershipOrganizationId,
+      locale: "en",
+      timeZone: "UTC",
+      permissions: input.authority.permissionIds.map((permissionId) => ({
+        permissionId,
+      })),
+      requestId: `seed-${input.eventId}`,
+    });
+    await tenancy.memberships.insert(membershipContext, {
+      membershipId,
+      principalId: servicePrincipalId,
+      roles: input.authority.roles,
+      assignedScopeNodeIds: [],
+      permissionIds: input.authority.permissionIds,
+      state: input.authority.state,
+    });
+  }
+
+  const saga = createPaymentSagaService({ dataSource });
+  const payment = await saga.paymentIntent.create(context, {
+    bookingId: "booking-payment-saga",
+    idempotencyKey: `create-${input.eventId}`,
+  });
+  const paymentIntentId = (
+    payment.payload as Readonly<{ paymentIntentId: string }>
+  ).paymentIntentId;
+  let intentId = paymentIntentId;
+  let event: core.PaymentProviderEvent;
+  if (intentKind === "PAYMENT") {
+    event = Object.freeze({
+      amountMinor: 12_500,
+      currency: "USD",
+      eventId: input.eventId,
+      intentKind: "PAYMENT",
+      kind: "CAPTURED",
+      organizationId: context.organizationId,
+      providerReference: `provider-${input.eventId}`,
+      providerSequence: 1,
+      reserbaseIntentId: paymentIntentId,
+    });
+  } else {
+    await saga.reconcileProviderEvent(context, Object.freeze({
+      amountMinor: 12_500,
+      currency: "USD",
+      eventId: `captured-${input.eventId}`,
+      intentKind: "PAYMENT",
+      kind: "CAPTURED",
+      organizationId: context.organizationId,
+      providerReference: `payment-provider-${input.eventId}`,
+      providerSequence: 1,
+      reserbaseIntentId: paymentIntentId,
+    }));
+    const refund = await saga.refundIntent.createFull(context, {
+      paymentIntentId,
+      idempotencyKey: `refund-${input.eventId}`,
+    });
+    intentId = (
+      refund.payload as Readonly<{ refundIntentId: string }>
+    ).refundIntentId;
+    event = Object.freeze({
+      amountMinor: 12_500,
+      currency: "USD",
+      eventId: input.eventId,
+      intentKind: "REFUND",
+      kind: "SUCCEEDED",
+      organizationId: context.organizationId,
+      providerReference: `refund-provider-${input.eventId}`,
+      providerSequence: 1,
+      reserbaseIntentId: intentId,
+    });
+  }
+  const webhookSecret = `webhook-secret-${input.eventId}`;
+  const body = Buffer.from(JSON.stringify(event));
+  const authorization = createPublicAuthorizationService({
+    state: typeormAdapter.createTypeOrmPublicAuthorizationStateRepository(
+      dataSource,
+    ),
+  });
+  const outbox = typeormAdapter.createTypeOrmOutboxRepository(dataSource);
+  const ingress = createPaymentProviderCallbackIngress({
+    attemptLimit: 8,
+    authorization,
+    outbox,
+    provider: payments.createReferencePaymentProvider({ webhookSecret }),
+    servicePrincipalId,
+  });
+  return Object.freeze({
+    authorization,
+    body,
+    context,
+    dataSource,
+    event,
+    ingress,
+    intentId,
+    intentKind,
+    membershipId,
+    outbox,
+    servicePrincipalId,
+    signature: createHmac("sha256", webhookSecret).update(body).digest("hex"),
+    tenancy,
+    webhookSecret,
+  });
+}
+
+async function callbackIntentSnapshot(scenario: CallbackScenario) {
+  const repository = scenario.dataSource.getRepository(
+    scenario.intentKind === "PAYMENT"
+      ? "ReserbasePaymentIntent"
+      : "ReserbaseRefundIntent",
+  );
+  const intent = await repository.findOneByOrFail(
+    scenario.intentKind === "PAYMENT"
+      ? { paymentIntentId: scenario.intentId }
+      : { refundIntentId: scenario.intentId },
+  );
+  return Object.freeze({
+    lastProviderEventId: intent.lastProviderEventId,
+    lastProviderSequence: intent.lastProviderSequence,
+    providerReference: intent.providerReference,
+    state: intent.state,
+  });
+}
+
+async function callbackSuccessAuditCount(scenario: CallbackScenario) {
+  return scenario.dataSource.getRepository("ReserbaseAuditEntry").countBy({
+    action: scenario.intentKind === "PAYMENT"
+      ? "payment.captured"
+      : "refund.succeeded",
+    actorPrincipalId: scenario.servicePrincipalId,
+    targetId: scenario.intentId,
+  });
+}
+
+async function expectCallbackIngressAuthorizationDenied(
+  scenario: CallbackScenario,
+) {
+  const before = await callbackIntentSnapshot(scenario);
+  await expect(scenario.ingress.accept({
+    body: scenario.body,
+    signature: scenario.signature,
+  })).rejects.toMatchObject({
+    code: "AUTHORIZATION_DENIED",
+    message: "The public operation is not authorized.",
+  });
+  await expect(scenario.dataSource.getRepository("ReserbaseOutboxRecord")
+    .countBy({ eventId: scenario.event.eventId })).resolves.toBe(0);
+  await expect(callbackIntentSnapshot(scenario)).resolves.toEqual(before);
+  await expect(callbackSuccessAuditCount(scenario)).resolves.toBe(0);
+}
+
 describe("payment saga", () => {
   test("defers after-approval payment until the stored approval requirement is satisfied", async () => {
     const pending = await fixture({ paymentTiming: "AFTER_APPROVAL" });
@@ -531,6 +716,165 @@ describe("payment saga", () => {
         operationId: "paymentIntent.reconcile",
       }),
     });
+  });
+
+  test("denies a correctly signed callback when the service principal has no membership", async () => {
+    const scenario = await callbackScenario({
+      authority: null,
+      eventId: "callback-without-membership",
+    });
+
+    await expectCallbackIngressAuthorizationDenied(scenario);
+  });
+
+  test("denies a correctly signed callback when the service membership is inactive", async () => {
+    const scenario = await callbackScenario({
+      authority: {
+        permissionIds: ["reserbase.payment.manage"],
+        roles: ["ORG_ADMIN"],
+        state: "INACTIVE",
+      },
+      eventId: "callback-inactive-membership",
+    });
+
+    await expectCallbackIngressAuthorizationDenied(scenario);
+  });
+
+  test("denies a correctly signed payment callback without current payment permission", async () => {
+    const scenario = await callbackScenario({
+      authority: {
+        permissionIds: ["reserbase.refund.manage"],
+        roles: ["ORG_ADMIN"],
+        state: "ACTIVE",
+      },
+      eventId: "callback-missing-payment-permission",
+    });
+
+    await expectCallbackIngressAuthorizationDenied(scenario);
+  });
+
+  test("denies a correctly signed refund callback without current refund permission", async () => {
+    const scenario = await callbackScenario({
+      authority: {
+        permissionIds: ["reserbase.payment.manage"],
+        roles: ["ORG_ADMIN"],
+        state: "ACTIVE",
+      },
+      eventId: "callback-missing-refund-permission",
+      intentKind: "REFUND",
+    });
+
+    await expectCallbackIngressAuthorizationDenied(scenario);
+  });
+
+  test("denies a correctly signed callback when the organization role is insufficient", async () => {
+    const scenario = await callbackScenario({
+      authority: {
+        permissionIds: ["reserbase.payment.manage"],
+        roles: ["CUSTOMER"],
+        state: "ACTIVE",
+      },
+      eventId: "callback-insufficient-role",
+    });
+
+    await expectCallbackIngressAuthorizationDenied(scenario);
+  });
+
+  test("denies a correctly signed callback when authority belongs to another organization", async () => {
+    const scenario = await callbackScenario({
+      authority: {
+        membershipOrganizationId: "organization-b",
+        permissionIds: ["reserbase.payment.manage"],
+        roles: ["ORG_ADMIN"],
+        state: "ACTIVE",
+      },
+      eventId: "callback-cross-organization-membership",
+    });
+
+    await expectCallbackIngressAuthorizationDenied(scenario);
+  });
+
+  test("denies a correctly signed callback after the service membership is revoked", async () => {
+    const scenario = await callbackScenario({
+      authority: {
+        permissionIds: ["reserbase.payment.manage"],
+        roles: ["ORG_ADMIN"],
+        state: "ACTIVE",
+      },
+      eventId: "callback-revoked-membership",
+    });
+    await scenario.tenancy.memberships.deactivate(
+      scenario.context,
+      scenario.membershipId,
+    );
+
+    await expectCallbackIngressAuthorizationDenied(scenario);
+  });
+
+  test("dead-letters an accepted callback when authority is revoked before reconciliation", async () => {
+    const scenario = await callbackScenario({
+      authority: {
+        permissionIds: ["reserbase.payment.manage"],
+        roles: ["ORG_ADMIN"],
+        state: "ACTIVE",
+      },
+      eventId: "callback-revoked-before-reconciliation",
+    });
+    await scenario.ingress.accept({
+      body: scenario.body,
+      signature: scenario.signature,
+    });
+    const before = await callbackIntentSnapshot(scenario);
+    await scenario.tenancy.memberships.deactivate(
+      scenario.context,
+      scenario.membershipId,
+    );
+
+    await expect(createJobRunner({
+      outboxStore: scenario.outbox,
+      registry: createJobRegistry([
+        createPaymentProviderCallbackReconciliationHandler({
+          authorization: scenario.authorization,
+          dataSource: scenario.dataSource,
+          servicePrincipalId: scenario.servicePrincipalId,
+        }),
+      ]),
+    }).runOnce({
+      jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID,
+      batchSize: 1,
+      attemptLimit: 8,
+      deadlineMilliseconds: 5_000,
+      leaseDurationSeconds: 30,
+      leaseOwner: "revoked-callback-worker",
+    })).resolves.toEqual({
+      claimed: 1,
+      deadLettered: 1,
+      retried: 0,
+      succeeded: 0,
+      timedOut: false,
+    });
+    await expect(callbackIntentSnapshot(scenario)).resolves.toEqual(before);
+    await expect(callbackSuccessAuditCount(scenario)).resolves.toBe(0);
+    await expect(scenario.dataSource.getRepository("ReserbaseOutboxRecord")
+      .findOneByOrFail({ eventId: scenario.event.eventId }))
+      .resolves.toMatchObject({
+        attemptCount: 1,
+        state: "DEAD_LETTER",
+      });
+    const attempts = await scenario.outbox.listAttempts(
+      scenario.event.eventId,
+    );
+    expect(attempts).toMatchObject([{
+      classification: "PERMANENT",
+      errorCode: "CLASSIFIED_PERMANENT_JOB_ERROR",
+      errorMessage: "The job failed with a classified permanent error.",
+      outcome: "DEAD_LETTER",
+    }]);
+    const attemptMetadata = JSON.stringify(attempts);
+    expect(attemptMetadata).not.toContain(scenario.webhookSecret);
+    expect(attemptMetadata).not.toContain(scenario.signature);
+    expect(attemptMetadata).not.toContain(scenario.event.providerReference);
+    expect(attemptMetadata).not.toContain(scenario.body.toString("utf8"));
   });
 
   test("cancels a pending provider intent without satisfying payment", async () => {

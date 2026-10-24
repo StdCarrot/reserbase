@@ -859,6 +859,9 @@ describe("reference delivery administration", () => {
       organizationId,
       membershipId: deliveryMembership.membershipId,
     })).resolves.toBe(0);
+    const paymentBeforeRevokedCallback = await dataSource.getRepository(
+      "ReserbasePaymentIntent",
+    ).findOneByOrFail({ paymentIntentId });
 
     await expect(referenceReserbase.operations["membership.deactivate"]({
       context: customerContext,
@@ -893,6 +896,18 @@ describe("reference delivery administration", () => {
       status: revokedResponse.status,
       callbackOutboxCount: revokedCallbackOutboxCount,
     }).toEqual({ status: 403, callbackOutboxCount: 0 });
+    await expect(dataSource.getRepository("ReserbasePaymentIntent")
+      .findOneByOrFail({ paymentIntentId })).resolves.toMatchObject({
+      lastProviderEventId: paymentBeforeRevokedCallback.lastProviderEventId,
+      lastProviderSequence: paymentBeforeRevokedCallback.lastProviderSequence,
+      providerReference: paymentBeforeRevokedCallback.providerReference,
+      state: paymentBeforeRevokedCallback.state,
+    });
+    await expect(dataSource.getRepository("ReserbaseAuditEntry").countBy({
+      action: "payment.captured",
+      actorPrincipalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
+      targetId: paymentIntentId,
+    })).resolves.toBe(0);
     await expect(deliveryMembershipRepository.findOneByOrFail({
       organizationId,
       principalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
