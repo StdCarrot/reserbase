@@ -745,6 +745,20 @@ describe("core public operation catalog", () => {
     }
   });
 
+  test("authorizes the organization-wide managed waitlist without a missing route target", () => {
+    const operation = CORE_OPERATION_CATALOG.find(({ operationId }) => (
+      operationId === "waitlist.listManaged"
+    ));
+
+    expect(operation?.authorization.alternatives).toEqual([{
+      permissionIds: ["reserbase.waitlist.manage"],
+      authority: {
+        kind: "ORGANIZATION",
+        roles: ["ORG_ADMIN", "MANAGER"],
+      },
+    }]);
+  });
+
   test("keeps organization management and member publication checks separate", () => {
     for (const operationId of [
       "resource.create",

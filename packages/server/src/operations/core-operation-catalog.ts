@@ -954,7 +954,7 @@ const waitlistLeave = authorization(alternative(
 ));
 const waitlistManage = authorization(alternative(
   "reserbase.waitlist.manage",
-  { kind: "SCOPE", roles: MANAGER_ROLES, target: "TARGET_SCOPE" },
+  { kind: "ORGANIZATION", roles: MANAGER_ROLES },
 ));
 const waitlistPromote = authorization(alternative(
   "reserbase.waitlist.manage",

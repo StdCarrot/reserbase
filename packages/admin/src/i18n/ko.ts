@@ -17,6 +17,7 @@ export const KOREAN_ADMIN_CATALOG = Object.freeze({
   "delivery.inspectWebhookDeliveries": "웹훅 전송 내역 점검",
   "delivery.rotateWebhookSecret": "웹훅 비밀 키 회전",
   "delivery.testWebhookSubscription": "웹훅 구독 테스트",
+  "delivery.disableNotificationTemplate": "알림 템플릿 비활성화",
   "form.submit": "{title} 제출",
   "policy.title": "정책 재정의",
   "policy.resolvedValue": "해석된 값: {value}",

@@ -64,6 +64,7 @@ const administrationControls = new Set([
   "refundIntent.reconcile",
   "notificationTemplate.list",
   "notificationTemplate.put",
+  "notificationTemplate.disable",
   "providerState.list",
   "deadLetter.list",
   "deadLetter.replay",

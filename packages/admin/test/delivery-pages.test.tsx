@@ -198,6 +198,40 @@ describe("delivery administration", () => {
     ]);
   });
 
+  test("submits notification template disable through its public operation", async () => {
+    const page = DELIVERY_ADMIN_PAGES.find(
+      ({ id }) => id === "notification-templates",
+    )!;
+    const onSubmit = vi.fn(async () => {});
+    const { container, root } = createTestRoot();
+    await act(async () => {
+      root.render(<CoreAdminPage
+        page={page}
+        capabilities={capabilities("notificationRead", "notificationManage")}
+        state={{ status: "ready" }}
+        onSubmit={onSubmit}
+      />);
+    });
+
+    const form = container.querySelector<HTMLFormElement>(
+      '[aria-labelledby="admin-form-notificationTemplate-disable-title"]',
+    );
+    expect(form).not.toBeNull();
+    const templateId = form!.elements.namedItem("templateId") as HTMLInputElement;
+    templateId.value = "stage-five-browser-template";
+    await act(async () => {
+      form!.dispatchEvent(new Event("submit", {
+        bubbles: true,
+        cancelable: true,
+      }));
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith("notificationTemplate.disable", {
+      path: { templateId: "stage-five-browser-template" },
+      body: {},
+    });
+  });
+
   test("reads and inspects a webhook through path-bound public queries", async () => {
     const page = DELIVERY_ADMIN_PAGES.find(({ id }) => id === "webhooks")!;
     const onQuery = vi.fn(async () => {});

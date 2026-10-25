@@ -17,6 +17,7 @@ export const FRENCH_ADMIN_CATALOG = Object.freeze({
   "delivery.inspectWebhookDeliveries": "Inspecter les livraisons webhook",
   "delivery.rotateWebhookSecret": "Faire tourner le secret webhook",
   "delivery.testWebhookSubscription": "Tester l’abonnement webhook",
+  "delivery.disableNotificationTemplate": "Désactiver le modèle de notification",
   "form.submit": "Envoyer {title}",
   "policy.title": "Remplacement de stratégie",
   "policy.resolvedValue": "Valeur résolue : {value}",

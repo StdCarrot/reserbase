@@ -119,6 +119,15 @@ export const NOTIFICATION_TEMPLATE_PUT_FORM = Object.freeze({
   ]),
 } as const satisfies DeliveryPathFormDefinition);
 
+export const NOTIFICATION_TEMPLATE_DISABLE_FORM = Object.freeze({
+  operationId: "notificationTemplate.disable",
+  title: "Disable notification template",
+  pathFields: Object.freeze([
+    Object.freeze({ name: "templateId", label: "Notification template identifier" }),
+  ]),
+  bodyFields: Object.freeze([]),
+} as const satisfies DeliveryPathFormDefinition);
+
 function requiredString(formData: FormData, name: string) {
   const value = formData.get(name);
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -258,4 +267,19 @@ export function DeadLetterReplayForm(props: Readonly<{
       </button>
     </form>
   );
+}
+
+export function NotificationTemplateDisableForm(props: Readonly<{
+  errorId?: string;
+  onSubmit?: AdminFormSubmit;
+  translator?: AdminTranslator;
+}>) {
+  const translator = props.translator ?? ENGLISH_ADMIN_TRANSLATOR;
+  return <PathMutationForm
+    {...NOTIFICATION_TEMPLATE_DISABLE_FORM}
+    title={translator.translate("delivery.disableNotificationTemplate")}
+    onSubmit={props.onSubmit}
+    errorId={props.errorId}
+    translator={translator}
+  />;
 }

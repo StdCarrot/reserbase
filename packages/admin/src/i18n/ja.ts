@@ -17,6 +17,7 @@ export const JAPANESE_ADMIN_CATALOG = Object.freeze({
   "delivery.inspectWebhookDeliveries": "Webhook 配信を確認",
   "delivery.rotateWebhookSecret": "Webhook シークレットをローテーション",
   "delivery.testWebhookSubscription": "Webhook サブスクリプションをテスト",
+  "delivery.disableNotificationTemplate": "通知テンプレートを無効化",
   "form.submit": "{title}を送信",
   "policy.title": "ポリシーの上書き",
   "policy.resolvedValue": "解決された値: {value}",

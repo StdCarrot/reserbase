@@ -21,6 +21,7 @@ import { IDENTITY_ADMIN_PAGES } from "./identity-pages.js";
 import { DELIVERY_ADMIN_PAGES } from "./delivery-pages.js";
 import {
   DeadLetterReplayForm,
+  NotificationTemplateDisableForm,
   WebhookAdministrationForms,
 } from "../forms/delivery-forms.js";
 
@@ -360,6 +361,13 @@ export function CoreAdminPage(props: Readonly<{
       {props.page.id === "dead-letters"
         && props.capabilities.deadLetterManage === true
         && <DeadLetterReplayForm
+          onSubmit={props.onSubmit}
+          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+          translator={translator}
+        />}
+      {props.page.id === "notification-templates"
+        && props.capabilities.notificationManage === true
+        && <NotificationTemplateDisableForm
           onSubmit={props.onSubmit}
           errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
           translator={translator}

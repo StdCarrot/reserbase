@@ -1,5 +1,6 @@
 import {
   DEAD_LETTER_REPLAY_OPERATION_ID,
+  NOTIFICATION_TEMPLATE_DISABLE_FORM,
   NOTIFICATION_TEMPLATE_PUT_FORM,
   PAYMENT_RECONCILE_FORM,
   REFUND_RECONCILE_FORM,
@@ -130,6 +131,9 @@ export const DELIVERY_ADMIN_PAGES = Object.freeze([
       "notificationTemplate.put",
       "notificationTemplate.disable",
     ] as const),
+    specializedControlOperationIds: Object.freeze([
+      NOTIFICATION_TEMPLATE_DISABLE_FORM.operationId,
+    ]),
   }),
   deliveryPage({
     id: "provider-state",
