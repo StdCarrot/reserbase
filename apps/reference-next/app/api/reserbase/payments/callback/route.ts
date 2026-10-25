@@ -1,5 +1,9 @@
 import { referenceReserbase } from "../../../../../src/reserbase.js";
 import type { ReferenceDeliveryRuntime } from "../../../../../src/delivery-runtime.js";
+import {
+  BoundedRequestBodyError,
+  readBoundedPaymentCallbackBody,
+} from "../../../../../src/bounded-request-body.js";
 
 export const runtime = "nodejs";
 
@@ -26,8 +30,16 @@ export function createReferencePaymentCallbackPost(
     if (signature === null || signature.length === 0) {
       return errorResponse(400, "PROVIDER_WEBHOOK_INVALID");
     }
-    const body = new Uint8Array(await request.arrayBuffer());
-    if (body.byteLength === 0 || body.byteLength > 65_536) {
+    let body: Uint8Array;
+    try {
+      body = await readBoundedPaymentCallbackBody(request);
+    } catch (error) {
+      if (error instanceof BoundedRequestBodyError) {
+        return errorResponse(400, "PROVIDER_WEBHOOK_INVALID");
+      }
+      throw error;
+    }
+    if (body.byteLength === 0) {
       return errorResponse(400, "PROVIDER_WEBHOOK_INVALID");
     }
     try {
