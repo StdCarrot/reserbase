@@ -1715,3 +1715,21 @@ export const CORE_OPERATION_CATALOG = createPublicOperationCatalog({
   expectedOperationIds: CORE_OPERATION_IDS,
   idempotencyRequiredOperationIds: REQUIRED_IDEMPOTENCY_OPERATION_IDS,
 });
+
+export const CORE_DELIVERY_OPERATION_FAMILIES = Object.freeze([
+  "waitlist",
+  "webhookSubscription",
+  "paymentIntent",
+  "refundIntent",
+  "notificationTemplate",
+  "providerState",
+  "deadLetter",
+] as const);
+const deliveryOperationFamilies = new Set<string>(
+  CORE_DELIVERY_OPERATION_FAMILIES,
+);
+export const CORE_DELIVERY_OPERATION_CATALOG = Object.freeze(
+  CORE_OPERATION_CATALOG.filter(({ operationId }) => (
+    deliveryOperationFamilies.has(operationId.slice(0, operationId.indexOf(".")))
+  )),
+);

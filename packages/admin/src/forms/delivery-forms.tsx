@@ -66,6 +66,24 @@ export const WEBHOOK_TEST_FORM = Object.freeze({
   bodyFields: Object.freeze([]),
 } as const satisfies DeliveryPathFormDefinition);
 
+export const WEBHOOK_READ_OPERATION_ID =
+  "webhookSubscription.read" as const;
+export const WEBHOOK_INSPECT_OPERATION_ID =
+  "webhookSubscription.inspect" as const;
+export const WEBHOOK_QUERY_CONTROL_OPERATION_IDS = Object.freeze([
+  WEBHOOK_READ_OPERATION_ID,
+  WEBHOOK_INSPECT_OPERATION_ID,
+] as const);
+export const WEBHOOK_PATH_CONTROL_FORMS = Object.freeze([
+  WEBHOOK_ROTATE_FORM,
+  WEBHOOK_TEST_FORM,
+] as const);
+export const WEBHOOK_SPECIALIZED_CONTROL_OPERATION_IDS = Object.freeze([
+  ...WEBHOOK_QUERY_CONTROL_OPERATION_IDS,
+  ...WEBHOOK_PATH_CONTROL_FORMS.map(({ operationId }) => operationId),
+] as const);
+export const DEAD_LETTER_REPLAY_OPERATION_ID = "deadLetter.replay" as const;
+
 export const PAYMENT_RECONCILE_FORM = Object.freeze({
   operationId: "paymentIntent.reconcile",
   title: "Reconcile payment intent",
@@ -161,36 +179,36 @@ export function WebhookAdministrationForms(props: Readonly<{
   const translator = props.translator ?? ENGLISH_ADMIN_TRANSLATOR;
   return (
     <>
-      <WebhookPathQueryForm
-        operationId="webhookSubscription.read"
-        title={translator.translate("delivery.readWebhookSubscription")}
-        onQuery={props.onQuery}
-        errorId={props.errorId}
-        translator={translator}
-      />
-      <WebhookPathQueryForm
-        operationId="webhookSubscription.inspect"
-        title={translator.translate("delivery.inspectWebhookDeliveries")}
-        onQuery={props.onQuery}
-        errorId={props.errorId}
-        translator={translator}
-      />
+      {WEBHOOK_QUERY_CONTROL_OPERATION_IDS.map((operationId) => (
+        <WebhookPathQueryForm
+          key={operationId}
+          operationId={operationId}
+          title={translator.translate(
+            operationId === WEBHOOK_READ_OPERATION_ID
+              ? "delivery.readWebhookSubscription"
+              : "delivery.inspectWebhookDeliveries",
+          )}
+          onQuery={props.onQuery}
+          errorId={props.errorId}
+          translator={translator}
+        />
+      ))}
       {props.canManage && (
         <>
-          <PathMutationForm
-            {...WEBHOOK_ROTATE_FORM}
-            title={translator.translate("delivery.rotateWebhookSecret")}
-            onSubmit={props.onSubmit}
-            errorId={props.errorId}
-            translator={translator}
-          />
-          <PathMutationForm
-            {...WEBHOOK_TEST_FORM}
-            title={translator.translate("delivery.testWebhookSubscription")}
-            onSubmit={props.onSubmit}
-            errorId={props.errorId}
-            translator={translator}
-          />
+          {WEBHOOK_PATH_CONTROL_FORMS.map((form) => (
+            <PathMutationForm
+              key={form.operationId}
+              {...form}
+              title={translator.translate(
+                form.operationId === WEBHOOK_ROTATE_FORM.operationId
+                  ? "delivery.rotateWebhookSecret"
+                  : "delivery.testWebhookSubscription",
+              )}
+              onSubmit={props.onSubmit}
+              errorId={props.errorId}
+              translator={translator}
+            />
+          ))}
         </>
       )}
     </>
@@ -212,7 +230,7 @@ export function DeadLetterReplayForm(props: Readonly<{
           path: Object.freeze({ eventId: requiredString(formData, "eventId") }),
           body: Object.freeze({}),
         });
-        void props.onSubmit!("deadLetter.replay", input);
+        void props.onSubmit!(DEAD_LETTER_REPLAY_OPERATION_ID, input);
       };
   return (
     <form

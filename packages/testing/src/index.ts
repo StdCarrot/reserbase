@@ -165,11 +165,13 @@ export {
 export {
   STAGE_5_DELIVERY_OPERATION_CONTRACTS,
   STAGE_5_DELIVERY_OPERATION_IDS,
-  assertStage5DeliveryContracts,
+  assertStage5AdministrationDeliveryContracts,
+  assertStage5ServerDeliveryContracts,
   type Stage5AuditClassification,
+  type Stage5AdministrationDeliveryOperationObservation,
   type Stage5DeliveryOperationContract,
-  type Stage5DeliveryOperationObservation,
   type Stage5IdempotencyClassification,
+  type Stage5ServerDeliveryOperationObservation,
 } from "./stage-5/delivery-contracts.js";
 
 export const packageName = "@reserbase/testing" as const;

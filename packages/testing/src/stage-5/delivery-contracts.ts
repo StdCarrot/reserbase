@@ -12,7 +12,9 @@ export interface Stage5DeliveryOperationContract {
   readonly idempotency: Stage5IdempotencyClassification;
   readonly scope: "ORGANIZATION";
   readonly audit: Stage5AuditClassification;
+  readonly route: Readonly<{ method: string; path: string }>;
   readonly administrationPageId: string;
+  readonly administrationControlRequired: boolean;
 }
 
 const required = new Set([
@@ -49,12 +51,61 @@ const mutations = new Set([
   "notificationTemplate.disable",
   "deadLetter.replay",
 ]);
+const administrationControls = new Set([
+  "waitlist.listManaged",
+  "waitlist.promote",
+  "webhookSubscription.create",
+  "webhookSubscription.read",
+  "webhookSubscription.disable",
+  "webhookSubscription.rotate",
+  "webhookSubscription.test",
+  "webhookSubscription.inspect",
+  "paymentIntent.reconcile",
+  "refundIntent.reconcile",
+  "notificationTemplate.list",
+  "notificationTemplate.put",
+  "providerState.list",
+  "deadLetter.list",
+  "deadLetter.replay",
+]);
+const routes = Object.freeze({
+  "waitlist.join": ["POST", "/waitlist"],
+  "waitlist.readOwn": ["GET", "/waitlist/:waitlistEntryId"],
+  "waitlist.leave": ["DELETE", "/waitlist/:waitlistEntryId"],
+  "waitlist.listManaged": ["GET", "/waitlist/managed"],
+  "waitlist.promote": ["POST", "/waitlist/:waitlistEntryId/promote"],
+  "webhookSubscription.create": ["POST", "/webhook-subscriptions"],
+  "webhookSubscription.read": ["GET", "/webhook-subscriptions/:subscriptionId"],
+  "webhookSubscription.update": ["PATCH", "/webhook-subscriptions/:subscriptionId"],
+  "webhookSubscription.disable": ["DELETE", "/webhook-subscriptions/:subscriptionId"],
+  "webhookSubscription.rotate": ["POST", "/webhook-subscriptions/:subscriptionId/rotate"],
+  "webhookSubscription.test": ["POST", "/webhook-subscriptions/:subscriptionId/test"],
+  "webhookSubscription.inspect": ["GET", "/webhook-subscriptions/:subscriptionId/deliveries"],
+  "paymentIntent.create": ["POST", "/bookings/:bookingId/payment-intents"],
+  "paymentIntent.cancel": ["POST", "/payment-intents/:paymentIntentId/cancel"],
+  "paymentIntent.reconcile": ["POST", "/payment-intents/:paymentIntentId/reconcile"],
+  "refundIntent.createFull": ["POST", "/payment-intents/:paymentIntentId/refunds/full"],
+  "refundIntent.createPartial": ["POST", "/payment-intents/:paymentIntentId/refunds/partial"],
+  "refundIntent.reconcile": ["POST", "/refund-intents/:refundIntentId/reconcile"],
+  "notificationTemplate.list": ["GET", "/notification-templates"],
+  "notificationTemplate.read": ["GET", "/notification-templates/:templateId"],
+  "notificationTemplate.put": ["PUT", "/notification-templates/:templateId"],
+  "notificationTemplate.disable": ["DELETE", "/notification-templates/:templateId"],
+  "providerState.list": ["GET", "/provider-state"],
+  "deadLetter.list": ["GET", "/dead-letters"],
+  "deadLetter.read": ["GET", "/dead-letters/:eventId"],
+  "deadLetter.replay": ["POST", "/dead-letters/:eventId/replay"],
+} as const satisfies Readonly<Record<string, readonly [string, string]>>);
 
 function operation(
   operationId: string,
   permissionId: string,
   administrationPageId: string,
 ): Stage5DeliveryOperationContract {
+  const route = routes[operationId as keyof typeof routes];
+  if (route === undefined) {
+    throw new TypeError(`Stage 5 delivery route ${operationId} is missing.`);
+  }
   return Object.freeze({
     operationId,
     permissionId,
@@ -69,7 +120,9 @@ function operation(
     audit: mutations.has(operationId)
       ? "AUDITED_MUTATION" as const
       : "READ_ONLY" as const,
+    route: Object.freeze({ method: route[0], path: route[1] }),
     administrationPageId,
+    administrationControlRequired: administrationControls.has(operationId),
   });
 }
 
@@ -106,21 +159,35 @@ export const STAGE_5_DELIVERY_OPERATION_IDS = Object.freeze(
   STAGE_5_DELIVERY_OPERATION_CONTRACTS.map(({ operationId }) => operationId),
 );
 
-export interface Stage5DeliveryOperationObservation
-  extends Stage5DeliveryOperationContract {
+export interface Stage5ServerDeliveryOperationObservation {
+  readonly operationId: string;
+  readonly permissionAlternatives: readonly (readonly string[])[];
+  readonly idempotency: Stage5IdempotencyClassification;
+  readonly scope: "ORGANIZATION" | "UNSCOPED";
+  readonly audit: Stage5AuditClassification;
   readonly serviceEntry: boolean;
-  readonly routeEntry: boolean;
+  readonly routeEntries: readonly Readonly<{
+    method: string;
+    path: string;
+  }>[];
 }
 
-function canonical(value: Stage5DeliveryOperationContract) {
+export interface Stage5AdministrationDeliveryOperationObservation {
+  readonly operationId: string;
+  readonly administrationPageId: string;
+  readonly controlPageIds: readonly string[];
+}
+
+function canonical(value: unknown) {
   return JSON.stringify(value);
 }
 
-export function assertStage5DeliveryContracts(
-  observations: readonly Stage5DeliveryOperationObservation[],
+function requireExactRegistry(
+  observations: readonly Readonly<{ operationId: string }>[],
+  label: string,
 ) {
   if (!Array.isArray(observations)) {
-    throw new TypeError("Stage 5 delivery observations are invalid.");
+    throw new TypeError(`Stage 5 ${label} observations are invalid.`);
   }
   const expectedIds = STAGE_5_DELIVERY_OPERATION_IDS;
   const observedIds = observations.map(({ operationId }) => operationId);
@@ -128,19 +195,53 @@ export function assertStage5DeliveryContracts(
     new Set(observedIds).size !== observations.length
     || JSON.stringify(observedIds) !== JSON.stringify(expectedIds)
   ) {
-    throw new TypeError("Stage 5 delivery operation registry is incomplete.");
+    throw new TypeError(`Stage 5 ${label} operation registry is incomplete.`);
   }
+}
+
+export function assertStage5ServerDeliveryContracts(
+  observations: readonly Stage5ServerDeliveryOperationObservation[],
+) {
+  requireExactRegistry(observations, "server delivery");
   for (let index = 0; index < observations.length; index += 1) {
     const observed = observations[index]!;
     const expected = STAGE_5_DELIVERY_OPERATION_CONTRACTS[index]!;
-    const { serviceEntry, routeEntry, ...contract } = observed;
     if (
-      canonical(contract) !== canonical(expected)
-      || serviceEntry !== true
-      || routeEntry !== true
+      observed.operationId !== expected.operationId
+      || canonical(observed.permissionAlternatives)
+        !== canonical([[expected.permissionId]])
+      || observed.idempotency !== expected.idempotency
+      || observed.scope !== expected.scope
+      || observed.audit !== expected.audit
+      || observed.serviceEntry !== true
+      || canonical(observed.routeEntries) !== canonical([expected.route])
     ) {
       throw new TypeError(
-        `Stage 5 delivery operation ${expected.operationId} is incomplete.`,
+        `Stage 5 server delivery operation ${expected.operationId} is incomplete.`,
+      );
+    }
+  }
+  return true;
+}
+
+export function assertStage5AdministrationDeliveryContracts(
+  observations: readonly Stage5AdministrationDeliveryOperationObservation[],
+) {
+  requireExactRegistry(observations, "administration delivery");
+  for (let index = 0; index < observations.length; index += 1) {
+    const observed = observations[index]!;
+    const expected = STAGE_5_DELIVERY_OPERATION_CONTRACTS[index]!;
+    if (
+      observed.operationId !== expected.operationId
+      || observed.administrationPageId !== expected.administrationPageId
+      || canonical(observed.controlPageIds) !== canonical(
+        expected.administrationControlRequired
+          ? [expected.administrationPageId]
+          : [],
+      )
+    ) {
+      throw new TypeError(
+        `Stage 5 administration delivery operation ${expected.operationId} is incomplete.`,
       );
     }
   }

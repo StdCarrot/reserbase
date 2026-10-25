@@ -1,10 +1,11 @@
 import {
-  STAGE_5_DELIVERY_OPERATION_CONTRACTS,
+  assertStage5ServerDeliveryContracts,
+  type Stage5ServerDeliveryOperationObservation,
 } from "@reserbase/testing";
 import { describe, expect, test } from "vitest";
 
 import {
-  CORE_OPERATION_CATALOG,
+  CORE_DELIVERY_OPERATION_CATALOG,
   CORE_OPERATION_IDS,
   CORE_ROUTES,
   createCoreOperationServices,
@@ -28,21 +29,25 @@ function operationServices() {
 }
 
 describe("Stage 5 public delivery registry", () => {
-  test("matches observable permission, idempotency, scope, service, and route ownership", () => {
-    const definitions = new Map<string, (typeof CORE_OPERATION_CATALOG)[number]>(CORE_OPERATION_CATALOG.map((definition) => [
-      definition.operationId,
-      definition,
-    ]));
-    const routeIds = new Set<string>(CORE_ROUTES.map(({ operationId }) => operationId));
+  function observations(): readonly Stage5ServerDeliveryOperationObservation[] {
+    const routes = new Map<string, Array<Readonly<{
+      method: string;
+      path: string;
+    }>>>();
+    for (const { operationId, method, path } of CORE_ROUTES) {
+      const entries = routes.get(operationId) ?? [];
+      entries.push(Object.freeze({ method, path }));
+      routes.set(operationId, entries);
+    }
     const services = operationServices();
-    for (const expected of STAGE_5_DELIVERY_OPERATION_CONTRACTS) {
-      const definition = definitions.get(expected.operationId)!;
-      const permissionIds = new Set(definition.authorization.alternatives.flatMap(
-        ({ permissionIds }) => permissionIds,
-      ));
-      expect(permissionIds, expected.operationId).toContain(expected.permissionId);
-      expect({
+    return Object.freeze(CORE_DELIVERY_OPERATION_CATALOG
+      .map((definition) => Object.freeze({
         operationId: definition.operationId,
+        permissionAlternatives: Object.freeze(
+          definition.authorization.alternatives.map(({ permissionIds }) => (
+            Object.freeze([...permissionIds].sort())
+          )),
+        ),
         idempotency: definition.resultPolicy === "ONE_TIME_SECRET"
           ? "UNSUPPORTED"
           : !definition.mutation
@@ -50,16 +55,80 @@ describe("Stage 5 public delivery registry", () => {
             : definition.idempotencyRequired
               ? "REQUIRED"
               : "OPTIONAL",
-        organizationContextRequired: definition.organizationContextRequired,
-        serviceEntry: Object.hasOwn(services, expected.operationId),
-        routeEntry: routeIds.has(expected.operationId),
-      }, expected.operationId).toEqual({
-        operationId: expected.operationId,
-        idempotency: expected.idempotency,
-        organizationContextRequired: true,
-        serviceEntry: true,
-        routeEntry: true,
-      });
-    }
+        scope: definition.organizationContextRequired
+          ? "ORGANIZATION" as const
+          : "UNSCOPED" as const,
+        audit: definition.mutation
+          ? "AUDITED_MUTATION" as const
+          : "READ_ONLY" as const,
+        serviceEntry: Object.hasOwn(services, definition.operationId),
+        routeEntries: Object.freeze(routes.get(definition.operationId) ?? []),
+      })));
+  }
+
+  test("matches independently observed authorization, audit, service, and route metadata", () => {
+    expect(assertStage5ServerDeliveryContracts(observations())).toBe(true);
+  });
+
+  test("rejects reordered, misclassified, and missing production entries", () => {
+    const actual = observations();
+    expect(() => assertStage5ServerDeliveryContracts([
+      actual[1]!,
+      actual[0]!,
+      ...actual.slice(2),
+    ])).toThrow(
+      "Stage 5 server delivery operation registry is incomplete.",
+    );
+    expect(() => assertStage5ServerDeliveryContracts([
+      actual[0]!,
+      ...actual.slice(0, -1),
+    ])).toThrow(
+      "Stage 5 server delivery operation registry is incomplete.",
+    );
+    expect(() => assertStage5ServerDeliveryContracts(actual.map((entry) => (
+      entry.operationId === "waitlist.readOwn"
+        ? { ...entry, permissionAlternatives: [["reserbase.waitlist.manage"]] }
+        : entry
+    )))).toThrow(
+      "Stage 5 server delivery operation waitlist.readOwn is incomplete.",
+    );
+    expect(() => assertStage5ServerDeliveryContracts(actual.map((entry) => (
+      entry.operationId === "providerState.list"
+        ? { ...entry, scope: "UNSCOPED" }
+        : entry
+    )))).toThrow(
+      "Stage 5 server delivery operation providerState.list is incomplete.",
+    );
+    expect(() => assertStage5ServerDeliveryContracts(actual.map((entry) => (
+      entry.operationId === "waitlist.join"
+        ? { ...entry, audit: "READ_ONLY" }
+        : entry
+    )))).toThrow(
+      "Stage 5 server delivery operation waitlist.join is incomplete.",
+    );
+    expect(() => assertStage5ServerDeliveryContracts(actual.map((entry) => (
+      entry.operationId === "webhookSubscription.read"
+        ? { ...entry, routeEntries: [] }
+        : entry
+    )))).toThrow(
+      "Stage 5 server delivery operation webhookSubscription.read is incomplete.",
+    );
+    expect(() => assertStage5ServerDeliveryContracts(actual.map((entry) => (
+      entry.operationId === "deadLetter.replay"
+        ? {
+            ...entry,
+            routeEntries: [{ method: "POST", path: "/dead-letters/replay" }],
+          }
+        : entry
+    )))).toThrow(
+      "Stage 5 server delivery operation deadLetter.replay is incomplete.",
+    );
+    expect(() => assertStage5ServerDeliveryContracts(actual.map((entry) => (
+      entry.operationId === "paymentIntent.create"
+        ? { ...entry, serviceEntry: false }
+        : entry
+    )))).toThrow(
+      "Stage 5 server delivery operation paymentIntent.create is incomplete.",
+    );
   });
 });

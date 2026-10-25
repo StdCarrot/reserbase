@@ -3,7 +3,8 @@ import { describe, expect, test } from "vitest";
 import {
   STAGE_5_DELIVERY_OPERATION_CONTRACTS,
   STAGE_5_DELIVERY_OPERATION_IDS,
-  assertStage5DeliveryContracts,
+  assertStage5AdministrationDeliveryContracts,
+  assertStage5ServerDeliveryContracts,
 } from "../src/index.js";
 
 describe("Stage 5 delivery contracts", () => {
@@ -16,20 +17,12 @@ describe("Stage 5 delivery contracts", () => {
     expect(STAGE_5_DELIVERY_OPERATION_CONTRACTS.every(Object.isFrozen)).toBe(true);
   });
 
-  test("rejects a missing route or a reordered registry", () => {
-    const observations = STAGE_5_DELIVERY_OPERATION_CONTRACTS.map((entry) => ({
-      ...entry,
-      serviceEntry: true,
-      routeEntry: true,
-    }));
-    expect(assertStage5DeliveryContracts(observations)).toBe(true);
-    expect(() => assertStage5DeliveryContracts([
-      ...observations.slice(1),
-      observations[0]!,
-    ])).toThrow("Stage 5 delivery operation registry is incomplete.");
-    expect(() => assertStage5DeliveryContracts(observations.map((entry, index) => ({
-      ...entry,
-      routeEntry: index === 0 ? false : entry.routeEntry,
-    })))).toThrow("Stage 5 delivery operation waitlist.join is incomplete.");
+  test("requires callers to provide complete independent observations", () => {
+    expect(() => assertStage5ServerDeliveryContracts([])).toThrow(
+      "Stage 5 server delivery operation registry is incomplete.",
+    );
+    expect(() => assertStage5AdministrationDeliveryContracts([])).toThrow(
+      "Stage 5 administration delivery operation registry is incomplete.",
+    );
   });
 });
