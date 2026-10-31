@@ -880,6 +880,9 @@ async function readRegistry(directory: string): Promise<RegistryReadResult> {
         name,
       ));
     } catch (error) {
+      // A sibling owner may atomically remove its entry after this directory
+      // snapshot while concurrent registry trees are closing.
+      if (errorCode(error) === "ENOENT") continue;
       diagnostics.push(
         `${name}: ${error instanceof Error ? error.message : String(error)}`,
       );
