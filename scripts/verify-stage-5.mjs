@@ -15,6 +15,34 @@ const postgresMemoryLimit = "384m";
 const mysqlMemoryLimit = "512m";
 const minimumNodeMemoryLimit = "1152m";
 
+export const STAGE_5_1_REQUIRED_REFERENCE_TEST_FILES = Object.freeze([
+  "test/operation-composition.test.ts",
+  "test/delivery-administration.test.ts",
+  "test/payment-callback-route.test.ts",
+  "test/administration.test.ts",
+]);
+
+export const STAGE_5_1_REQUIRED_BROWSER_CASE_IDS = Object.freeze([
+  "WAITLIST-PROMOTE",
+  "NOTIFICATION-PUT",
+  "NOTIFICATION-DISABLE",
+  "WEBHOOK-CREATE",
+  "WEBHOOK-READ-SECRET-SAFE",
+  "WEBHOOK-INSPECT",
+  "WEBHOOK-ROTATE",
+  "WEBHOOK-ROTATE-SECRET-SAFE",
+  "WEBHOOK-TEST",
+  "WEBHOOK-DISABLE",
+  "PAYMENT-RECONCILE",
+  "REFUND-RECONCILE",
+  "PROVIDER-STATE",
+  "DEAD-LETTER-REPLAY",
+  "READ-ONLY-WEBHOOK",
+  "READ-ONLY-NOTIFICATION",
+  "READ-ONLY-PAYMENT-FILTERED",
+  "READ-ONLY-DEAD-LETTER",
+]);
+
 function run(label, command, arguments_, options = {}) {
   process.stdout.write(`[Stage 5] ${label}\n`);
   execFileSync(command, arguments_, {
@@ -132,9 +160,7 @@ function referenceTests() {
       "run",
       "--config",
       "vitest.config.ts",
-      "test/operation-composition.test.ts",
-      "test/delivery-administration.test.ts",
-      "test/administration.test.ts",
+      ...STAGE_5_1_REQUIRED_REFERENCE_TEST_FILES,
       "--no-file-parallelism",
     ],
   );

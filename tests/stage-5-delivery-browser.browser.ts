@@ -14,6 +14,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import {
+  STAGE_5_1_REQUIRED_BROWSER_CASE_IDS,
+} from "../scripts/verify-stage-5.mjs";
+import {
   STAGE_5_DELIVERY_BROWSER_FIXTURE,
   readStage5DeliveryBrowserDurableState,
   seedStage5DeliveryBrowserFixture,
@@ -431,27 +434,6 @@ const child = await startOwnedProcess({
   listenerPaths: [origin],
 });
 
-const requiredBrowserCases = Object.freeze([
-  "WAITLIST-PROMOTE",
-  "NOTIFICATION-PUT",
-  "NOTIFICATION-DISABLE",
-  "WEBHOOK-CREATE",
-  "WEBHOOK-READ-SECRET-SAFE",
-  "WEBHOOK-INSPECT",
-  "WEBHOOK-ROTATE",
-  "WEBHOOK-ROTATE-SECRET-SAFE",
-  "WEBHOOK-TEST",
-  "WEBHOOK-DISABLE",
-  "PAYMENT-RECONCILE",
-  "REFUND-RECONCILE",
-  "PROVIDER-STATE",
-  "DEAD-LETTER-REPLAY",
-  "READ-ONLY-WEBHOOK",
-  "READ-ONLY-NOTIFICATION",
-  "READ-ONLY-PAYMENT-FILTERED",
-  "READ-ONLY-DEAD-LETTER",
-]);
-
 try {
   await usingOwnedProcess(child, async () => {
     await child.waitUntilReady(async (signal) => {
@@ -486,7 +468,7 @@ try {
       }),
     });
     const browserOutput = JSON.stringify(browser.batch.value);
-    for (const caseId of requiredBrowserCases) {
+    for (const caseId of STAGE_5_1_REQUIRED_BROWSER_CASE_IDS) {
       if (!browserOutput.includes(`"caseId":"${caseId}","status":200`)) {
         const failed = Array.isArray(browser.batch.value)
           ? browser.batch.value.find((entry) => (
@@ -574,5 +556,5 @@ try {
 }
 
 process.stdout.write(
-  `Stage 5 delivery administration browser verification passed (${requiredBrowserCases.length} flows) with agent-browser.\n`,
+  `Stage 5 delivery administration browser verification passed (${STAGE_5_1_REQUIRED_BROWSER_CASE_IDS.length} flows) with agent-browser.\n`,
 );
