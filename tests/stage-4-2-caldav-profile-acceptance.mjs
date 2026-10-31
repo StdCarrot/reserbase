@@ -23,6 +23,60 @@ const fixtureRoot = resolve(
 );
 const evidenceFileName = "caldav-profile-acceptance.json";
 const stableUid = "profile-booking@example.invalid";
+const reviewedProfileInstants = Object.freeze([
+  Object.freeze({
+    compact: "20260801T090000Z",
+    iso: "2026-08-01T09:00:00.000Z",
+  }),
+  Object.freeze({
+    compact: "20260801T100000Z",
+    iso: "2026-08-01T10:00:00.000Z",
+  }),
+  Object.freeze({
+    compact: "20260801T110000Z",
+    iso: "2026-08-01T11:00:00.000Z",
+  }),
+  Object.freeze({
+    compact: "20260801T120000Z",
+    iso: "2026-08-01T12:00:00.000Z",
+  }),
+]);
+
+export function createProfileRuntimeInstants(reference = new Date()) {
+  if (!(reference instanceof Date) || !Number.isFinite(reference.getTime())) {
+    throw new TypeError("CalDAV profile runtime reference must be a valid date.");
+  }
+  const runtimeYear = reference.getUTCFullYear() + 1;
+  if (runtimeYear > 9999) {
+    throw new RangeError("CalDAV profile runtime year exceeds iCalendar limits.");
+  }
+  const year = String(runtimeYear).padStart(4, "0");
+  return Object.freeze(reviewedProfileInstants.map((reviewed) => Object.freeze({
+    reviewedCompact: reviewed.compact,
+    reviewedIso: reviewed.iso,
+    runtimeCompact: `${year}${reviewed.compact.slice(4)}`,
+    runtimeIso: `${year}${reviewed.iso.slice(4)}`,
+  })));
+}
+
+function replaceProfileInstants(value, instants, fromPrefix, toPrefix) {
+  if (typeof value !== "string" || !Array.isArray(instants)) {
+    throw new TypeError("CalDAV profile instant replacement is invalid.");
+  }
+  return instants.reduce((result, instant) => (
+    result
+      .replaceAll(instant[`${fromPrefix}Compact`], instant[`${toPrefix}Compact`])
+      .replaceAll(instant[`${fromPrefix}Iso`], instant[`${toPrefix}Iso`])
+  ), value);
+}
+
+export function renderProfileRuntimeInstants(value, instants) {
+  return replaceProfileInstants(value, instants, "reviewed", "runtime");
+}
+
+export function normalizeProfileRuntimeInstants(value, instants) {
+  return replaceProfileInstants(value, instants, "runtime", "reviewed");
+}
 
 function testingApi() {
   return import("../packages/testing/dist/index.js");
@@ -254,7 +308,7 @@ async function waitForHealth(host) {
   });
 }
 
-async function inspectDatabase(databasePath) {
+async function inspectDatabase(databasePath, profileInstants) {
   const [persistence, typeorm] = await Promise.all([
     import("../packages/typeorm/dist/index.js"),
     import("../packages/typeorm/node_modules/typeorm/index.mjs"),
@@ -283,14 +337,23 @@ async function inspectDatabase(databasePath) {
     const calendarObject = objects[0];
     return Object.freeze({
       booking: booking === undefined ? null : Object.freeze({
-        endAt: new Date(booking.endAt).toISOString(),
+        endAt: normalizeProfileRuntimeInstants(
+          new Date(booking.endAt).toISOString(),
+          profileInstants,
+        ),
         partySize: booking.partySize,
         serviceOfferingId: booking.serviceOfferingId,
-        startAt: new Date(booking.startAt).toISOString(),
+        startAt: normalizeProfileRuntimeInstants(
+          new Date(booking.startAt).toISOString(),
+          profileInstants,
+        ),
         status: booking.status,
       }),
       calendarObject: calendarObject === undefined ? null : Object.freeze({
-        content: calendarObject.content,
+        content: normalizeProfileRuntimeInstants(
+          calendarObject.content,
+          profileInstants,
+        ),
         etag: calendarObject.etag,
         sequence: calendarObject.sequence,
         uid: calendarObject.uid,
@@ -349,7 +412,7 @@ function assertResponse(request, response, body, templates) {
   }
 }
 
-function normalizeObservedValue(value, templates) {
+function normalizeObservedValue(value, templates, profileInstants) {
   const names = [
     "objectHref",
     "collectionHref",
@@ -363,12 +426,12 @@ function normalizeObservedValue(value, templates) {
     return typeof actual === "string" && actual.length > 0
       ? normalized.replaceAll(actual, `{{${name}}}`)
       : normalized;
-  }, value);
+  }, normalizeProfileRuntimeInstants(value, profileInstants));
 }
 
-function observedResponse(request, response, body, templates) {
+function observedResponse(request, response, body, templates, profileInstants) {
   return Object.freeze({
-    body: normalizeObservedValue(body, templates),
+    body: normalizeObservedValue(body, templates, profileInstants),
     headers: Object.freeze(Object.fromEntries(request.responseHeaders.map(
       ({ name }) => {
         const raw = response.headers.get(name);
@@ -378,7 +441,10 @@ function observedResponse(request, response, body, templates) {
         const comparable = name === "location"
           ? new URL(raw, templates.origin).href
           : raw;
-        return [name, normalizeObservedValue(comparable, templates)];
+        return [
+          name,
+          normalizeObservedValue(comparable, templates, profileInstants),
+        ];
       },
     ))),
     status: response.status,
@@ -415,6 +481,7 @@ async function runPreparedProfile(profile, setup, host, api) {
     `${credentials.organizationId}/${credentials.principalId}`
       + `:${credentials.applicationPassword}`,
   ).toString("base64");
+  const profileInstants = createProfileRuntimeInstants();
   const templates = {
     basePath: "/reserbase/dav",
     collectionHref: `/reserbase/dav/calendars/${credentials.principalId}/bookings/`,
@@ -441,7 +508,10 @@ async function runPreparedProfile(profile, setup, host, api) {
     ));
     const body = request.body === null
       ? undefined
-      : replaceTemplates(request.body, templates);
+      : renderProfileRuntimeInstants(
+          replaceTemplates(request.body, templates),
+          profileInstants,
+        );
     const path = replaceTemplates(request.path, templates);
     const response = await fetch(`${origin}${path}`, {
       body,
@@ -467,14 +537,20 @@ async function runPreparedProfile(profile, setup, host, api) {
       operation: request.operation,
       path: request.path,
       requestDigest: request.requestDigest,
-      response: observedResponse(request, response, responseBody, templates),
-      state: await inspectDatabase(databasePath),
+      response: observedResponse(
+        request,
+        response,
+        responseBody,
+        templates,
+        profileInstants,
+      ),
+      state: await inspectDatabase(databasePath, profileInstants),
     }));
   }
   if (createEtag === undefined || updateEtag === undefined) {
     throw new Error("CalDAV profile create or update ETag is missing.");
   }
-  const final = await inspectDatabase(databasePath);
+  const final = await inspectDatabase(databasePath, profileInstants);
   return Object.freeze({
     applicationPassword: Object.freeze({
       applicationPasswordId: credentials.applicationPasswordId,

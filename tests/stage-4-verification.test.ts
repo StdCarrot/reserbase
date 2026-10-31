@@ -1038,6 +1038,31 @@ describe("Stage 4.2 exit verification", () => {
       .toThrow(/evidence|usage|value/iu);
   });
 
+  test("shifts reviewed CalDAV profile dates into the future and normalizes evidence", async () => {
+    const runner = await import("./stage-4-2-caldav-profile-acceptance.mjs") as {
+      createProfileRuntimeInstants(reference: Date): unknown;
+      normalizeProfileRuntimeInstants(value: string, instants: unknown): string;
+      renderProfileRuntimeInstants(value: string, instants: unknown): string;
+    };
+    const instants = runner.createProfileRuntimeInstants(
+      new Date("2026-08-04T00:00:00.000Z"),
+    );
+    const reviewed = [
+      "DTSTART:20260801T090000Z",
+      "DTEND:20260801T100000Z",
+      "2026-08-01T11:00:00.000Z",
+    ].join("\n");
+    const runtime = runner.renderProfileRuntimeInstants(reviewed, instants);
+
+    expect(runtime).toBe([
+      "DTSTART:20270801T090000Z",
+      "DTEND:20270801T100000Z",
+      "2027-08-01T11:00:00.000Z",
+    ].join("\n"));
+    expect(runner.normalizeProfileRuntimeInstants(runtime, instants))
+      .toBe(reviewed);
+  });
+
   test("preserves a caller-owned explicit evidence directory on preflight failure", async () => {
     const runner = await import("./stage-4-2-caldav-profile-acceptance.mjs");
     const fixtureRoot = await mkdtemp(join(
