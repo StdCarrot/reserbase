@@ -41,6 +41,10 @@ import {
 } from "../src/reserbase.js";
 import { GET } from "../app/api/reserbase/[[...path]]/route.js";
 import rootProxy from "../proxy.js";
+import {
+  calendarInstant,
+  createReferenceBookingTestWindow,
+} from "./support/booking-test-window.js";
 
 function createProxyEvent(): NextFetchEvent {
   return Object.freeze({
@@ -640,6 +644,7 @@ describe("production Next.js server", () => {
   }, 45_000);
 
   test("runs authenticated CalDAV discovery and booking writes in the production host", async () => {
+    const window = createReferenceBookingTestWindow();
     const temporaryDirectory = await mkdtemp(join(
       tmpdir(),
       "reserbase-stage-4-production-",
@@ -842,8 +847,8 @@ describe("production Next.js server", () => {
         "UID:stage-4-booking@example.test",
         "DTSTAMP:20260724T000000Z",
         "SEQUENCE:0",
-        "DTSTART:20260801T090000Z",
-        "DTEND:20260801T100000Z",
+        `DTSTART:${calendarInstant(window.startInstant)}`,
+        `DTEND:${calendarInstant(window.endInstant)}`,
         "SUMMARY:Stage 4 production booking",
         "X-RESERBASE-SERVICE-OFFERING-ID:calendar-offering",
         "X-RESERBASE-PARTY-SIZE:1",
@@ -972,8 +977,14 @@ describe("production Next.js server", () => {
 
         const replacement = calendarObject
           .replace("SEQUENCE:0", "SEQUENCE:1")
-          .replace("DTSTART:20260801T090000Z", "DTSTART:20260801T110000Z")
-          .replace("DTEND:20260801T100000Z", "DTEND:20260801T120000Z");
+          .replace(
+            `DTSTART:${calendarInstant(window.startInstant)}`,
+            `DTSTART:${calendarInstant(window.rescheduledStartInstant)}`,
+          )
+          .replace(
+            `DTEND:${calendarInstant(window.endInstant)}`,
+            `DTEND:${calendarInstant(window.rescheduledEndInstant)}`,
+          );
         const updated = await fetch(`${production.origin}${objectPath}`, {
           method: "PUT",
           headers: {
@@ -1045,7 +1056,8 @@ describe("production Next.js server", () => {
             expect.objectContaining({
               createdByPrincipalId: credentials.principalId,
               serviceOfferingId: "calendar-offering",
-              startAt: new Date("2026-08-01T11:00:00.000Z"),
+              startAt: new Date(window.rescheduledStartInstant),
+              endAt: new Date(window.rescheduledEndInstant),
               status: "CANCELLED",
             }),
           ]);

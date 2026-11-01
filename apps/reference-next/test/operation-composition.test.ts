@@ -33,6 +33,7 @@ import {
   requireReferenceOperationBindings,
 } from "../src/reserbase-operations.js";
 import { createReferenceWebhookSecretStore } from "../src/webhook-secret-store.js";
+import { createReferenceBookingTestWindow } from "./support/booking-test-window.js";
 
 const CURRENT_CORE_OPERATION_IDS = Object.freeze([
   "systemOrganization.list",
@@ -546,6 +547,7 @@ describe("reference public operation composition", () => {
   });
 
   test("returns domain results across system, organization, booking, OAuth, signing-key, and exchange families", async () => {
+    const window = createReferenceBookingTestWindow();
     const dataSource = await initializeReferenceDataSource();
     const tenancy = createTypeOrmTenancyRepositories(dataSource);
     const principalId = "reference-operation-admin";
@@ -665,8 +667,8 @@ describe("reference public operation composition", () => {
         serviceOfferingId: "reference-operation-offering",
         requestedTime: {
           kind: "ON_DEMAND",
-          startInstant: "2026-08-10T09:00:00.000Z",
-          endInstant: "2026-08-10T10:00:00.000Z",
+          startInstant: window.startInstant,
+          endInstant: window.endInstant,
           timeZone: "UTC",
         },
         partySize: 1,
@@ -846,8 +848,8 @@ describe("reference public operation composition", () => {
         target: organizationTarget,
         arguments: [{
           serviceOfferingId: "reference-operation-offering",
-          startLocalDate: "2026-08-10",
-          endLocalDate: "2026-08-10",
+          startLocalDate: window.localDate,
+          endLocalDate: window.localDate,
           durationMinutes: 60,
           displayTimeZone: "UTC",
         }],
