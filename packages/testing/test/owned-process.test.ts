@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import {
   mkdir,
@@ -865,6 +865,10 @@ describe("owned process lifecycle", () => {
       let spawnedPid = 0;
       let spawnedProcessGroupId = 0;
       const startedAt = Date.now();
+      let cleanupStartedAt: number | undefined;
+      const cleanupObservation = {
+        afterClosingMarker() { cleanupStartedAt = Date.now(); },
+      };
 
       try {
         const failure = await startOwnedProcess({
@@ -880,12 +884,14 @@ describe("owned process lifecycle", () => {
           },
           shutdownTimeoutMs: 50,
         }, failurePoint === "identity" ? {
+          ...cleanupObservation,
           inspectProcess(pid) {
             spawnedPid = pid;
             spawnedProcessGroupId = pid;
             throw expectedError;
           },
         } : {
+          ...cleanupObservation,
           async writeRegistryEntry(directory, entry) {
             spawnedPid = entry.pid;
             spawnedProcessGroupId = entry.processGroupId;
@@ -898,7 +904,10 @@ describe("owned process lifecycle", () => {
         }).catch((error: unknown) => error);
 
         expect(failure).toBe(expectedError);
-        expect(Date.now() - startedAt).toBeLessThan(1_000);
+        expect(cleanupStartedAt).toBeDefined();
+        expect(Date.now() - cleanupStartedAt!).toBeLessThan(1_000);
+        // Startup and rollback identity discovery precede the shared cleanup budget.
+        expect(Date.now() - startedAt).toBeLessThan(2_000);
         expect(spawnedPid).toBeGreaterThan(0);
         expect(await processIsAlive(spawnedPid)).toBe(false);
         expect(await processGroupIsAlive(spawnedProcessGroupId)).toBe(false);
@@ -1558,6 +1567,131 @@ describe("owned process lifecycle", () => {
     expect(await processIsAlive(owned.pid)).toBe(false);
     expect(await processGroupIsAlive(owned.processGroupId)).toBe(false);
   });
+
+  test.skipIf(process.platform === "win32")(
+    "closes a group that exits during its owner-token query",
+    async () => {
+      const fixtureRoot = await mkdtemp(join(tmpdir(), "reserbase-owned-query-exit-"));
+      const registryDirectory = await mkdtemp(join(fixtureRoot, "registry-"));
+      const temporaryDirectory = await mkdtemp(join(fixtureRoot, "temporary-"));
+      let owned: OwnedProcess | undefined;
+      let witnessCount = 0;
+      try {
+        owned = await startOwnedProcess({
+          command: process.execPath,
+          args: ["--eval", "setInterval(()=>{},1000)"],
+          cwd: process.cwd(),
+          environment: { ...process.env, [OWNED_PROCESS_REGISTRY_ENV]: registryDirectory },
+          shutdownTimeoutMs: 100,
+          temporaryPaths: [temporaryDirectory],
+        }, {
+          processGroupHasOwnerToken(processGroupId) {
+            witnessCount += 1;
+            execFileSync(process.execPath, [
+              resolve(import.meta.dirname,
+                "../../../tests/fixtures/verification-exit-during-owner-query.cjs"),
+              String(processGroupId),
+            ]);
+            return false;
+          },
+        });
+        await expect(owned.close()).resolves.toBeUndefined();
+        expect(witnessCount).toBe(1);
+        expect(await processGroupIsAlive(owned.processGroupId)).toBe(false);
+        expect(await pathExists(temporaryDirectory)).toBe(false);
+      } finally {
+        if (owned !== undefined && await processGroupIsAlive(owned.processGroupId)) {
+          process.kill(-owned.processGroupId, "SIGKILL");
+        }
+        await owned?.close().catch(() => undefined);
+        await rm(fixtureRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("closes an absent process group without waiting for a slow process table", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "reserbase-owned-absent-"));
+    const registryDirectory = await mkdtemp(join(fixtureRoot, "registry-"));
+    const temporaryDirectory = await mkdtemp(join(fixtureRoot, "temporary-"));
+    const binDirectory = join(fixtureRoot, "bin");
+    const previousPath = process.env.PATH;
+    let owned: OwnedProcess | undefined;
+    try {
+      await mkdir(binDirectory);
+      await writeFile(join(binDirectory, "ps"),
+        `#!/bin/sh\n${await readFile(resolve(import.meta.dirname,
+          "../../../tests/fixtures/verification-slow-process-table.sh"), "utf8")}`,
+        { mode: 0o755 });
+      execFileSync(join(binDirectory, "ps"), ["-p", String(process.pid), "-o", "pid="]);
+      owned = await startOwnedProcess({
+        command: process.execPath,
+        args: ["--eval", "setTimeout(() => process.exit(0), 50)"],
+        cwd: process.cwd(),
+        environment: { ...process.env, [OWNED_PROCESS_REGISTRY_ENV]: registryDirectory },
+        shutdownTimeoutMs: 50,
+        temporaryPaths: [temporaryDirectory],
+      });
+      await expect(owned.waitForExit()).resolves.toMatchObject({ code: 0 });
+      process.env.PATH = `${binDirectory}:${previousPath ?? ""}`;
+      await expect(owned.close()).resolves.toBeUndefined();
+      expect(await pathExists(temporaryDirectory)).toBe(false);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      await owned?.close().catch(() => undefined);
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  test.skipIf(process.platform !== "darwin")(
+    "closes a live Darwin group without enumerating unrelated processes",
+    async () => {
+      const fixtureRoot = await mkdtemp(join(tmpdir(), "reserbase-owned-live-group-"));
+      const registryDirectory = await mkdtemp(join(fixtureRoot, "registry-"));
+      const temporaryDirectory = await mkdtemp(join(fixtureRoot, "temporary-"));
+      const binDirectory = join(fixtureRoot, "bin");
+      const previousPath = process.env.PATH;
+      const previousDelay = process.env.RESERBASE_TEST_PS_DELAY;
+      let owned: OwnedProcess | undefined;
+      try {
+        await mkdir(binDirectory);
+        await writeFile(join(binDirectory, "ps"),
+          `#!/bin/sh\n${await readFile(resolve(import.meta.dirname,
+            "../../../tests/fixtures/verification-slow-process-table.sh"), "utf8")}`,
+          { mode: 0o755 });
+        execFileSync(join(binDirectory, "ps"), ["-p", String(process.pid), "-o", "pid="]);
+        owned = await startOwnedProcess({
+          command: process.execPath,
+          args: ["--eval", "process.on('SIGTERM',()=>{});process.stdout.write('ready');setInterval(()=>{},1000)"],
+          cwd: process.cwd(),
+          environment: { ...process.env, [OWNED_PROCESS_REGISTRY_ENV]: registryDirectory },
+          shutdownTimeoutMs: 50,
+          temporaryPaths: [temporaryDirectory],
+        });
+        await owned.waitUntilReady(() => owned!.stdout.includes("ready"), {
+          description: "SIGTERM handler installed",
+          timeoutMs: 2_000,
+        });
+        process.env.PATH = `${binDirectory}:${previousPath ?? ""}`;
+        process.env.RESERBASE_TEST_PS_DELAY = "global";
+        await expect(owned.close()).resolves.toBeUndefined();
+        await expect(owned.waitForExit()).resolves.toMatchObject({ signal: expect.any(String) });
+        expect(await pathExists(temporaryDirectory)).toBe(false);
+      } finally {
+        if (previousPath === undefined) delete process.env.PATH;
+        else process.env.PATH = previousPath;
+        if (previousDelay === undefined) delete process.env.RESERBASE_TEST_PS_DELAY;
+        else process.env.RESERBASE_TEST_PS_DELAY = previousDelay;
+        if (owned !== undefined && await processGroupIsAlive(owned.processGroupId)) {
+          process.kill(-owned.processGroupId, "SIGKILL");
+          await owned.waitForExit();
+        }
+        await owned?.close().catch(() => undefined);
+        await rm(fixtureRoot, { recursive: true, force: true });
+      }
+    },
+    15_000,
+  );
 
   test("retains an owned registry with an unproved raw starting artifact", async () => {
     let registryDirectory: string | undefined;
@@ -2393,6 +2527,8 @@ describe("owned process lifecycle", () => {
       signal: AbortSignal;
     }>[] = [];
     let completedListenerBatch = false;
+    let fixtureReleased = false;
+    let owned: OwnedProcess | undefined;
     try {
       for (const server of servers) {
         await new Promise<void>((resolveListen, rejectListen) => {
@@ -2405,7 +2541,7 @@ describe("owned process lifecycle", () => {
         }
         listenerPaths.push(`http://127.0.0.1:${address.port}`);
       }
-      const owned = await startOwnedProcess({
+      owned = await startOwnedProcess({
         args: ["--eval", "process.exit(0)"],
         command: process.execPath,
         cwd: process.cwd(),
@@ -2416,7 +2552,7 @@ describe("owned process lifecycle", () => {
         shutdownTimeoutMs: 50,
       }, {
         waitForListenersToRefuse(entry, budget) {
-          if (entry.listeners.length === 0) return Promise.resolve([]);
+          if (fixtureReleased || entry.listeners.length === 0) return Promise.resolve([]);
           if (completedListenerBatch) {
             throw new Error("listener deadline proof completed");
           }
@@ -2471,6 +2607,8 @@ describe("owned process lifecycle", () => {
       await Promise.all(servers.map((server) => new Promise<void>((resolveClose) => {
         server.close(() => resolveClose());
       })));
+      fixtureReleased = true;
+      await owned?.close();
       await rm(fixtureRoot, { force: true, recursive: true });
     }
   }, 5_000);

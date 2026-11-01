@@ -107,9 +107,13 @@ function inspectProcess(pid) {
 
 function processIdsInGroup(processGroupId) {
   try {
+    // Darwin can select a group without scanning unrelated processes.
+    const selection = process.platform === "darwin"
+      ? ["-g", String(processGroupId)]
+      : ["-ax"];
     return execFileSync(
       "ps",
-      ["-ax", "-o", "pid=", "-o", "pgid=", "-o", "state="],
+      [...selection, "-o", "pid=", "-o", "pgid=", "-o", "state="],
       { encoding: "utf8" },
     ).split("\n").flatMap((line) => {
       const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/u.exec(line);
@@ -203,18 +207,17 @@ function processIdentitiesWithOwnerToken(ownerToken) {
 }
 
 function processGroupIsAlive(processGroupId) {
+  try {
+    process.kill(process.platform === "win32" ? processGroupId : -processGroupId, 0);
+  } catch (error) {
+    if (errorCode(error) === "ESRCH") return false;
+    if (errorCode(error) !== "EPERM") throw error;
+  }
   if (process.platform !== "win32") {
     const processIds = processIdsInGroup(processGroupId);
     if (processIds !== undefined) return processIds.length > 0;
   }
-  try {
-    process.kill(process.platform === "win32" ? processGroupId : -processGroupId, 0);
-    return true;
-  } catch (error) {
-    if (errorCode(error) === "ESRCH") return false;
-    if (errorCode(error) === "EPERM") return true;
-    throw error;
-  }
+  return true;
 }
 
 function processIsAlive(pid) {
@@ -238,7 +241,11 @@ function matchingLiveEntry(entry, groupHasOwnerToken = processGroupHasOwnerToken
     && process.platform !== "win32"
     && !processIsAlive(entry.pid)
   ) {
-    return groupHasOwnerToken(entry.processGroupId, entry.ownerToken)
+    const hasOwnerToken = groupHasOwnerToken(entry.processGroupId, entry.ownerToken);
+    if (!hasOwnerToken && !processGroupIsAlive(entry.processGroupId)) {
+      return Object.freeze({ kind: "absent" });
+    }
+    return hasOwnerToken
       ? Object.freeze({ kind: "live" })
       : Object.freeze({
           diagnostic: `PID ${entry.pid} / PGID ${entry.processGroupId} has no live member with the registered owner token`,
@@ -250,12 +257,14 @@ function matchingLiveEntry(entry, groupHasOwnerToken = processGroupHasOwnerToken
     || identity.processGroupId !== entry.processGroupId
     || identity.processStartIdentity !== entry.processStartIdentity
   ) {
+    if (!processGroupIsAlive(entry.processGroupId)) return Object.freeze({ kind: "absent" });
     return Object.freeze({
       diagnostic: `PID ${entry.pid} / PGID ${entry.processGroupId} no longer matches registered start identity`,
       kind: "mismatch",
     });
   }
   if (!groupHasOwnerToken(entry.processGroupId, entry.ownerToken)) {
+    if (!processGroupIsAlive(entry.processGroupId)) return Object.freeze({ kind: "absent" });
     return Object.freeze({
       diagnostic: `PID ${entry.pid} / PGID ${entry.processGroupId} has no live member with the registered owner token`,
       kind: "mismatch",
@@ -274,6 +283,7 @@ function matchingNewProcessGroup(
     return Object.freeze({ kind: "absent" });
   }
   if (!groupHasOwnerToken(processGroupId, ownerToken)) {
+    if (!processGroupIsAlive(processGroupId)) return Object.freeze({ kind: "absent" });
     return Object.freeze({
       diagnostic: `PID ${pid} / PGID ${processGroupId} has no live member with the just-created owner token`,
       kind: "mismatch",

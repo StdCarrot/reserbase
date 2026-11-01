@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   readFileSync,
@@ -1100,6 +1100,160 @@ test("closes registered descendants after a successful direct command", async ()
   const result = await runNestedFixture({ behavior: "exit" });
   expect(result).toMatchObject({ exitCode: 0, signal: null, timedOut: false });
 }, 10_000);
+
+test.skipIf(process.platform === "win32")(
+  "closes a group that exits during its owner-token query",
+  async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "reserbase-verifier-query-exit-"));
+    const temporaryDirectory = await mkdtemp(join(fixtureRoot, "temporary-"));
+    let retainedRegistry: string | undefined;
+    let processGroupId = 0;
+    let witnessCount = 0;
+    try {
+      const result = await executeVerificationCommand({
+        command: process.execPath,
+        arguments: ["--eval", "setInterval(()=>{},1000)"],
+        cwd: process.cwd(),
+        environment: process.env,
+        shutdownTimeoutMs: 100,
+        timeoutMs: 200,
+        temporaryPaths: [temporaryDirectory],
+      }, {
+        processGroupHasOwnerToken(groupId: number) {
+          processGroupId = groupId;
+          witnessCount += 1;
+          execFileSync(process.execPath, [
+            resolve(import.meta.dirname,
+              "fixtures/verification-exit-during-owner-query.cjs"),
+            String(groupId),
+          ]);
+          return false;
+        },
+      });
+      retainedRegistry = /Registry retained at ([^\n]+)\./u.exec(
+        result.registryDiagnostics ?? "",
+      )?.[1];
+      expect(result).toMatchObject({
+        exitCode: 124,
+        timedOut: true,
+        cleanupDiagnostics: [],
+        registryDiagnostics: null,
+      });
+      expect(witnessCount).toBe(1);
+      expect(await processGroupIsAlive(processGroupId)).toBe(false);
+      expect(await pathExists(temporaryDirectory)).toBe(false);
+    } finally {
+      if (processGroupId > 0 && await processGroupIsAlive(processGroupId)) {
+        signalGroup(processGroupId, "SIGKILL");
+      }
+      if (retainedRegistry !== undefined) {
+        await rm(retainedRegistry, { recursive: true, force: true });
+      }
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test("closes an absent process group without waiting for a slow process table", async () => {
+  const fixtureRoot = await mkdtemp(join(tmpdir(), "reserbase-verifier-absent-"));
+  const temporaryDirectory = await mkdtemp(join(fixtureRoot, "temporary-"));
+  const binDirectory = join(fixtureRoot, "bin");
+  const previousPath = process.env.PATH;
+  let retainedRegistry: string | undefined;
+  try {
+    await mkdir(binDirectory);
+    await writeFile(join(binDirectory, "ps"),
+      `#!/bin/sh\n${await readFile(resolve(import.meta.dirname,
+        "fixtures/verification-slow-process-table.sh"), "utf8")}`,
+      { mode: 0o755 });
+      execFileSync(join(binDirectory, "ps"), ["-p", String(process.pid), "-o", "pid="]);
+    process.env.PATH = `${binDirectory}:${previousPath ?? ""}`;
+    const result = await executeVerificationCommand({
+      command: process.execPath,
+      arguments: ["--eval", "setTimeout(() => process.exit(0), 100)"],
+      cwd: process.cwd(),
+      environment: process.env,
+      shutdownTimeoutMs: 50,
+      temporaryPaths: [temporaryDirectory],
+    });
+    retainedRegistry = /Registry retained at ([^\n]+)\./u.exec(
+      result.registryDiagnostics ?? "",
+    )?.[1];
+    expect(result).toMatchObject({
+      exitCode: 0,
+      cleanupDiagnostics: [],
+      registryDiagnostics: null,
+    });
+    expect(await pathExists(temporaryDirectory)).toBe(false);
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    if (retainedRegistry !== undefined) {
+      await rm(retainedRegistry, { recursive: true, force: true });
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test.skipIf(process.platform !== "darwin")(
+  "closes a live Darwin group without enumerating unrelated processes",
+  async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "reserbase-verifier-live-group-"));
+    const temporaryDirectory = await mkdtemp(join(fixtureRoot, "temporary-"));
+    const binDirectory = join(fixtureRoot, "bin");
+    const previousPath = process.env.PATH;
+    const previousDelay = process.env.RESERBASE_TEST_PS_DELAY;
+    let retainedRegistry: string | undefined;
+    let processGroupId = 0;
+    try {
+      await mkdir(binDirectory);
+      await writeFile(join(binDirectory, "ps"),
+        `#!/bin/sh\n${await readFile(resolve(import.meta.dirname,
+          "fixtures/verification-slow-process-table.sh"), "utf8")}`,
+        { mode: 0o755 });
+      execFileSync(join(binDirectory, "ps"), ["-p", String(process.pid), "-o", "pid="]);
+      process.env.PATH = `${binDirectory}:${previousPath ?? ""}`;
+      process.env.RESERBASE_TEST_PS_DELAY = "global";
+      const result = await executeVerificationCommand({
+        command: process.execPath,
+        arguments: ["--eval", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],
+        cwd: process.cwd(),
+        environment: process.env,
+        shutdownTimeoutMs: 50,
+        timeoutMs: 200,
+        temporaryPaths: [temporaryDirectory],
+      }, {
+        async writeRegistryEntry(directory: string, entry: { id: string; processGroupId: number }) {
+          processGroupId = entry.processGroupId;
+          await writeFile(join(directory, `${entry.id}.json`), JSON.stringify(entry));
+        },
+      });
+      retainedRegistry = /Registry retained at ([^\n]+)\./u.exec(
+        result.registryDiagnostics ?? "",
+      )?.[1];
+      expect(result).toMatchObject({
+        exitCode: 124,
+        timedOut: true,
+        cleanupDiagnostics: [],
+        registryDiagnostics: null,
+      });
+      expect(await pathExists(temporaryDirectory)).toBe(false);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      if (previousDelay === undefined) delete process.env.RESERBASE_TEST_PS_DELAY;
+      else process.env.RESERBASE_TEST_PS_DELAY = previousDelay;
+      if (processGroupId > 0 && await processGroupIsAlive(processGroupId)) {
+        signalGroup(processGroupId, "SIGKILL");
+      }
+      if (retainedRegistry !== undefined) {
+        await rm(retainedRegistry, { recursive: true, force: true });
+      }
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  },
+  15_000,
+);
 
 test("uses the reserved emergency phase after primary cleanup returns a deadline diagnostic", async () => {
   let registryDirectory: string | undefined;
