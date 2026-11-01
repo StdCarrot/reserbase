@@ -30,7 +30,7 @@ Use these files to understand the host boundary:
 - [`app/admin/reserbase/[[...path]]/page.tsx`](../../apps/reference-next/app/admin/reserbase/[[...path]]/page.tsx) mounts the administration application from a bounded client session.
 - [`proxy.ts`](../../apps/reference-next/proxy.ts) shows the single root Proxy composition point reserved for calendar routing.
 
-The reference authentication package demonstrates the shared adapter and persistence boundary. Its process-lifetime key material and incomplete credential flows are not production identity configuration.
+The reference application composes the default credential, session, recovery, multi-factor, OAuth and OpenID Connect, API credential, and CalDAV application-password flows through the shared persistence boundary. When `RESERBASE_CREDENTIAL_PROTECTION_KEY` is absent, its generated protection key lasts only for the process. That fallback and the reference fixture identities are not production identity configuration.
 
 ## Browser host structure
 

@@ -37,9 +37,11 @@ Booking transactions use the database as the inventory authority. PostgreSQL is 
 | `@reserbase/next` | Next.js App Router handlers and request-boundary integration. |
 | `@reserbase/sdk` | The OpenAPI-derived TypeScript client. |
 | `@reserbase/admin` | The permission-filtered administration interface and locale catalogs. |
+| `@reserbase/auth` | Default credentials, sessions, recovery, multi-factor authentication, OAuth and OpenID Connect, API credentials, and CalDAV application passwords. |
+| `@reserbase/caldav` | iCalendar projection and policy-aware CalDAV protocol handling. |
+| `@reserbase/notifications` | Localized notification rendering, SMTP transport, and signed outbound webhook delivery. |
+| `@reserbase/payments` | Payment-provider contracts and the deterministic reference provider. |
 | `@reserbase/testing` | Shared contract and compatibility test support. |
-
-The optional identity, calendar, notification, and payment packages are not complete product integrations in the current development snapshot.
 
 ## Available behavior
 
@@ -52,16 +54,20 @@ The current workspace implements:
 - multi-resource allocation with selected, automatic, approval-time, and manual assignment patterns.
 - booking holds, approval, rejection, assignment, reassignment, rescheduling, party-size changes, cancellation, completion, and no-show transitions.
 - finite recurring series and occurrence, forward, and whole-series edits.
-- waitlist entry state and public operations, without background promotion.
+- waitlist entry state, public operations, and FIFO hold, automatic, and manual promotion through the ordinary booking transaction.
 - versioned REST operations, stable errors, OpenAPI output, the TypeScript client, Next.js route handlers, and administration pages.
+- password and session credentials, recovery codes, TOTP, OAuth and OpenID Connect grants, API credentials, and scoped CalDAV application passwords.
+- iCalendar projection and CalDAV discovery, collections, ETags, reports, sync tokens, and policy-aware writes.
+- transactional outbox processing, bounded jobs, retry, dead-letter inspection and replay, localized SMTP notification delivery, and signed outbound webhooks.
+- one-time payment and refund intents, reconciliation, provider callbacks, and booking sagas through the deterministic reference provider.
 - extension registration for host-owned entities, validation, routes, permissions, and administration navigation.
 - English, Korean, Japanese, German, and French administration catalogs.
 
 ## Development status
 
-The packages use workspace version `0.0.0` and are not presented as a registry release. The installation CLI and release packaging are still pending. The default credential flows, OAuth and OpenID Connect server, production CalDAV behavior, notification delivery, outbound webhooks, payment and refund processing, waitlist promotion, and operating-release diagnostics are also pending.
+The packages use workspace version `0.0.0` and are not presented as a registry release. The installation CLI, operating diagnostics, complete six-example acceptance matrix, release database matrix, PostgreSQL benchmark and MySQL comparison, and release packaging are pending. The bundled payment provider is a deterministic contract and example implementation and does not move real funds.
 
-Use a host-owned `AuthAdapter` and production database configuration when evaluating an application integration. Treat the authentication headers, in-memory SQLite databases, fixed identifiers, and scenario-specific public-operation adapters in the examples as test fixtures.
+Choose the default identity implementation or supply a host-owned `AuthAdapter`, and use production database configuration when evaluating an application integration. Treat the authentication headers, in-memory SQLite databases, fixed identifiers, and scenario-specific public-operation adapters in the examples as test fixtures.
 
 ## Continue
 

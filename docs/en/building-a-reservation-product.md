@@ -63,7 +63,7 @@ PostgreSQL defaults to the `reserbase` schema. MySQL may use a configured databa
 
 ## 4. Supply request identity and environment
 
-The host supplies an `AuthAdapter`. It resolves a request to a principal, optional active organization and session, and positive permission candidates. Server authorization still checks current membership, role, scope, resource, ownership, and revocation state.
+The host may compose the default identity implementation from `@reserbase/auth` or supply a replacement `AuthAdapter`. The adapter resolves a request to a principal, optional active organization and session, and positive permission candidates. Server authorization still checks current membership, role, scope, resource, ownership, and revocation state.
 
 The host also resolves locale, timezone, request identifier, health, and readiness:
 
@@ -156,7 +156,7 @@ export const {
 } = reserbase;
 ```
 
-The API, administration, and CalDAV paths must be canonical, distinct, and non-overlapping. Calendar protocol behavior is not complete in the current workspace. Do not advertise the configured CalDAV path as a working calendar integration.
+The API, administration, and CalDAV paths must be canonical, distinct, and non-overlapping. Serve the CalDAV path from the root Next.js Proxy and configure scoped bearer-token and application-password authentication before exposing it. CalDAV reads and writes use the same booking policies and inventory transactions as REST operations.
 
 ## 7. Build the customer flow with the SDK
 
@@ -239,4 +239,5 @@ The [auto-service extension](../../examples/auto-service/src/extension.ts) demon
 - Keep booking transactions free of network calls.
 - Send a new idempotency key for each new logical mutation.
 - Treat examples as executable specifications, not production security or persistence configuration.
-- Do not claim identity, calendar, notification, payment, waitlist-promotion, or release operations that remain incomplete.
+- Treat the deterministic payment provider as contract and example infrastructure. It does not move real funds.
+- Treat the workspace as unreleased until installation tooling, operating diagnostics, complete example and database acceptance, benchmark evidence, and release packaging are present.

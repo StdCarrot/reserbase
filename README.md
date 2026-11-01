@@ -12,11 +12,14 @@ The repository currently contains:
 - on-demand and fixed-occurrence reservation modes.
 - PostgreSQL and MySQL adapters with verified reservation behavior, plus SQLite for local and single-node use.
 - booking lifecycle, finite recurring series, waitlist state, and concurrency-safe inventory transactions.
+- default password, session, recovery, multi-factor, OAuth, OpenID Connect, API credential, and CalDAV application-password flows.
+- iCalendar export and policy-aware CalDAV discovery, collection, synchronization, and write behavior.
+- transactional outbox jobs, SMTP notifications, signed outbound webhooks, payment and refund sagas with a deterministic reference provider, and waitlist promotion.
 - extension points for host-owned entities, validation, routes, and administration pages.
 
 Reserbase will not ship a customer-facing booking interface. Host applications will build that experience against the public API.
 
-The packages remain at workspace version `0.0.0`. Default identity flows, calendar protocols, external notification and payment delivery, waitlist promotion, installation tooling, and release packaging are not complete.
+The packages remain at workspace version `0.0.0` and are not published to a package registry. Installation tooling, operating diagnostics, complete acceptance for all six representative examples, release database and benchmark evidence, and release packaging are not complete. The bundled payment provider is deterministic test and example infrastructure. It does not move real funds.
 
 ## Documentation
 
