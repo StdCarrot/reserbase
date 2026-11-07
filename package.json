@@ -46,7 +46,9 @@
     "verify:stage-4-2": "node scripts/verify-stage-4-2.mjs",
     "verify:stage-4-2:minimum": "node scripts/verify-stage-4-2.mjs --minimum",
     "verify:stage-5": "node scripts/verify-stage-5.mjs",
-    "verify:stage-5:minimum": "node scripts/verify-stage-5.mjs --minimum"
+    "verify:stage-5:minimum": "node scripts/verify-stage-5.mjs --minimum",
+    "verify:stage-5-2": "node scripts/verify-stage-5.mjs",
+    "verify:stage-5-2:minimum": "node scripts/verify-stage-5.mjs --minimum"
   },
   "devDependencies": {
     "typescript": "catalog:",

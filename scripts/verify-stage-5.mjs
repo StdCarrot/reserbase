@@ -22,6 +22,16 @@ export const STAGE_5_1_REQUIRED_REFERENCE_TEST_FILES = Object.freeze([
   "test/administration.test.ts",
 ]);
 
+export const STAGE_5_2_REQUIRED_REFERENCE_TEST_FILES = Object.freeze([
+  ...STAGE_5_1_REQUIRED_REFERENCE_TEST_FILES,
+  "test/booking-test-window.test.ts",
+  "test/public-api.test.ts",
+  "test/production-server.test.ts",
+  "test/oauth-endpoints.test.ts",
+  "test/auth-browser.test.ts",
+  "test/shared-auth-persistence.test.ts",
+]);
+
 export const STAGE_5_1_REQUIRED_BROWSER_CASE_IDS = Object.freeze([
   "WAITLIST-PROMOTE",
   "NOTIFICATION-PUT",
@@ -150,7 +160,7 @@ async function withCompatibilityDatabases(label, callback) {
 
 function referenceTests() {
   run(
-    "Verify reference delivery composition and administration",
+    "Verify reference composition, protocols, and administration",
     "pnpm",
     [
       "--dir",
@@ -160,7 +170,7 @@ function referenceTests() {
       "run",
       "--config",
       "vitest.config.ts",
-      ...STAGE_5_1_REQUIRED_REFERENCE_TEST_FILES,
+      ...STAGE_5_2_REQUIRED_REFERENCE_TEST_FILES,
       "--no-file-parallelism",
     ],
   );
