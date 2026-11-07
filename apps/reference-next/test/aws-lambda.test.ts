@@ -225,10 +225,13 @@ describe("OpenNext AWS Lambda artifact", () => {
       );
 
       const result = JSON.parse(stdout) as LambdaProofResult;
+      const expectedRuntimeDiagnostic = process.release.lts === undefined
+        ? "oidc-provider WARNING: Unsupported runtime. Use Node.js v22.x LTS, or a later LTS release.\n"
+        : "";
 
       expect({ firstHealth: result.firstHealth, stderr }).toEqual({
         firstHealth: expect.objectContaining({ statusCode: 200 }),
-        stderr: "",
+        stderr: expectedRuntimeDiagnostic,
       });
       expect(isolatedArtifacts).toEqual(expect.arrayContaining(
         [...requiredNativeArtifacts],
