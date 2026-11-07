@@ -159,6 +159,66 @@ describe("oidc-provider startup with shared TypeORM persistence", () => {
     }
   });
 
+  test.each(["public-client", "signing-key"] as const)(
+    "observes a competing bootstrap commit after serialization failure (%s)",
+    async (kind) => {
+      const bootstrap = (source: DataSource) => kind === "public-client"
+        ? createOAuthClientRegistry({ credentialProtectionKey, dataSource: source })
+          .ensurePublicClient({
+            clientId: "concurrent-bootstrap-client",
+            clientType: "PUBLIC",
+            redirectUris: [liveRedirectUri],
+            grantTypes: ["authorization_code"],
+            scopes: ["openid"],
+          })
+        : createOAuthSigningKeyService({ credentialProtectionKey, dataSource: source })
+          .ensureProviderSigningKey();
+      const winner = Object.create(dataSource) as DataSource;
+      winner.transaction = dataSource.transaction.bind(dataSource);
+      const failure = Object.assign(new Error("Serialization conflict"), { code: "40001" });
+      const attempts = vi.spyOn(dataSource, "transaction").mockRejectedValue(failure);
+      const committed = new Promise<void>((resolve, reject) => {
+        setImmediate(() => { void bootstrap(winner).then(() => resolve(), reject); });
+      });
+      try {
+        await bootstrap(dataSource);
+        await committed;
+        expect(attempts.mock.calls.length).toBeLessThanOrEqual(3);
+        expect(await dataSource.getRepository(kind === "public-client"
+          ? "ReserbaseOAuthClient"
+          : "ReserbaseOAuthSigningKey").count()).toBe(1);
+      } finally {
+        attempts.mockRestore();
+        await committed;
+      }
+    },
+  );
+
+  test.each(["public-client", "signing-key"] as const)(
+    "retains the three-attempt bootstrap bound when no competing commit appears (%s)",
+    async (kind) => {
+      const failure = Object.assign(new Error("Serialization conflict"), { code: "40001" });
+      const attempts = vi.spyOn(dataSource, "transaction").mockRejectedValue(failure);
+      try {
+        const pending = kind === "public-client"
+          ? createOAuthClientRegistry({ credentialProtectionKey, dataSource })
+            .ensurePublicClient({
+              clientId: "uncommitted-bootstrap-client",
+              clientType: "PUBLIC",
+              redirectUris: [liveRedirectUri],
+              grantTypes: ["authorization_code"],
+              scopes: ["openid"],
+            })
+          : createOAuthSigningKeyService({ credentialProtectionKey, dataSource })
+            .ensureProviderSigningKey();
+        await expect(pending).rejects.toBe(failure);
+        expect(attempts).toHaveBeenCalledTimes(3);
+      } finally {
+        attempts.mockRestore();
+      }
+    },
+  );
+
   test("starts real providers with a deterministic public client and reloads their records", async () => {
     const {
       createProtocolProvider,

@@ -3,6 +3,7 @@ import {
   generateKeyPairSync,
   randomUUID,
 } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type { JWK, JWKS } from "oidc-provider";
 import { IsNull, type DataSource, type EntityManager } from "typeorm";
@@ -300,6 +301,10 @@ export function createOAuthSigningKeyService(options: Readonly<{
           const existing = (await activeRows())[0];
           if (existing !== undefined) {
             return Object.freeze({ keyId: existing.keyId });
+          }
+          // A competing bootstrap transaction may still be committing.
+          if (attempt < 2) {
+            await delay(10 * 2 ** attempt + Math.floor(Math.random() * 10));
           }
         }
       }

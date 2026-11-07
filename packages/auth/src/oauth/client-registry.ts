@@ -2,6 +2,7 @@ import {
   createHash,
   randomBytes,
 } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type { ClientMetadata } from "oidc-provider";
 import { IsNull, type DataSource, type EntityManager } from "typeorm";
@@ -475,6 +476,10 @@ export function createOAuthClientRegistry(options: Readonly<{
             .getRepository<OAuthClientRow>(oauthClientEntityName)
             .findOneBy({ clientId: input.clientId });
           if (existing !== null) return;
+          // A competing bootstrap transaction may still be committing.
+          if (attempt < 2) {
+            await delay(10 * 2 ** attempt + Math.floor(Math.random() * 10));
+          }
         }
       }
       throw lastError;
