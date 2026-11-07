@@ -792,6 +792,10 @@ function cleanupPhase(totalBudget, deadline, description) {
   return Object.freeze({
     deadline,
     dispose() {
+      // Wall-clock expiry can precede the pending timer callback.
+      if (remainingTime(deadline) === 0 && !controller.signal.aborted) {
+        controller.abort(new Error(`${description} exceeded its phase deadline`));
+      }
       clearTimeout(timeout);
       totalBudget.signal.removeEventListener("abort", abortFromTotal);
     },

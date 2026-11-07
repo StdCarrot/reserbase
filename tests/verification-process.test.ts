@@ -23,7 +23,7 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
-import { beforeAll, expect, test } from "vitest";
+import { beforeAll, expect, test, vi } from "vitest";
 
 import {
   VERIFICATION_PROCESS_ANCESTRY_ENV,
@@ -1297,7 +1297,7 @@ test("uses the reserved emergency phase after primary cleanup returns a deadline
   }
 }, 5_000);
 
-test("drains a delayed valid reservation alongside terminal malformed evidence", async () => {
+test.each(["timer", "elapsed-clock"] as const)("drains a delayed valid reservation alongside terminal malformed evidence (%s)", async (deadlineObservation) => {
   const fixtureRoot = await mkdtemp(
     join(tmpdir(), "reserbase-verifier-primary-deadline-late-"),
   );
@@ -1315,6 +1315,8 @@ test("drains a delayed valid reservation alongside terminal malformed evidence",
     treeRootId: string;
   }> & Readonly<Record<string, unknown>> | undefined;
   let primaryPhaseClosed = false;
+  const realNow = Date.now;
+  let restoreClock: (() => void) | undefined;
   let emergencyReservationScanCount = 0;
   const lateReservationCommitScan = 3;
 
@@ -1345,6 +1347,11 @@ test("drains a delayed valid reservation alongside terminal malformed evidence",
         };
         signal?.addEventListener("abort", markPrimaryPhaseClosed, { once: true });
         if (signal?.aborted === true) markPrimaryPhaseClosed();
+        if (deadlineObservation === "elapsed-clock") {
+          // Expire the 600 ms primary phase before its timer callback can run.
+          const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 600);
+          restoreClock = () => clock.mockRestore();
+        }
       },
       processIdentitiesWithOwnerToken() {
         if (primaryPhaseClosed) {
@@ -1469,6 +1476,7 @@ test("drains a delayed valid reservation alongside terminal malformed evidence",
       `.starting-${lateEntryId}`,
     );
   } finally {
+    restoreClock?.();
     if (lateProcessGroupId > 0 && await processGroupIsAlive(lateProcessGroupId)) {
       signalGroup(lateProcessGroupId, "SIGKILL");
     }
