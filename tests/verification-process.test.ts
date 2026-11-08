@@ -1003,86 +1003,114 @@ test("retains starting evidence when exact owner-token discovery is uncertain", 
   }
 }, 10_000);
 
-test("drains a caller-mode subtree when the verifier root registry commit fails", async () => {
-  const fixtureRoot = await mkdtemp(
-    join(tmpdir(), "reserbase-verifier-initialization-subtree-"),
-  );
-  const temporaryDirectory = await mkdtemp(join(fixtureRoot, "owned-"));
-  const statePath = join(fixtureRoot, "state.json");
-  const childStatePath = join(fixtureRoot, "child-state.json");
-  const initializationError = new Error("injected verifier root registry failure");
-  let registryDirectory: string | undefined;
-  let retainedRegistry: string | undefined;
-  let rootProcessGroupId = 0;
-  let state: OwnedProcessRegistrarState | undefined;
-  try {
-    const statePromise = waitForRegistrarState(statePath);
-    const startedAt = Date.now();
-    const result = await executeVerificationCommand({
-      arguments: [
-        ownedProcessRegistrarFixturePath,
-        statePath,
-        childStatePath,
-        temporaryDirectory,
-        "registered",
-        "caller",
-      ],
-      command: process.execPath,
-      cwd: resolve(import.meta.dirname, ".."),
-      environment: process.env,
-      shutdownTimeoutMs: 50,
-    }, {
-      async writeRegistryEntry(directory: string, entry: Readonly<{
-        processGroupId: number;
-      }>) {
-        registryDirectory = directory;
-        rootProcessGroupId = entry.processGroupId;
-        state = await statePromise;
-        throw initializationError;
-      },
-    });
-    state ??= await statePromise;
-    retainedRegistry = /Registry retained at ([^\n]+)\./u.exec(
-      result.registryDiagnostics ?? "",
-    )?.[1];
+test.each(["actual", "after-root-exit", "unregistered-orphan"] as const)(
+  "drains a caller-mode subtree when the verifier root registry commit fails (%s)",
+  async (scanMode) => {
+    const fixtureRoot = await mkdtemp(
+      join(tmpdir(), "reserbase-verifier-initialization-subtree-"),
+    );
+    const temporaryDirectory = await mkdtemp(join(fixtureRoot, "owned-"));
+    const statePath = join(fixtureRoot, "state.json");
+    const childStatePath = join(fixtureRoot, "child-state.json");
+    const initializationError = new Error("injected verifier root registry failure");
+    let registryDirectory: string | undefined;
+    let retainedRegistry: string | undefined;
+    let rootProcessGroupId = 0;
+    let state: OwnedProcessRegistrarState | undefined;
+    let absenceScans = 0;
+    try {
+      const statePromise = waitForRegistrarState(statePath);
+      const startedAt = Date.now();
+      const result = await executeVerificationCommand({
+        arguments: [
+          ownedProcessRegistrarFixturePath,
+          statePath,
+          childStatePath,
+          temporaryDirectory,
+          scanMode === "unregistered-orphan" ? "registered-multiple" : "registered",
+          "caller",
+        ],
+        command: process.execPath,
+        cwd: resolve(import.meta.dirname, ".."),
+        environment: process.env,
+        shutdownTimeoutMs: 50,
+      }, {
+        ...(scanMode !== "after-root-exit" ? {} : {
+          processIdentitiesWithOwnerToken() {
+            absenceScans += 1;
+            let rootAlive = false;
+            try {
+              process.kill(-rootProcessGroupId, 0);
+              rootAlive = true;
+            } catch (error) {
+              expect(error).toMatchObject({ code: "ESRCH" });
+            }
+            return {
+              diagnostics: rootAlive
+                ? ["Global discovery preceded recorded root shutdown"]
+                : [],
+              identities: [],
+            };
+          },
+        }),
+        async writeRegistryEntry(directory: string, entry: Readonly<{
+          processGroupId: number;
+        }>) {
+          registryDirectory = directory;
+          rootProcessGroupId = entry.processGroupId;
+          state = await statePromise;
+          throw initializationError;
+        },
+      });
+      state ??= await statePromise;
+      retainedRegistry = /Registry retained at ([^\n]+)\./u.exec(
+        result.registryDiagnostics ?? "",
+      )?.[1];
 
-    expect(Date.now() - startedAt).toBeLessThan(1_500);
-    expect(result).toMatchObject({
-      cleanupDiagnostics: [],
-      exitCode: 1,
-      registryDiagnostics: null,
-      signal: null,
-      timedOut: false,
-    });
-    expect(result.stderr).toContain(initializationError.message);
-    expect(await processGroupIsAlive(rootProcessGroupId)).toBe(false);
-    expect(await processGroupIsAlive(state.childProcessGroupId)).toBe(false);
-    await expect(fetch(`http://127.0.0.1:${state.port}`)).rejects.toThrow();
-    expect(await pathExists(temporaryDirectory)).toBe(false);
-    expect(await pathExists(registryDirectory!)).toBe(false);
-  } finally {
-    if (state !== undefined) {
-      for (const processGroupId of new Set([
-        state.childProcessGroupId,
-        state.extraProcessGroupId,
-        state.registrarPid,
-      ].filter((processGroupId): processGroupId is number => (
-        processGroupId !== undefined
-      )))) {
-        if (await processGroupIsAlive(processGroupId)) {
-          signalGroup(processGroupId, "SIGKILL");
+      expect(Date.now() - startedAt).toBeLessThan(1_500);
+      expect(result).toMatchObject({
+        cleanupDiagnostics: [],
+        exitCode: 1,
+        registryDiagnostics: null,
+        signal: null,
+        timedOut: false,
+      });
+      expect(result.stderr).toContain(initializationError.message);
+      if (scanMode === "after-root-exit") expect(absenceScans).toBeGreaterThan(0);
+      if (scanMode === "unregistered-orphan") {
+        expect(state.extraProcessGroupId).toBeDefined();
+        expect(await processGroupIsAlive(state.extraProcessGroupId!)).toBe(false);
+      }
+      expect(await processGroupIsAlive(rootProcessGroupId)).toBe(false);
+      expect(await processGroupIsAlive(state.childProcessGroupId)).toBe(false);
+      await expect(fetch(`http://127.0.0.1:${state.port}`)).rejects.toThrow();
+      expect(await pathExists(temporaryDirectory)).toBe(false);
+      expect(await pathExists(registryDirectory!)).toBe(false);
+    } finally {
+      if (state !== undefined) {
+        for (const processGroupId of new Set([
+          state.childProcessGroupId,
+          state.extraProcessGroupId,
+          state.registrarPid,
+        ].filter((processGroupId): processGroupId is number => (
+          processGroupId !== undefined
+        )))) {
+          if (await processGroupIsAlive(processGroupId)) {
+            signalGroup(processGroupId, "SIGKILL");
+          }
         }
       }
+      if (retainedRegistry !== undefined) {
+        await rm(retainedRegistry, { force: true, recursive: true });
+      }
+      if (registryDirectory !== undefined) {
+        await rm(registryDirectory, { force: true, recursive: true });
+      }
+      await rm(fixtureRoot, { force: true, recursive: true });
     }
-    if (retainedRegistry !== undefined) {
-      await rm(retainedRegistry, { force: true, recursive: true });
-    }
-    if (registryDirectory !== undefined) {
-      await rm(registryDirectory, { force: true, recursive: true });
-    }
-    await rm(fixtureRoot, { force: true, recursive: true });
-  }
-}, 10_000);
+  },
+  10_000,
+);
 
 test("closes a nested detached listener after its direct parent exits", async () => {
   const result = await runNestedFixture({

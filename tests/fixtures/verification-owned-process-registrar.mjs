@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 
@@ -14,6 +15,7 @@ if (
     "pause-before-commit",
     "pause-before-commit-multiple",
     "registered",
+    "registered-multiple",
   ].includes(behavior)
   || !["caller", "caller-sigint", "managed"].includes(signalMode)
 ) {
@@ -56,6 +58,14 @@ async function waitForChildState() {
   throw new Error("Registrar fixture child did not publish readiness.");
 }
 
+const extra = behavior === "registered-multiple"
+  ? spawn(process.execPath, ["--eval", "setInterval(() => {}, 1000)"], {
+      detached: true,
+      env: process.env,
+      stdio: "ignore",
+    })
+  : undefined;
+
 async function publish(entry) {
   const childState = await waitForChildState();
   await writeFile(statePath, JSON.stringify({
@@ -65,6 +75,10 @@ async function publish(entry) {
     registrarPid: process.pid,
     temporaryDirectory,
     ...childState,
+    ...(extra === undefined ? {} : {
+      extraPid: extra.pid,
+      extraProcessGroupId: extra.pid,
+    }),
   }));
   process.stdout.write("registrar-ready\n");
 }
@@ -104,5 +118,5 @@ const owned = await startOwnedProcess({
   temporaryPaths: [temporaryDirectory],
 }, dependencies);
 
-if (behavior === "registered") await publish(owned);
+if (behavior.startsWith("registered")) await publish(owned);
 await new Promise(() => undefined);

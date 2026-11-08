@@ -707,7 +707,9 @@ export function orderVerificationProcessEntriesForCleanup(rootEntry, entries) {
   ));
 }
 
-async function readRegistryTreeState(directory, rootEntry, dependencies) {
+async function readRegistryTreeState(
+  directory, rootEntry, dependencies, discoveredStartingGroups,
+) {
   const [registry, starting] = await Promise.all([
     readRegistry(directory),
     readStartingReservations(directory),
@@ -715,7 +717,19 @@ async function readRegistryTreeState(directory, rootEntry, dependencies) {
   const scanOwnerToken = dependencies.processIdentitiesWithOwnerToken
     ?? processIdentitiesWithOwnerToken;
   const startingScans = new Map(starting.reservations.map((reservation) => {
-    const scan = scanOwnerToken(reservation.ownerToken);
+    // Discover additional groups after the recorded root has stopped; final
+    // absence proof still scans every process carrying its owner token.
+    const recordedRootIsLive = reservation.id === rootEntry.id
+      && reservation.ownerToken === rootEntry.ownerToken
+      && reservation.pid === rootEntry.pid
+      && reservation.processGroupId === rootEntry.processGroupId
+      && reservation.processStartIdentity === rootEntry.processStartIdentity
+      && processGroupIsAlive(rootEntry.processGroupId);
+    const discovered = discoveredStartingGroups?.get(reservation.id);
+    discoveredStartingGroups?.delete(reservation.id);
+    const scan = discovered ?? (recordedRootIsLive
+      ? { diagnostics: [], identities: [] }
+      : scanOwnerToken(reservation.ownerToken));
     return [reservation.id, scan];
   }));
   const startingEntries = new Map(starting.reservations.map((reservation) => [
@@ -919,6 +933,7 @@ async function cleanupStartingReservations(
   diagnostics,
   protectedStartingReservationIds,
   removeEvidence = true,
+  discoveredStartingGroups,
 ) {
   if (!removeEvidence) return;
   const scanOwnerToken = dependencies.processIdentitiesWithOwnerToken
@@ -950,6 +965,9 @@ async function cleanupStartingReservations(
     }
     const absenceScan = scanOwnerToken(reservation.ownerToken);
     diagnostics.push(...absenceScan.diagnostics);
+    if (absenceScan.diagnostics.length === 0 && absenceScan.identities.length > 0) {
+      discoveredStartingGroups?.set(reservation.id, absenceScan);
+    }
     if (absenceScan.diagnostics.length > 0) {
       protectedStartingReservationIds.add(reservation.id);
     }
@@ -1061,6 +1079,8 @@ async function terminateRegistryTree(
 ) {
   const diagnostics = [];
   let stableEmptyScans = 0;
+  // Reuse positive discovery for signalling only; removal requires a fresh scan.
+  const discoveredStartingGroups = new Map();
   await writeFile(closingMarkerPath(directory, rootEntry.id), "closing", {
     flag: "wx",
   }).catch((error) => {
@@ -1069,7 +1089,9 @@ async function terminateRegistryTree(
   await dependencies.afterClosingMarker?.(budget.signal);
   if (budget.signal.aborted) throw budget.signal.reason;
   while (stableEmptyScans < 2) {
-    const state = await readRegistryTreeState(directory, rootEntry, dependencies);
+    const state = await readRegistryTreeState(
+      directory, rootEntry, dependencies, discoveredStartingGroups,
+    );
     diagnostics.push(...state.diagnostics);
     for (const id of state.uncertainStartingReservationIds) {
       protectedStartingReservationIds.add(id);
@@ -1175,6 +1197,8 @@ async function terminateRegistryTree(
       budget.signal,
       diagnostics,
       protectedStartingReservationIds,
+      true,
+      discoveredStartingGroups,
     );
     const hasStartingProcess = await hasStartingDescendant(
       directory,

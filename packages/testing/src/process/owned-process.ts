@@ -1244,6 +1244,8 @@ async function closeRegistryTree(
   const waitForListenerClosure = dependencies.waitForListenersToRefuse
     ?? waitForListenersToRefuse;
   let stableEmptyScans = 0;
+  // Reuse positive discovery for signalling only; removal requires a fresh scan.
+  const discoveredStartingGroups = new Map<string, OwnerTokenIdentityScan>();
   try {
     await writeFile(closingMarkerPath(directory, rootEntry.id), "closing", {
       flag: "wx",
@@ -1263,7 +1265,19 @@ async function closeRegistryTree(
       const scanOwnerToken = dependencies.processIdentitiesWithOwnerToken
         ?? processIdentitiesWithOwnerToken;
       const startingScans = new Map(starting.reservations.map((reservation) => {
-        const scan = scanOwnerToken(reservation.ownerToken);
+        // Discover additional groups after the recorded root has stopped; final
+        // absence proof still scans every process carrying its owner token.
+        const recordedRootIsLive = reservation.id === rootEntry.id
+          && reservation.ownerToken === rootEntry.ownerToken
+          && reservation.pid === rootEntry.pid
+          && reservation.processGroupId === rootEntry.processGroupId
+          && reservation.processStartIdentity === rootEntry.processStartIdentity
+          && processGroupIsAlive(rootEntry.processGroupId);
+        const discovered = discoveredStartingGroups.get(reservation.id);
+        discoveredStartingGroups.delete(reservation.id);
+        const scan = discovered ?? (recordedRootIsLive
+          ? { diagnostics: [], identities: [] }
+          : scanOwnerToken(reservation.ownerToken));
         diagnostics.push(...scan.diagnostics);
         if (scan.diagnostics.length > 0) {
           protectedStartingReservationIds.add(reservation.id);
@@ -1409,6 +1423,9 @@ async function closeRegistryTree(
         }
         const absenceScan = scanOwnerToken(reservation.ownerToken);
         diagnostics.push(...absenceScan.diagnostics);
+        if (absenceScan.diagnostics.length === 0 && absenceScan.identities.length > 0) {
+          discoveredStartingGroups.set(reservation.id, absenceScan);
+        }
         if (absenceScan.diagnostics.length > 0) {
           protectedStartingReservationIds.add(reservation.id);
         }
