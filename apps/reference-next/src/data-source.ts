@@ -1,8 +1,11 @@
+import { stat } from "node:fs/promises";
+
+import type { ProbeResult } from "@reserbase/core";
 import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
 } from "@reserbase/typeorm";
-import { DataSource } from "typeorm";
+import { DataSource, MigrationExecutor } from "typeorm";
 
 const dataSourceKey = Symbol.for(
   "@reserbase/reference-next/data-source/0.0.0",
@@ -15,6 +18,9 @@ const dataSourceMigrationKey = Symbol.for(
 );
 const dataSourceDestructionKey = Symbol.for(
   "@reserbase/reference-next/data-source-destruction/0.0.0",
+);
+const databaseReadinessKey = Symbol.for(
+  "@reserbase/reference-next/database-readiness/0.0.0",
 );
 const globalDataSources = globalThis as typeof globalThis & {
   [key: symbol]: unknown;
@@ -130,6 +136,78 @@ export function destroyReferenceDataSource(): Promise<void> {
   globalDataSources[dataSourceDestructionKey] = ownedDestruction;
 
   return ownedDestruction;
+}
+
+function databaseReadiness(errorCode?: string): ProbeResult {
+  return {
+    components: [errorCode === undefined
+      ? { name: "reference-database", status: "available" }
+      : { name: "reference-database", status: "unavailable", errorCode }],
+  };
+}
+
+function databaseLifecycleInProgress() {
+  return globalDataSources[dataSourceInitializationKey] !== undefined
+    || globalDataSources[dataSourceDestructionKey] !== undefined;
+}
+
+async function runDatabaseReadinessCheck(signal?: AbortSignal): Promise<ProbeResult> {
+  signal?.throwIfAborted();
+  if (databaseLifecycleInProgress()) {
+    return databaseReadiness("DATABASE_NOT_INITIALIZED");
+  }
+
+  const primary = getReferenceDataSource();
+  let readOnly: DataSource | undefined;
+  try {
+    if (!primary.isInitialized) {
+      const options = primary.options;
+      if (options.type !== "better-sqlite3" || options.database === ":memory:") {
+        return databaseReadiness("DATABASE_NOT_INITIALIZED");
+      }
+      if (!(await stat(options.database)).isFile()) {
+        return databaseReadiness("DATABASE_UNREACHABLE");
+      }
+      signal?.throwIfAborted();
+
+      // A cold probe opens an existing database without becoming its runtime owner.
+      readOnly = new DataSource({
+        ...options,
+        readonly: true,
+        synchronize: false,
+        migrationsRun: false,
+        dropSchema: false,
+      });
+      await readOnly.initialize();
+    }
+
+    signal?.throwIfAborted();
+    const connection = readOnly ?? primary;
+    await connection.query("SELECT 1");
+    signal?.throwIfAborted();
+    const pending = await new MigrationExecutor(connection).getPendingMigrations();
+    if (databaseLifecycleInProgress()) {
+      return databaseReadiness("DATABASE_NOT_INITIALIZED");
+    }
+    return databaseReadiness(
+      pending.length > 0 ? "DATABASE_MIGRATIONS_PENDING" : undefined,
+    );
+  } finally {
+    if (readOnly?.isInitialized) await readOnly.destroy();
+  }
+}
+
+export function checkReferenceDatabaseReadiness(signal?: AbortSignal): Promise<ProbeResult> {
+  const inFlight = globalDataSources[databaseReadinessKey];
+  if (inFlight !== undefined) return inFlight as Promise<ProbeResult>;
+
+  const check = runDatabaseReadinessCheck(signal)
+    .catch(() => databaseReadiness("DATABASE_UNREACHABLE"))
+    .finally(() => {
+      delete globalDataSources[databaseReadinessKey];
+    });
+  globalDataSources[databaseReadinessKey] = check;
+  return check;
 }
 
 export const referenceDataSource = getReferenceDataSource();

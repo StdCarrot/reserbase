@@ -969,6 +969,38 @@ describe("atomic booking series persistence", () => {
     ]);
   });
 
+  test("a public series automatically assigns resources from an automatic-only pool", async () => {
+    const fixture = await createFixture();
+    await configureAutomaticSeries(fixture);
+    const result = await serviceFactory()({
+      dataSource: fixture.dataSource,
+    }).createPublic(fixture.activeContext, {
+      serviceOfferingId: "offering-auto",
+      firstLocalDate: "2026-07-20",
+      localStartTime: "10:00",
+      durationMinutes: 60,
+      timeZone: "UTC",
+      recurrence: {
+        frequency: "WEEKLY",
+        intervalWeeks: 1,
+        byWeekday: [1],
+        boundary: { kind: "COUNT", count: 2 },
+      },
+      exclusionRecurrenceIds: [],
+      occurrenceIds: ["auto-occurrence-1", "auto-occurrence-2"],
+      partySize: 1,
+      participantIds: [],
+      resourceSelections: [],
+      idempotencyKey: "public-auto-pool-series",
+    });
+    expect(result).toMatchObject({ category: "CREATED" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation")
+      .findBy({ resourceRequirementId: "auto-resource" })).resolves.toEqual([
+      expect.objectContaining({ targetKind: "RESOURCE", targetId: "auto-a" }),
+      expect.objectContaining({ targetKind: "RESOURCE", targetId: "auto-a" }),
+    ]);
+  });
+
   test("rolls back every fragment when one member conflicts", async () => {
     const fixture = await createFixture();
     await fixture.dataSource.getRepository("ReserbaseOccurrence").update({

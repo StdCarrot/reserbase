@@ -55,6 +55,34 @@ describe("Next.js public API adapter", () => {
     expect(handle).toHaveBeenCalledOnce();
   });
 
+  test("applies the request boundary to a booking host", async () => {
+    const instance = createNextReserbase({
+      server: {
+        kind: "booking",
+        dataSource: { isInitialized: true } as never,
+        publicMountPaths: {
+          apiPath: "/book",
+          administrationPath: "/admin",
+          caldavPath: "/dav",
+        },
+        openApiDocument: {},
+        async handle(request) {
+          return Response.json({ requestId: request.headers.get("x-request-id") });
+        },
+      },
+    });
+    const response = await instance.GET(new Request("https://example.test/book/availability", {
+      headers: { "x-request-id": "host-request" },
+    }));
+    expect(await response.json()).toEqual({ requestId: "host-request" });
+    expect(instance.authRouteHandlers).toBeUndefined();
+    const unsafe = await instance.POST(new Request("https://example.test/book/bookings", {
+      method: "POST",
+      headers: { cookie: "__Host-reserbase.session=host-session" },
+    }));
+    expect(unsafe.status).toBe(403);
+  });
+
   test("normalizes request identity and organization once per request", async () => {
     const seen: Request[] = [];
     const instance = createNextReserbase({

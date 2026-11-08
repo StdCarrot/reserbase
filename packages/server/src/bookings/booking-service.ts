@@ -11,7 +11,6 @@ import {
   createBookingLifecyclePolicySnapshot,
   createInventoryAllocationInputs,
   createOrganizationOperationScope,
-  planResourceAllocations,
   requireIdentifier,
   requireTrustedOrganizationId,
   rejectBooking,
@@ -26,8 +25,6 @@ import {
   type InventoryAllocationInput,
   type JsonCompatibleValue,
   type ResolvedInheritedPolicy,
-  type ResourceAllocationCandidate,
-  type ResourceAllocationRequest,
   type StoredIdempotencyOutcome,
   type TrustedOrganizationContext,
 } from "@reserbase/core";
@@ -340,16 +337,6 @@ function paymentTiming(
   return null;
 }
 
-function selectedResources(
-  requirementId: string,
-  selections: readonly PublicResourceSelection[],
-) {
-  return selections.filter((selection) => (
-    selection.requirementId === requirementId
-    && selection.targetKind === "RESOURCE"
-  )).map(({ targetId }) => targetId);
-}
-
 function allocationInputs(
   source: BookingCommandSourceSnapshot,
   selections: readonly PublicResourceSelection[],
@@ -357,95 +344,64 @@ function allocationInputs(
   endInstant: string,
   timeZone: string,
 ) {
-  if (source.resourceRequirements.length === 0) {
+  const assignmentPolicy = source.assignmentPolicy?.assignmentPolicy;
+  const requirements = source.resourceRequirements;
+  if (requirements.length === 0 || assignmentPolicy === "MANUAL_ASSIGNMENT") {
     if (selections.length > 0) {
       throw resourceAssignmentConflict();
     }
     return createInventoryAllocationInputs([]);
   }
-  const assignmentPolicy = source.assignmentPolicy;
-  if (assignmentPolicy === null) {
-    throw resourceAssignmentConflict();
-  }
-  const requirementIds = new Set(source.resourceRequirements.map(
-    ({ resourceRequirementId }) => resourceRequirementId,
-  ));
-  if (selections.some((selection) => !requirementIds.has(selection.requirementId))) {
-    throw resourceAssignmentConflict();
-  }
-  const candidates: ResourceAllocationCandidate[] = source.eligibleResources.map(
-    (resource) => Object.freeze({
-      organizationId: resource.organizationId,
-      resourceId: resource.resourceId,
-      scopeNodeIds: Object.freeze([resource.primaryScopeNodeId]),
-      resourcePoolIds: Object.freeze(source.resourceRequirements.flatMap(
-        (requirement) => (
-          requirement.targetKind === "RESOURCE_POOL"
-          && requirement.eligibleResourceIds.includes(resource.resourceId)
-            ? [requirement.targetId]
-            : []
-        ),
-      )),
-      assignmentEligible: true,
-      state: resource.state,
-      capacity: resource.capacity,
-    }),
-  );
-  const requests: ResourceAllocationRequest[] =
-    assignmentPolicy.assignmentPolicy === "MANUAL_ASSIGNMENT"
-      ? []
-      : source.resourceRequirements.map((requirement) => {
-          const matching = selections.filter(({ requirementId }) => (
-            requirementId === requirement.resourceRequirementId
-          ));
-          if (matching.some((selection) => (
-            selection.targetKind === "RESOURCE_POOL"
-            && (
-              requirement.targetKind !== "RESOURCE_POOL"
-              || selection.targetId !== requirement.targetId
-            )
-          ))) {
-            throw resourceAssignmentConflict();
-          }
-          const selectedResourceIds = selectedResources(
-            requirement.resourceRequirementId,
-            selections,
-          );
-          return Object.freeze({
-            resourceRequirementId: requirement.resourceRequirementId,
-            bookingAllocationIds: Object.freeze(Array.from(
-              {
-                length: assignmentPolicy.assignmentPolicy
-                    === "ASSIGN_AT_APPROVAL"
-                  ? 1
-                  : requirement.resourceCount,
-              },
-              () => randomUUID(),
-            )),
-            selectedResourceIds: Object.freeze(selectedResourceIds),
-          });
-        });
+  const requirementIds = new Set(requirements.map(({ resourceRequirementId }) => (
+    resourceRequirementId
+  )));
   if (
-    assignmentPolicy.assignmentPolicy === "MANUAL_ASSIGNMENT"
-    && selections.length > 0
+    assignmentPolicy === undefined
+    || selections.some(({ requirementId }) => !requirementIds.has(requirementId))
   ) {
     throw resourceAssignmentConflict();
   }
-  const proposal = planResourceAllocations({
-    organizationId: source.offering.organizationId,
-    serviceOfferingId: source.offering.serviceOfferingId,
-    scopeNodeId: source.offering.scopeNodeId,
-    assignmentPolicy,
-    requirements: source.resourceRequirements,
-    candidates,
-    requests,
-  });
-  return createInventoryAllocationInputs(proposal.allocations.map((allocation) => ({
-    ...allocation,
-    allocationStartInstant: startInstant,
-    allocationEndInstant: endInstant,
-    timeZone,
-  })));
+
+  return createInventoryAllocationInputs(requirements.flatMap((requirement) => {
+    const matching = selections.filter(({ requirementId }) => (
+      requirementId === requirement.resourceRequirementId
+    ));
+    const selectedResourceIds = matching.flatMap(({ targetKind, targetId }) => (
+      targetKind === "RESOURCE" ? [targetId] : []
+    ));
+    const deferred = assignmentPolicy === "ASSIGN_AT_APPROVAL";
+    const pool = requirement.targetKind === "RESOURCE_POOL";
+    const eligibleResourceIds = pool ? requirement.eligibleResourceIds : [requirement.targetId];
+    if (
+      matching.some(({ targetKind, targetId }) => (
+        targetKind === "RESOURCE_POOL" && (!pool || targetId !== requirement.targetId)
+      ))
+      || (deferred && !pool)
+      || (selectedResourceIds.length > 0 && (
+        deferred
+        || !requirement.customerSelectionAllowed
+        || selectedResourceIds.length !== requirement.resourceCount
+        || selectedResourceIds.some((targetId) => !eligibleResourceIds.includes(targetId))
+      ))
+    ) {
+      throw resourceAssignmentConflict();
+    }
+
+    const targets = selectedResourceIds.length > 0 ? selectedResourceIds : Array.from(
+      { length: deferred ? 1 : requirement.resourceCount },
+      () => requirement.targetId,
+    );
+    return targets.map((targetId) => ({
+      bookingAllocationId: randomUUID(),
+      resourceRequirementId: requirement.resourceRequirementId,
+      targetKind: selectedResourceIds.length > 0 ? "RESOURCE" as const : requirement.targetKind,
+      targetId,
+      quantity: deferred ? requirement.deferredPoolCapacity as number : requirement.capacityUnitsPerResource,
+      allocationStartInstant: startInstant,
+      allocationEndInstant: endInstant,
+      timeZone,
+    }));
+  }));
 }
 
 export function preparePublicBookingStartInput(

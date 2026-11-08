@@ -19,6 +19,7 @@ import {
 } from "../scheduling/schedule.js";
 
 export interface AvailabilitySlot {
+  readonly occurrenceId?: string;
   readonly startInstant: UtcInstant;
   readonly endInstant: UtcInstant;
   readonly allocationStartInstant: UtcInstant;

@@ -349,7 +349,7 @@ export interface PublicScheduleAvailabilityRepository {
       startLocalDate: string;
       endLocalDate: string;
       durationMinutes: number;
-      displayTimeZone: string;
+      displayTimeZone?: string;
     }>,
   ): Promise<readonly AvailabilitySlot[]>;
 }

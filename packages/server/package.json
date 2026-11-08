@@ -8,6 +8,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./booking-host": {
+      "types": "./dist/booking-host.d.ts",
+      "import": "./dist/booking-host.js",
+      "default": "./dist/booking-host.js"
     }
   },
   "files": [

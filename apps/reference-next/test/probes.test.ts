@@ -1,0 +1,146 @@
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
+import { DataSource, MigrationExecutor } from "typeorm";
+
+let directory: string;
+let databasePath: string;
+let dataSources: typeof import("../src/data-source.js");
+let routes: typeof import("../app/api/reserbase/[[...path]]/route.js");
+
+beforeAll(async () => {
+  directory = await mkdtemp(join(tmpdir(), "reserbase-probes-"));
+  databasePath = join(directory, "database.sqlite");
+  vi.stubEnv("RESERBASE_DATABASE_PATH", databasePath);
+  dataSources = await import("../src/data-source.js");
+  routes = await import("../app/api/reserbase/[[...path]]/route.js");
+});
+
+afterEach(async () => {
+  await dataSources.destroyReferenceDataSource();
+  await rm(databasePath, { force: true });
+});
+
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await rm(directory, { force: true, recursive: true });
+});
+
+const readiness = "/api/reserbase/readiness";
+const liveness = "/api/reserbase/liveness";
+
+function probeRequest(path: string, method = "GET") {
+  return new Request(`https://example.test${path}`, { method });
+}
+
+test("liveness reports process availability without opening the database", async () => {
+  const response = await routes.GET(probeRequest(liveness));
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("x-reserbase-reference-composition")).toBeTruthy();
+  await expect(response.json()).resolves.toEqual({
+    components: [{ name: "process", status: "available" }],
+  });
+  expect(dataSources.referenceDataSource.isInitialized).toBe(false);
+  await expect(stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("readiness checks an already migrated database on a cold application instance", async () => {
+  const migrated = new DataSource(dataSources.referenceDataSource.options);
+  await migrated.initialize();
+  try {
+    await migrated.runMigrations();
+  } finally {
+    await migrated.destroy();
+  }
+
+  const responses = await Promise.all([
+    routes.GET(probeRequest(readiness)),
+    routes.HEAD(probeRequest("/api/reserbase/health/ready", "HEAD")),
+  ]);
+  for (const response of responses) {
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("content-type")).toBe("application/json; charset=utf-8");
+  }
+  await expect(responses[0]!.json()).resolves.toEqual({
+    components: [{ name: "reference-database", status: "available" }],
+  });
+  await expect(responses[1]!.text()).resolves.toBe("");
+  expect(dataSources.referenceDataSource.isInitialized).toBe(false);
+});
+
+test("readiness does not create a missing database or migration ledger", async () => {
+  expect((await routes.GET(probeRequest(readiness))).status).toBe(503);
+  const head = await routes.HEAD(probeRequest(readiness, "HEAD"));
+  expect(head.status).toBe(503);
+  expect(head.headers.get("cache-control")).toBe("no-store");
+  await expect(head.text()).resolves.toBe("");
+  await expect(stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+
+  const unmigrated = new DataSource(dataSources.referenceDataSource.options);
+  await unmigrated.initialize();
+  try {
+    const response = await routes.GET(probeRequest(readiness));
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      components: [{
+        name: "reference-database",
+        status: "unavailable",
+        errorCode: "DATABASE_MIGRATIONS_PENDING",
+      }],
+    });
+    expect(await unmigrated.query("SELECT name FROM sqlite_master")).toEqual([]);
+  } finally {
+    await unmigrated.destroy();
+  }
+});
+
+test("readiness detects a pending migration until its ledger entry is restored", async () => {
+  const dataSource = await dataSources.initializeReferenceDataSource();
+  const migrations = new MigrationExecutor(dataSource);
+  const [lastMigration] = await migrations.getExecutedMigrations();
+  expect(lastMigration).toBeDefined();
+  await migrations.deleteMigration(lastMigration!);
+
+  const response = await routes.GET(probeRequest(readiness));
+  expect(response.status).toBe(503);
+  await expect(response.json()).resolves.toEqual({
+    components: [{
+      name: "reference-database",
+      status: "unavailable",
+      errorCode: "DATABASE_MIGRATIONS_PENDING",
+    }],
+  });
+  expect(await migrations.getPendingMigrations()).toHaveLength(1);
+
+  await migrations.insertMigration(lastMigration!);
+  expect((await routes.GET(probeRequest(readiness))).status).toBe(200);
+});
+
+test("readiness recovers when the initialized database can answer queries again", async () => {
+  const dataSource = await dataSources.initializeReferenceDataSource();
+  await dataSource.driver.disconnect();
+  try {
+    expect(dataSource.isInitialized).toBe(true);
+    await expect(dataSource.query("SELECT 1")).rejects.toThrow();
+    const response = await routes.GET(probeRequest(readiness));
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      components: [{
+        name: "reference-database",
+        status: "unavailable",
+        errorCode: "DATABASE_UNREACHABLE",
+      }],
+    });
+    const live = await routes.HEAD(probeRequest("/api/reserbase/health/live", "HEAD"));
+    expect(live.status).toBe(200);
+    await expect(live.text()).resolves.toBe("");
+  } finally {
+    await dataSource.driver.connect();
+  }
+
+  expect((await routes.GET(probeRequest(readiness))).status).toBe(200);
+});

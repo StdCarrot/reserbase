@@ -71,6 +71,7 @@ Choose the default identity implementation or supply a host-owned `AuthAdapter`,
 
 ## Continue
 
+- [Embed the Customer Booking API](./booking-host.md) mounts availability, booking creation, and cancellation in a host that owns identity and catalog management.
 - [Quick Start](./quick-start.md) adds a custom reservable offering to a host-owned Next.js application.
 - [Build a Reservation Product](./building-a-reservation-product.md) maps product requirements to Reserbase composition.
 - [Examples](./examples.md) identifies the code path and reservation model demonstrated by each example.

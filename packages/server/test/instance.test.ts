@@ -12,7 +12,7 @@ import {
   type ReserbaseServerInstance,
 } from "../src/index.js";
 
-function createCoreInstance() {
+function createCoreInstance(readinessProbe?: ReserbaseConfig["readinessProbe"]) {
   const available: ProbeResult = {
     components: [{ name: "reference-database", status: "available" }],
   };
@@ -37,7 +37,7 @@ function createCoreInstance() {
       },
     },
     healthProbe: { async check() { return available; } },
-    readinessProbe: { async check() { return available; } },
+    readinessProbe: readinessProbe ?? { async check() { return available; } },
   };
 
   return createReserbase(config);
@@ -326,6 +326,91 @@ describe("framework-neutral server construction", () => {
       "application/json; charset=utf-8",
     );
     await expect(response.text()).resolves.toBe("");
+  });
+
+  test.each([
+    { async check(): Promise<ProbeResult> { throw new Error("private probe failure"); } },
+    { async check() { return { components: [{ name: "private", status: "invalid" }] } as never; } },
+  ])("sanitizes an unsuccessful configured readiness probe %#", async (readinessProbe) => {
+    const server = createReserbaseServer({
+      core: createCoreInstance(readinessProbe),
+      dataSource: { isInitialized: false },
+    });
+    const url = "https://example.test/api/reserbase/health/ready";
+
+    const get = await server.handle(new Request(url));
+    expect(get.status).toBe(503);
+    expect(get.headers.get("cache-control")).toBe("no-store");
+    await expect(get.json()).resolves.toEqual({
+      components: [{
+        name: "readiness",
+        status: "unavailable",
+        errorCode: "READINESS_CHECK_FAILED",
+      }],
+    });
+
+    const head = await server.handle(new Request(url, { method: "HEAD" }));
+    expect(head.status).toBe(503);
+    expect(head.headers.get("cache-control")).toBe("no-store");
+    expect(head.headers.get("content-type")).toBe(get.headers.get("content-type"));
+    await expect(head.text()).resolves.toBe("");
+  });
+
+  test("bounds readiness while sharing a stalled check until it exits", async () => {
+    vi.useFakeTimers();
+    try {
+      const available = {
+        components: [{ name: "database", status: "available" }],
+      } satisfies ProbeResult;
+      let release!: (result: ProbeResult) => void;
+      const stalled = new Promise<ProbeResult>((resolve) => { release = resolve; });
+      const check = vi.fn<(signal?: AbortSignal) => Promise<ProbeResult>>()
+        .mockReturnValueOnce(stalled)
+        .mockResolvedValue(available);
+      const server = createReserbaseServer({
+        core: createCoreInstance({ check }),
+        dataSource: { isInitialized: false },
+      });
+      const url = "https://example.test/api/reserbase/readiness";
+      const responses = Promise.all([
+        server.handle(new Request(url)),
+        server.handle(new Request(url, { method: "HEAD" })),
+      ]);
+      let completed: Response[] | undefined;
+      void responses.then((value) => { completed = value; });
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(completed?.map((response) => response.status)).toEqual([503, 503]);
+      const [get, head] = await responses;
+      expect(get!.headers.get("cache-control")).toBe("no-store");
+      await expect(get!.json()).resolves.toEqual({
+        components: [{
+          name: "readiness",
+          status: "unavailable",
+          errorCode: "READINESS_CHECK_TIMEOUT",
+        }],
+      });
+      await expect(head!.text()).resolves.toBe("");
+      expect(check.mock.calls[0]?.[0]?.aborted).toBe(true);
+
+      for (let poll = 0; poll < 5; poll++) {
+        const response = await server.handle(new Request(url));
+        expect(response.status).toBe(503);
+        await response.body?.cancel();
+      }
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(server.handle(new Request(
+        "https://example.test/api/reserbase/liveness",
+      ))).resolves.toMatchObject({ status: 200 });
+
+      release(available);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(server.handle(new Request(url))).resolves.toMatchObject({ status: 200 });
+      expect(check).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("handles OPTIONS health with an empty deterministic response", async () => {

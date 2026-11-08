@@ -120,8 +120,8 @@ function matchRoutePath(route: CompiledRoute, pathname: string) {
   return Object.freeze(parameters);
 }
 
-function matches(pathname: string) {
-  return compiledRoutes.flatMap((route) => {
+function matches(pathname: string, routes: readonly CompiledRoute[]) {
+  return routes.flatMap((route) => {
     const parameters = matchRoutePath(route, pathname);
     return parameters === undefined ? [] : [{ route, parameters }];
   });
@@ -295,8 +295,8 @@ function readIdempotencyKey(
 }
 
 export interface RestRouterConfig {
-  readonly core: ReserbaseInstance;
-  readonly operations?: AuthorizedCoreOperationServices;
+  readonly core: Pick<ReserbaseInstance, "resolveRequestContext">;
+  readonly operations?: Partial<AuthorizedCoreOperationServices>;
   readonly extensionRegistry?: ExtensionRegistry;
   readonly publicMountPaths: PublicMountPaths;
   readonly cors: ResolvedCorsConfig;
@@ -322,6 +322,9 @@ async function limited(
 }
 
 export function createRestRouter(config: RestRouterConfig): RestRouter {
+  const enabledRoutes = compiledRoutes.filter(({ definition }) => (
+    Object.hasOwn(config.operations ?? {}, definition.operationId)
+  ));
   return Object.freeze<RestRouter>({
     async handle(request: Request) {
       const url = new URL(request.url);
@@ -332,7 +335,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
       let rateLimit: RateLimitResult | undefined;
       try {
         origin = corsOrigin(request, config.cors);
-        const pathMatches = config.operations === undefined ? [] : matches(path);
+        const pathMatches = matches(path, enabledRoutes);
         const extensionMatches = config.extensionRegistry?.match(path) ?? [];
         if (pathMatches.length === 0 && extensionMatches.length === 0) {
           throw new HttpBoundaryError(
@@ -456,7 +459,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
             argumentInput,
             arguments_,
           );
-          result = await config.operations![selected!.route.definition.operationId]({
+          result = await config.operations![selected!.route.definition.operationId]!({
             context,
             target,
             ...(arguments_.length === 0 ? {} : { arguments: arguments_ }),

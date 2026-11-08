@@ -18,7 +18,7 @@ export interface ProbeResult {
 }
 
 export interface ProbePort {
-  check(): Promise<ProbeResult>;
+  check(signal?: AbortSignal): Promise<ProbeResult>;
 }
 
 export interface RequestEnvironment {
@@ -47,7 +47,7 @@ export interface ReserbaseInstance {
   readonly compatibility: CompatibilityMetadata;
   resolveRequestContext(request: Request): Promise<ReserbaseRequestContext>;
   health(): Promise<ProbeResult>;
-  readiness(): Promise<ProbeResult>;
+  readiness(signal?: AbortSignal): Promise<ProbeResult>;
 }
 
 const STABLE_CODE = /^[A-Za-z0-9]+(?:[._:-][A-Za-z0-9]+)*$/;
@@ -289,8 +289,11 @@ export function createReserbase(config: ReserbaseConfig): ReserbaseInstance {
     async health() {
       return copyProbeResult(await healthProbe.check());
     },
-    async readiness() {
-      return copyProbeResult(await readinessProbe.check());
+    async readiness(signal?: AbortSignal) {
+      const result = signal === undefined
+        ? await readinessProbe.check()
+        : await readinessProbe.check(signal);
+      return copyProbeResult(result);
     },
   });
 }

@@ -162,6 +162,8 @@ function scheduleAvailabilitySlot(
   visibleStartInstant: string,
   visibleEndInstant: string,
   databaseTime: Date,
+  slotsByDay: Map<string, ReadonlyMap<string, AvailabilitySlot>>,
+  scheduleKey: string,
 ): AvailabilitySlot | null {
   const visibleStart = new Date(visibleStartInstant).getTime();
   const visibleEnd = new Date(visibleEndInstant).getTime();
@@ -176,16 +178,19 @@ function scheduleAvailabilitySlot(
     instant: visibleStartInstant,
     timeZone: schedule.timeZone,
   }).localDate;
-  return calculateScheduleAvailability({
-    schedule,
-    startLocalDate,
-    endLocalDate: startLocalDate,
-    durationMinutes,
-    nowInstant: databaseTime.toISOString(),
-  }).find((slot) => (
-    slot.startInstant === visibleStartInstant
-    && slot.endInstant === visibleEndInstant
-  )) ?? null;
+  const key = `${scheduleKey}\u0000${startLocalDate}\u0000${durationMinutes}`;
+  let slots = slotsByDay.get(key);
+  if (slots === undefined) {
+    slots = new Map<string, AvailabilitySlot>(calculateScheduleAvailability({
+      schedule,
+      startLocalDate,
+      endLocalDate: startLocalDate,
+      durationMinutes,
+      nowInstant: databaseTime.toISOString(),
+    }).map((slot) => [slot.startInstant, slot]));
+    slotsByDay.set(key, slots);
+  }
+  return slots.get(visibleStartInstant) ?? null;
 }
 
 type ScheduleEvaluation = Readonly<{
@@ -210,6 +215,7 @@ function createScheduleEvaluation(
     JSON.stringify(schedule),
   ]));
   const slots = new Map<string, AvailabilitySlot | null>();
+  const slotsByDay = new Map<string, ReadonlyMap<string, AvailabilitySlot>>();
   return Object.freeze({
     scheduleFor(ownerId: string) {
       return schedules.get(ownerId);
@@ -232,6 +238,8 @@ function createScheduleEvaluation(
                 visibleStartInstant,
                 visibleEndInstant,
                 databaseTime,
+                slotsByDay,
+                scheduleFacts.get(ownerId) ?? ownerId,
               ),
         );
       }
@@ -814,18 +822,18 @@ export async function preflightConfiguredResourceAllocations(
   });
 }
 
+type AllocationCapacityReader = (target: TargetCapacity) => Promise<readonly CapacityInterval[]>;
+
 async function allocationCandidates(
-  manager: EntityManager,
   organizationId: string,
   scopeNodeId: string,
   catalog: AllocationCatalog,
   requirements: readonly ResourceRequirement[],
   requests: readonly ResourceAllocationRequest[],
   templates: readonly InventoryAllocationInput[],
-  databaseTime: Date,
-  guardKeys: readonly InventoryGuardKey[],
   scheduleEvaluation: ScheduleEvaluation,
-  excludedBookingIds: readonly string[] = [],
+  prepareCapacity: () => Promise<void>,
+  readCapacity: AllocationCapacityReader,
   priorProposedAllocations: readonly InventoryAllocationInput[] = [],
 ): Promise<readonly ResourceAllocationCandidate[]> {
   const targetPoolIds = new Set(requirements.flatMap((requirement) => (
@@ -953,10 +961,7 @@ async function allocationCandidates(
       }
     }
   }
-  await ensureAndLockGuardKeys(
-    manager,
-    guardKeys,
-  );
+  await prepareCapacity();
   const candidates: ResourceAllocationCandidate[] = [];
   for (const resource of sortedResources) {
     const poolIds = resourcePoolIds(resource.resourceId);
@@ -975,13 +980,7 @@ async function allocationCandidates(
         targetKind: "RESOURCE",
         capacity: resource.capacityValue,
       });
-      const committed = await committedIntervals(
-        manager,
-        organizationId,
-        target,
-        databaseTime,
-        excludedBookingIds,
-      );
+      const committed = await readCapacity(target);
       const proposed = priorProposedAllocations.flatMap((allocation) => (
         allocation.targetKind === "RESOURCE"
         && allocation.targetId === resource.resourceId
@@ -1119,6 +1118,152 @@ function allocationRequests(
   return Object.freeze(requests);
 }
 
+export async function filterConfiguredAvailability(
+  manager: EntityManager,
+  organizationId: string,
+  serviceOfferingId: string,
+  scopeNodeId: string,
+  slots: readonly AvailabilitySlot[],
+  databaseTime: Date,
+  bookingTimeZoneForSlot?: (slot: AvailabilitySlot) => string,
+): Promise<readonly AvailabilitySlot[]> {
+  if (slots.length === 0) {
+    return slots;
+  }
+  const configuration = await lockedConfiguration(
+    manager,
+    organizationId,
+    serviceOfferingId,
+    false,
+  );
+  if (configuration === null) {
+    return slots;
+  }
+  const { assignmentPolicy, requirements } = configuration;
+  if (assignmentPolicy.assignmentPolicy === "MANUAL_ASSIGNMENT") {
+    return slots;
+  }
+  const catalog = await loadAllocationCatalog(
+    manager,
+    organizationId,
+    serviceOfferingId,
+    configuration,
+    false,
+  );
+  const activePools = new Set(catalog.pools.flatMap((pool) => (
+    pool.state === "ACTIVE" ? [pool.resourcePoolId] : []
+  )));
+  if (requirements.some((requirement) => (
+    requirement.targetKind === "RESOURCE_POOL" && !activePools.has(requirement.targetId)
+  ))) {
+    return Object.freeze([]);
+  }
+  const scheduleEvaluation = createScheduleEvaluation(catalog, databaseTime);
+  const assignsConcrete = assignmentPolicy.assignmentPolicy === "ASSIGN_AT_HOLD";
+  const resourceIds = catalog.resources.filter((resource) => (
+    resource.state === "ACTIVE" && resource.capacityState === "VALUE"
+  )).map(({ resourceId }) => resourceId);
+  const deferredPoolIds = [...activePools];
+  const searchBounds = slots.reduce((bounds, slot) => ({
+    start: Math.min(bounds.start, Date.parse(slot.startInstant)),
+    end: Math.max(bounds.end, Date.parse(slot.endInstant)),
+  }), { start: Infinity, end: -Infinity });
+  const bufferBounds = assignsConcrete
+    ? catalog.schedules.reduce((bounds, schedule) => ({
+        before: Math.max(bounds.before, schedule.setupBufferMinutes * 60_000),
+        after: Math.max(bounds.after, schedule.cleanupBufferMinutes * 60_000),
+      }), { before: 0, after: 0 })
+    : { before: 0, after: 0 };
+  const committed = await readAvailabilityCapacity(
+    manager,
+    organizationId,
+    databaseTime,
+    new Date(searchBounds.start - bufferBounds.before),
+    new Date(searchBounds.end + bufferBounds.after),
+    assignsConcrete ? "RESOURCE" : "RESOURCE_POOL",
+    assignsConcrete ? resourceIds : deferredPoolIds,
+  );
+  const bookingTimeZones = assignsConcrete
+    ? [...new Set(catalog.schedules.map(({ timeZone }) => timeZone))]
+    : ["UTC"];
+  const requests: ResourceAllocationRequest[] = requirements.map((requirement, index) => ({
+    resourceRequirementId: requirement.resourceRequirementId,
+    bookingAllocationIds: Array.from(
+      { length: assignsConcrete ? requirement.resourceCount : 1 },
+      (_, allocationIndex) => `availability-${index}-${allocationIndex}`,
+    ),
+    selectedResourceIds: [],
+  }));
+  const available: AvailabilitySlot[] = [];
+  for (const slot of slots) {
+    const bookingTimeZone = bookingTimeZoneForSlot?.(slot);
+    for (const timeZone of bookingTimeZone === undefined ? bookingTimeZones : [bookingTimeZone]) {
+      const templates = requests.flatMap((request, index) => {
+        const requirement = requirements[index]!;
+        return request.bookingAllocationIds.map((bookingAllocationId): InventoryAllocationInput => ({
+          bookingAllocationId,
+          resourceRequirementId: requirement.resourceRequirementId,
+          targetKind: requirement.targetKind,
+          targetId: requirement.targetId,
+          quantity: requirement.capacityUnitsPerResource,
+          allocationStartInstant: slot.startInstant,
+          allocationEndInstant: slot.endInstant,
+          timeZone,
+        }));
+      });
+      const candidates = assignsConcrete
+        ? await allocationCandidates(
+            organizationId,
+            scopeNodeId,
+            catalog,
+            requirements,
+            requests,
+            templates,
+            scheduleEvaluation,
+            async () => {},
+            async (target) => availabilityIntervals(committed, target),
+          )
+        : [];
+      try {
+        const plan = planResourceAllocations({
+          organizationId,
+          serviceOfferingId,
+          scopeNodeId,
+          assignmentPolicy,
+          requirements,
+          candidates,
+          requests,
+        });
+        if (!assignsConcrete && plan.allocations.some((allocation) => {
+          const start = Date.parse(slot.startInstant);
+          const end = Date.parse(slot.endInstant);
+          const key = availabilityCapacityKey(allocation.targetId, allocation.resourceRequirementId);
+          const intervals = committed.get(key) ?? [];
+          return !fitsCapacity(
+            allocation.quantity,
+            [{ start, end, quantity: allocation.quantity }],
+            intervals.filter((interval) => interval.start < end && interval.end > start),
+          );
+        })) {
+          continue;
+        }
+        available.push(slot);
+        break;
+      } catch (error) {
+        if (
+          typeof error !== "object"
+          || error === null
+          || !("code" in error)
+          || error.code !== "RESOURCE_ASSIGNMENT_CONFLICT"
+        ) {
+          throw error;
+        }
+      }
+    }
+  }
+  return Object.freeze(available);
+}
+
 export async function planConfiguredResourceAllocations(
   manager: EntityManager,
   organizationId: string,
@@ -1211,17 +1356,15 @@ export async function planConfiguredResourceAllocations(
   const candidates = configuration.assignmentPolicy.assignmentPolicy
       === "ASSIGN_AT_HOLD"
     ? await allocationCandidates(
-        manager,
         organizationId,
         scopeNodeId,
         catalog,
         configuration.requirements,
         requests,
         templates,
-        databaseTime,
-        preflight.guardKeys,
         scheduleEvaluation,
-        [],
+        () => ensureAndLockGuardKeys(manager, preflight.guardKeys),
+        (target) => committedIntervals(manager, organizationId, target, databaseTime),
         priorProposedAllocations,
       )
     : Object.freeze([]);
@@ -1391,17 +1534,21 @@ export async function planConfiguredTransitionResourceAllocations(
       });
   const candidates = selectsConcrete
     ? await allocationCandidates(
-        manager,
         organizationId,
         scopeNodeId,
         catalog,
         planningRequirements,
         requests,
         templates,
-        databaseTime,
-        guardKeys,
         scheduleEvaluation,
-        options.excludedBookingIds,
+        () => ensureAndLockGuardKeys(manager, guardKeys),
+        (target) => committedIntervals(
+          manager,
+          organizationId,
+          target,
+          databaseTime,
+          options.excludedBookingIds,
+        ),
         options.priorProposedAllocations,
       )
     : Object.freeze([]);
@@ -1705,29 +1852,15 @@ async function committedIntervals(
   const ends = target.allocations.map(({ allocationEndInstant }) => (
     new Date(allocationEndInstant).getTime()
   ));
-  const query = manager.getRepository(bookingAllocationEntityName)
-    .createQueryBuilder("allocation")
-    .innerJoin(
-      bookingEntityName,
-      "booking",
-      "booking.organizationId = allocation.organizationId "
-        + "AND booking.bookingId = allocation.bookingId",
-    )
-    .where("allocation.organizationId = :organizationId", { organizationId })
+  const query = committedAllocationQuery(
+    manager,
+    organizationId,
+    databaseTime,
+    new Date(Math.min(...starts)),
+    new Date(Math.max(...ends)),
+  )
     .andWhere("allocation.targetKind = :targetKind", target)
-    .andWhere("allocation.targetId = :targetId", target)
-    .andWhere("allocation.allocationStartAt < :requestedEnd", {
-      requestedEnd: new Date(Math.max(...ends)),
-    })
-    .andWhere("allocation.allocationEndAt > :requestedStart", {
-      requestedStart: new Date(Math.min(...starts)),
-    })
-    .andWhere("(booking.status IN (:...counting) OR ("
-      + "booking.status = :hold AND booking.holdExpiresAt > :databaseTime))", {
-      counting: ["PENDING", "CONFIRMED"] satisfies BookingStatus[],
-      hold: "HOLD" satisfies BookingStatus,
-      databaseTime,
-    });
+    .andWhere("allocation.targetId = :targetId", target);
   if (target.resourceRequirementId !== null) {
     query.andWhere(
       "allocation.resourceRequirementId = :resourceRequirementId",
@@ -1740,11 +1873,89 @@ async function committedIntervals(
     });
   }
   const rows = await query.getMany() as BookingAllocationRecord[];
-  return rows.map((row) => Object.freeze({
+  return rows.map(committedInterval);
+}
+
+function committedInterval(row: BookingAllocationRecord): CapacityInterval {
+  return Object.freeze({
     start: row.allocationStartAt.getTime(),
     end: row.allocationEndAt.getTime(),
     quantity: row.quantity,
-  }));
+  });
+}
+
+function committedAllocationQuery(
+  manager: EntityManager,
+  organizationId: string,
+  databaseTime: Date,
+  requestedStart: Date,
+  requestedEnd: Date,
+) {
+  return manager.getRepository(bookingAllocationEntityName)
+    .createQueryBuilder("allocation")
+    .innerJoin(
+      bookingEntityName,
+      "booking",
+      "booking.organizationId = allocation.organizationId "
+        + "AND booking.bookingId = allocation.bookingId",
+    )
+    .where("allocation.organizationId = :organizationId", { organizationId })
+    .andWhere("allocation.allocationStartAt < :requestedEnd", { requestedEnd })
+    .andWhere("allocation.allocationEndAt > :requestedStart", { requestedStart })
+    .andWhere("(booking.status IN (:...counting) OR ("
+      + "booking.status = :hold AND booking.holdExpiresAt > :databaseTime))", {
+      counting: ["PENDING", "CONFIRMED"] satisfies BookingStatus[],
+      hold: "HOLD" satisfies BookingStatus,
+      databaseTime,
+    });
+}
+
+function availabilityCapacityKey(targetId: string, resourceRequirementId: string | null) {
+  return `${targetId}\u0000${resourceRequirementId ?? ""}`;
+}
+
+async function readAvailabilityCapacity(
+  manager: EntityManager,
+  organizationId: string,
+  databaseTime: Date,
+  start: Date,
+  end: Date,
+  targetKind: "RESOURCE" | "RESOURCE_POOL",
+  targetIds: readonly string[],
+) {
+  const committed = new Map<string, CapacityInterval[]>();
+  if (targetIds.length === 0) {
+    return committed;
+  }
+  const rows = await committedAllocationQuery(manager, organizationId, databaseTime, start, end)
+    .andWhere("allocation.targetKind = :targetKind", { targetKind })
+    .andWhere("allocation.targetId IN (:...targetIds)", { targetIds })
+    .getMany() as BookingAllocationRecord[];
+  for (const row of rows) {
+    const key = availabilityCapacityKey(
+      row.targetId,
+      targetKind === "RESOURCE" ? null : row.resourceRequirementId,
+    );
+    const intervals = committed.get(key) ?? [];
+    intervals.push(committedInterval(row));
+    committed.set(key, intervals);
+  }
+  return committed;
+}
+
+function availabilityIntervals(
+  committed: ReadonlyMap<string, readonly CapacityInterval[]>,
+  target: TargetCapacity,
+) {
+  const key = availabilityCapacityKey(target.targetId, target.resourceRequirementId);
+  const intervals = committed.get(key) ?? [];
+  const bounds = target.allocations.reduce((current, allocation) => ({
+    start: Math.min(current.start, Date.parse(allocation.allocationStartInstant)),
+    end: Math.max(current.end, Date.parse(allocation.allocationEndInstant)),
+  }), { start: Infinity, end: -Infinity });
+  return intervals.filter((interval) => (
+    interval.start < bounds.end && interval.end > bounds.start
+  ));
 }
 
 function fitsCapacity(

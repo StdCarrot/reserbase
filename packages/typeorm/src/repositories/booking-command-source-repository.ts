@@ -354,13 +354,15 @@ export function createTypeOrmBookingCommandSourceRepository(
           )),
         })
       ));
-      const resourceIds = [...new Set([
+      const requiredResourceIds = new Set([
         ...input.requestedResourceIds,
-        ...requirements.flatMap((requirement) => (
-          requirement.targetKind === "RESOURCE"
-            ? [requirement.targetId]
-            : [...requirement.eligibleResourceIds]
+        ...requirements.flatMap(({ targetKind, targetId }) => (
+          targetKind === "RESOURCE" ? [targetId] : []
         )),
+      ]);
+      const resourceIds = [...new Set([
+        ...requiredResourceIds,
+        ...requirements.flatMap(({ eligibleResourceIds }) => [...eligibleResourceIds]),
       ])].sort();
       const resourceRecords = resourceIds.length === 0
         ? []
@@ -373,7 +375,8 @@ export function createTypeOrmBookingCommandSourceRepository(
             },
             order: { resourceId: "ASC" },
           });
-      if (resourceRecords.length !== resourceIds.length) {
+      const activeResourceIds = new Set(resourceRecords.map(({ resourceId }) => resourceId));
+      if ([...requiredResourceIds].some((resourceId) => !activeResourceIds.has(resourceId))) {
         throw tenantRecordNotFound();
       }
       const eligibleResources = resourceRecords.map(resourceFromRecord);

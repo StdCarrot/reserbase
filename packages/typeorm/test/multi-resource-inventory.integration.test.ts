@@ -1,6 +1,6 @@
 import * as core from "@reserbase/core";
 import { DataSource } from "typeorm";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import * as typeormAdapter from "../src/index.js";
 import { namespaceTableName } from "../src/namespace.js";
@@ -469,6 +469,138 @@ async function createFixture(databaseTimeMode: "FIXED" | "LIVE" = "FIXED") {
     requirements: createRequirementRepository(dataSource),
   };
 }
+
+async function readOnDemandAvailabilityFixture(
+  contextA: core.TrustedOrganizationContext,
+  dataSource: DataSource,
+) {
+  const schedules = typeormAdapter.createTypeOrmScheduleRepository(dataSource);
+  await schedules.replace(
+    contextA,
+    core.createScheduleOwnerReference({
+      kind: "OFFERING",
+      ownerId: "offering-on-demand",
+    }),
+    scheduleWith({
+      startIncrementMinutes: 60,
+      rules: [{
+        weekdays: [1, 2, 3, 4, 5, 6, 7],
+        intervals: [{ startTime: "10:00", endTime: "12:00" }],
+      }],
+    }),
+  );
+  const repository = typeormAdapter.createTypeOrmPublicScheduleAvailabilityRepository(dataSource);
+  return async (endLocalDate = "2026-07-20") => (await repository.readAvailability(
+    core.createOrganizationOperationScope(contextA),
+    {
+      serviceOfferingId: "offering-on-demand",
+      startLocalDate: "2026-07-20",
+      endLocalDate,
+      durationMinutes: 60,
+      displayTimeZone: "Asia/Seoul",
+    },
+  )).map(({ startInstant }) => startInstant);
+}
+
+test("on-demand availability omits an occupied start until capacity is released", async () => {
+  const { contextA, dataSource, requirements } = await createFixture();
+  await requirements.replace(contextA, createPolicy("offering-on-demand"), [
+    createRequirement("offering-on-demand", "bay-rule", "RESOURCE", "bay"),
+  ]);
+  const read = await readOnDemandAvailabilityFixture(contextA, dataSource);
+
+  const first = "2026-07-20T10:00:00.000Z";
+  const second = "2026-07-20T11:00:00.000Z";
+  expect(await read()).toEqual([first, second]);
+  await insertBlockingAllocation(dataSource, "occupied", "bay");
+  expect(await read()).toEqual([second]);
+  const bookings = dataSource.getRepository("ReserbaseBooking");
+  const occupied = { organizationId: "organization-a", bookingId: "occupied" };
+  await bookings.update(occupied, { status: "CANCELLED" });
+  expect(await read()).toEqual([first, second]);
+  await bookings.update(occupied, {
+    status: "HOLD",
+    holdExpiresAt: new Date("2026-07-16T00:00:01.000Z"),
+  });
+  expect(await read()).toEqual([second]);
+  await bookings.update(occupied, {
+    holdExpiresAt: new Date("2026-07-16T00:00:00.000Z"),
+  });
+  expect(await read()).toEqual([first, second]);
+});
+
+test("on-demand availability preserves an eligible pool alternative until it fills", async () => {
+  const { contextA, dataSource, requirements } = await createFixture();
+  await requirements.replace(contextA, createPolicy("offering-on-demand"), [
+    createRequirement("offering-on-demand", "tech-rule", "RESOURCE_POOL", "technicians"),
+  ]);
+  const read = await readOnDemandAvailabilityFixture(contextA, dataSource);
+  const first = "2026-07-20T10:00:00.000Z";
+  const second = "2026-07-20T11:00:00.000Z";
+  await insertBlockingAllocation(dataSource, "first-tech", "technician-a");
+  expect(await read()).toEqual([first, second]);
+  await insertBlockingAllocation(dataSource, "second-tech", "technician-b");
+  expect(await read()).toEqual([second]);
+});
+
+test("on-demand availability checks resource setup buffers against adjacent bookings", async () => {
+  const { contextA, dataSource, requirements } = await createFixture();
+  await requirements.replace(contextA, createPolicy("offering-on-demand"), [
+    createRequirement("offering-on-demand", "bay-rule", "RESOURCE", "bay"),
+  ]);
+  const schedules = typeormAdapter.createTypeOrmScheduleRepository(dataSource);
+  await schedules.replace(
+    contextA,
+    core.createScheduleOwnerReference({ kind: "RESOURCE", ownerId: "bay" }),
+    scheduleWith({ startIncrementMinutes: 60, setupBufferMinutes: 15 }),
+  );
+  const read = await readOnDemandAvailabilityFixture(contextA, dataSource);
+  expect(await read()).toHaveLength(2);
+  await insertBlockingAllocation(dataSource, "occupied", "bay");
+  expect(await read()).toEqual([]);
+});
+
+test("on-demand availability observes capacity reserved for deferred assignment", async () => {
+  const { contextA, dataSource, requirements } = await createFixture();
+  const offeringId = "offering-on-demand";
+  await requirements.replace(contextA, createPolicy(offeringId, "ASSIGN_AT_APPROVAL"), [
+    createRequirement(offeringId, "tech-rule", "RESOURCE_POOL", "technicians"),
+  ]);
+  const read = await readOnDemandAvailabilityFixture(contextA, dataSource);
+  const inventory = typeormAdapter.createTypeOrmOnDemandInventoryRepository(dataSource);
+  expect(await read()).toHaveLength(2);
+  await inventory.reserve(contextA, onDemandInput(
+    "approval",
+    [allocation("approval", "tech-rule", "RESOURCE_POOL", "technicians")],
+    "PENDING",
+  ));
+  expect(await read()).toEqual(["2026-07-20T11:00:00.000Z"]);
+});
+
+test("on-demand availability uses bounded database reads across candidate times", async () => {
+  const { contextA, dataSource, requirements } = await createFixture();
+  await requirements.replace(contextA, createPolicy("offering-on-demand"), [
+    createRequirement("offering-on-demand", "bay-rule", "RESOURCE", "bay"),
+  ]);
+  await typeormAdapter.createTypeOrmScheduleRepository(dataSource).replace(
+    contextA,
+    core.createScheduleOwnerReference({ kind: "RESOURCE", ownerId: "bay" }),
+    scheduleWith({ startIncrementMinutes: 60 }),
+  );
+  const read = await readOnDemandAvailabilityFixture(contextA, dataSource);
+  const queries = vi.spyOn(dataSource.logger, "logQuery");
+  try {
+    expect(await read()).toHaveLength(2);
+    const dailyQueryCount = queries.mock.calls.length;
+    expect(dailyQueryCount).toBeGreaterThan(0);
+    queries.mockClear();
+    expect(await read("2026-07-26")).toHaveLength(14);
+    expect(queries.mock.calls.length).toBe(dailyQueryCount);
+    expect(queries.mock.calls.some(([query]) => /\bINSERT\b|FOR UPDATE/i.test(query))).toBe(false);
+  } finally {
+    queries.mockRestore();
+  }
+});
 
 function failFirstEligibilityRead(dataSource: DataSource) {
   const originalCreateQueryRunner = dataSource.createQueryRunner.bind(dataSource);

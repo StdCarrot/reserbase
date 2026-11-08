@@ -92,7 +92,9 @@ Do not copy the `x-example-role` adapters from the browser examples into a deplo
 
 ## 5. Compose public operations
 
-Build persistence-backed services for every public operation family, flatten them with `createCoreOperationServices`, and wrap them with `createAuthorizedCoreOperationServices`. The authorization service must use trusted request context and current persistence state.
+For a host that owns identity and catalog management, the booking host provides availability, booking creation, and cancellation. [Embed the Customer Booking API](./booking-host.md).
+
+For the full public API, build persistence-backed services for every public operation family, flatten them with `createCoreOperationServices`, and wrap them with `createAuthorizedCoreOperationServices`. The authorization service must use trusted request context and current persistence state.
 
 The public operation families cover:
 

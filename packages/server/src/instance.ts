@@ -4,6 +4,7 @@ import {
   type ReserbaseServerConfig,
   type ResolvedReserbaseServerConfig,
 } from "./config.js";
+import type { ProbeResult } from "@reserbase/core";
 import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
 import type { PublicMountPaths } from "./public-mount-paths.js";
 import type { ExtensionRegistry } from "./extensions/extension-registry.js";
@@ -66,6 +67,8 @@ const DAV_METHODS = new Set([
   "DELETE",
 ]);
 const HEALTH_ALLOW = "GET, HEAD, OPTIONS";
+const PROBE_HEADERS = { "cache-control": "no-store" };
+const READINESS_DEADLINE_MILLISECONDS = 2_000;
 const INVALID_INITIALIZER_RESULT =
   "The Reserbase DataSource initializer must resolve the configured initialized DataSource";
 const EMPTY_DAV_MULTISTATUS = '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -76,6 +79,80 @@ function jsonResponse(value: unknown, init?: ResponseInit) {
   headers.set("content-type", "application/json; charset=utf-8");
 
   return new Response(JSON.stringify(value), { ...init, headers });
+}
+
+function failedReadiness(errorCode: string): ProbeResult {
+  return {
+    components: [{
+      name: "readiness",
+      status: "unavailable",
+      errorCode,
+    }],
+  };
+}
+
+function createReadinessCheck(
+  core: ResolvedReserbaseServerConfig<ReserbaseDataSource>["core"],
+) {
+  let inFlight: Promise<ProbeResult> | undefined;
+  return () => {
+    if (inFlight !== undefined) return inFlight;
+
+    const controller = new AbortController();
+    let resolve!: (result: ProbeResult) => void;
+    const promise = new Promise<ProbeResult>((complete) => { resolve = complete; });
+    inFlight = promise;
+    const timer = setTimeout(() => {
+      resolve(failedReadiness("READINESS_CHECK_TIMEOUT"));
+      controller.abort();
+    }, READINESS_DEADLINE_MILLISECONDS);
+
+    // Keep sharing the timeout result while an uncooperative probe is active.
+    void core.readiness(controller.signal).then(
+      resolve,
+      () => resolve(failedReadiness("READINESS_CHECK_FAILED")),
+    ).finally(() => {
+      clearTimeout(timer);
+      inFlight = undefined;
+    });
+
+    return promise;
+  };
+}
+
+async function operationalProbeResponse(
+  request: Request,
+  checkReadiness?: () => Promise<ProbeResult>,
+) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: { ...PROBE_HEADERS, allow: HEALTH_ALLOW },
+    });
+  }
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return jsonResponse({ code: "METHOD_NOT_ALLOWED" }, {
+      status: 405,
+      headers: { ...PROBE_HEADERS, allow: HEALTH_ALLOW },
+    });
+  }
+
+  const result = checkReadiness !== undefined
+    ? await checkReadiness()
+    : { components: [{ name: "process", status: "available" }] };
+  const status = result.components.some((component) => (
+    component.status === "unavailable"
+  )) ? 503 : 200;
+  if (request.method === "HEAD") {
+    return new Response(null, {
+      status,
+      headers: {
+        ...PROBE_HEADERS,
+        "content-type": "application/json; charset=utf-8",
+      },
+    });
+  }
+  return jsonResponse(result, { status, headers: PROBE_HEADERS });
 }
 
 function isDavPath(pathname: string, caldavPath: string) {
@@ -96,6 +173,18 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
   suppliedConfig: ReserbaseServerConfig<TDataSource>,
 ): ReserbaseServerInstance<TDataSource> {
   const config = resolveReserbaseServerConfig(suppliedConfig);
+  const checkReadiness = createReadinessCheck(config.core);
+  const { apiPath } = config.publicMountPaths;
+  const livenessPaths = new Set([
+    "/api/reserbase/health/live",
+    "/api/reserbase/liveness",
+    `${apiPath}/liveness`,
+  ]);
+  const readinessPaths = new Set([
+    "/api/reserbase/health/ready",
+    "/api/reserbase/readiness",
+    `${apiPath}/readiness`,
+  ]);
   const decorate = config.decorateResponse ?? ((response: Response) => response);
   const initializeDataSource = async () => {
     if (
@@ -257,6 +346,13 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     ...(jobExecution === undefined ? {} : { jobExecution }),
     async handle(request: Request) {
       const pathname = new URL(request.url).pathname;
+      if (livenessPaths.has(pathname)) {
+        return decorate(await operationalProbeResponse(request));
+      }
+      if (readinessPaths.has(pathname)) {
+        return decorate(await operationalProbeResponse(request, checkReadiness));
+      }
+
       const isDavRequest = isDavPath(
         pathname,
         config.publicMountPaths.caldavPath,

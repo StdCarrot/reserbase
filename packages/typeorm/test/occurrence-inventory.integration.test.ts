@@ -446,6 +446,135 @@ function immediateRetryOptions(delays: number[]): RetryOptions {
 }
 
 describe("TypeORM fixed-occurrence inventory", () => {
+  test("availability exposes only bookable stored occurrences across a repeated local hour", async () => {
+    const { contextA, dataSource } = await createFixture();
+    const firstStart = "2026-11-01T05:30:00.000Z";
+    const secondStart = "2026-11-01T06:30:00.000Z";
+    const firstEnd = "2026-11-01T06:30:00.000Z";
+    const secondEnd = "2026-11-01T07:30:00.000Z";
+    for (const [id, startInstant, endInstant, overrides] of [
+      ["first", firstStart, firstEnd, { reservedQuantity: 2 }],
+      ["second", secondStart, secondEnd, {
+        capacityState: "UNLIMITED", capacity: null, reservedQuantity: null,
+      }],
+      ["closed", "2026-11-01T08:00:00.000Z", "2026-11-01T09:00:00.000Z", {
+        state: "CLOSED",
+      }],
+      ["full", "2026-11-01T09:00:00.000Z", "2026-11-01T10:00:00.000Z", {
+        reservedQuantity: 3,
+      }],
+      ["short", "2026-11-01T10:00:00.000Z", "2026-11-01T10:30:00.000Z", {}],
+      ["previous-day", "2026-11-01T03:30:00.000Z", "2026-11-01T04:30:00.000Z", {}],
+      ["foreign", "2026-11-01T11:00:00.000Z", "2026-11-01T12:00:00.000Z", {
+        organizationId: "organization-b",
+      }],
+    ] as const) {
+      await insertOccurrence(dataSource, occurrenceValue(id, {
+        startInstant,
+        endInstant,
+        ...overrides,
+      }));
+    }
+
+    const availability = typeormAdapter
+      .createTypeOrmPublicScheduleAvailabilityRepository(dataSource);
+    const slots = await availability.readAvailability(
+      core.createOrganizationOperationScope(contextA),
+      {
+        serviceOfferingId: "offering-fixed",
+        startLocalDate: "2026-11-01",
+        endLocalDate: "2026-11-01",
+        durationMinutes: 60,
+        displayTimeZone: "America/Los_Angeles",
+      },
+    );
+    expect(slots).toHaveLength(2);
+    expect(slots).toEqual([
+      {
+        occurrenceId: "first",
+        startInstant: firstStart,
+        endInstant: firstEnd,
+        allocationStartInstant: firstStart,
+        allocationEndInstant: firstEnd,
+        displayTimeZone: "America/Los_Angeles",
+      },
+      {
+        occurrenceId: "second",
+        startInstant: secondStart,
+        endInstant: secondEnd,
+        allocationStartInstant: secondStart,
+        allocationEndInstant: secondEnd,
+        displayTimeZone: "America/Los_Angeles",
+      },
+    ]);
+  });
+
+  test("co-timed occurrences can be selected by ID and reserved independently", async () => {
+    const { contextA, dataSource, inventory } = await createFixture();
+    const first = await insertOccurrence(dataSource, occurrenceValue("a", { capacity: 1 }));
+    await insertOccurrence(dataSource, occurrenceValue("b", { capacity: 1 }));
+    const availability = typeormAdapter
+      .createTypeOrmPublicScheduleAvailabilityRepository(dataSource);
+    const readAvailability = () => availability.readAvailability(
+      core.createOrganizationOperationScope(contextA),
+      {
+        serviceOfferingId: "offering-fixed",
+        startLocalDate: "2026-07-20",
+        endLocalDate: "2026-07-20",
+        durationMinutes: 60,
+      },
+    );
+    const slots = await readAvailability();
+    expect(slots).toMatchObject([
+      { occurrenceId: "a", startInstant: first.startInstant, displayTimeZone: "UTC" },
+      { occurrenceId: "b", startInstant: first.startInstant, displayTimeZone: "UTC" },
+    ]);
+    await inventory.reserve(contextA, createReservation(reservationValue(
+      "booking-a", { ...first, occurrenceId: slots[0]!.occurrenceId! },
+    )));
+    expect(await readAvailability()).toMatchObject([{ occurrenceId: "b" }]);
+  });
+
+  test("availability includes occurrences exactly on the lead time and horizon boundaries", async () => {
+    const { contextA, dataSource, schedules } = await createFixture();
+    await schedules.replace(
+      contextA,
+      core.createScheduleOwnerReference({
+        kind: "OFFERING",
+        ownerId: "offering-fixed",
+      }),
+      offeringSchedule(600, 720),
+    );
+    for (const [id, start, end] of [
+      ["before", "09:59", "10:29"],
+      ["earliest", "10:00", "10:30"],
+      ["latest", "12:00", "12:30"],
+      ["after", "12:01", "12:31"],
+    ] as const) {
+      await insertOccurrence(dataSource, occurrenceValue(id, {
+        startInstant: `2026-07-16T${start}:00.000Z`,
+        endInstant: `2026-07-16T${end}:00.000Z`,
+      }));
+    }
+
+    const availability = typeormAdapter
+      .createTypeOrmPublicScheduleAvailabilityRepository(dataSource);
+    const slots = await availability.readAvailability(
+      core.createOrganizationOperationScope(contextA),
+      {
+        serviceOfferingId: "offering-fixed",
+        startLocalDate: "2026-07-16",
+        endLocalDate: "2026-07-16",
+        durationMinutes: 30,
+        displayTimeZone: "UTC",
+      },
+    );
+    expect(slots.map(({ startInstant }) => startInstant)).toEqual([
+      "2026-07-16T10:00:00.000Z",
+      "2026-07-16T12:00:00.000Z",
+    ]);
+  });
+
   test("exports immutable authenticated occurrence and operation contracts", () => {
     expect(typeof coreApi.createOccurrence).toBe("function");
     expect(typeof coreApi.createOccurrenceReservationInput).toBe("function");

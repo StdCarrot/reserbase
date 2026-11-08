@@ -102,4 +102,30 @@ describe("Next.js public mount composition", () => {
       "https://example.test/host/bookings/v2/offerings",
     ))).resolves.toMatchObject({ status: 404 });
   });
+
+  test("serves operational probes through the custom API mount without initialization", async () => {
+    const initializeDataSource = vi.fn(async () => {
+      throw new Error("unexpected initialization");
+    });
+    const server = createReserbaseServer({
+      core: createCoreInstance(),
+      dataSource: { isInitialized: false },
+      initializeDataSource,
+      publicMountPaths: createPublicMountPaths({ apiPath: "/host/bookings/v2" }),
+    });
+    const next = createNextReserbase({ server });
+    const base = "https://example.test/host/bookings/v2";
+    const live = await next.GET(new Request(`${base}/liveness`));
+    const ready = await next.GET(new Request(`${base}/readiness`));
+
+    expect(live.status).toBe(200);
+    await expect(live.json()).resolves.toEqual({
+      components: [{ name: "process", status: "available" }],
+    });
+    expect(ready.status).toBe(200);
+    await expect(ready.json()).resolves.toEqual({
+      components: [{ name: "database", status: "available" }],
+    });
+    expect(initializeDataSource).not.toHaveBeenCalled();
+  });
 });

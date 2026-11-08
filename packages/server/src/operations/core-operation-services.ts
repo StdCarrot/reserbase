@@ -1,19 +1,14 @@
 import {
-  createApplicationResult,
-  requireOrganizationContext,
   type ApplicationResult,
   type ReserbaseRequestContext,
 } from "@reserbase/core";
 
 import {
-  CORE_OPERATION_CATALOG,
   CORE_OPERATION_IDS,
   type CoreOperationId,
 } from "./core-operation-catalog.js";
-import {
-  isOneTimeSecretIssuance,
-  type OneTimeSecretIssuance,
-} from "./one-time-secret-result.js";
+import type { OneTimeSecretIssuance } from "./one-time-secret-result.js";
+import { bindAuthorizedCoreOperation } from "./bind-authorized-core-operation.js";
 import type {
   PublicAuthorizationService,
   PublicAuthorizationTarget,
@@ -367,58 +362,14 @@ export function createAuthorizedCoreOperationServices(config: Readonly<{
     throw new TypeError("Authorized core operation services are invalid.");
   }
 
-  const definitions = new Map(CORE_OPERATION_CATALOG.map((definition) => (
-    [definition.operationId, definition]
-  )));
-  const entries = CORE_OPERATION_IDS.map((operationId) => {
-    const definition = definitions.get(operationId);
-    if (definition === undefined) {
-      throw new TypeError(`Core operation ${operationId} is not defined.`);
-    }
-    const handler = config.services[operationId] as unknown as (
-      context: unknown,
-      ...arguments_: readonly unknown[]
-    ) => Promise<PublicOperationResult>;
-    const authorized: AuthorizedPublicOperationHandler<
-      PublicOperationResult
-    > = async (invocation) => {
-      if (
-        typeof invocation !== "object"
-        || invocation === null
-        || (
-          invocation.arguments !== undefined
-          && !Array.isArray(invocation.arguments)
-        )
-      ) {
-        throw new TypeError("Public operation invocation is invalid.");
-      }
-      const scope = await config.authorization.authorize(
-        invocation.context,
-        definition,
-        invocation.target,
-      );
-      const serviceContext = scope.kind === "SYSTEM"
-        ? scope
-        : requireOrganizationContext(invocation.context);
-      const arguments_ = Object.freeze([...(invocation.arguments ?? [])]);
-      const result = await handler(serviceContext, ...arguments_);
-      if (definition.resultPolicy === "ONE_TIME_SECRET") {
-        if (!isOneTimeSecretIssuance(result)) {
-          throw new TypeError(
-            `${operationId} must return its ONE_TIME_SECRET result policy.`,
-          );
-        }
-        return result;
-      }
-      if (isOneTimeSecretIssuance(result)) {
-        throw new TypeError(
-          `${operationId} must return its APPLICATION result policy.`,
-        );
-      }
-      return createApplicationResult(result);
-    };
-    return [operationId, authorized] as const;
-  });
+  const entries = CORE_OPERATION_IDS.map((operationId) => [
+    operationId,
+    bindAuthorizedCoreOperation<PublicOperationResult>(
+      config.authorization,
+      operationId,
+      config.services[operationId],
+    ),
+  ] as const);
 
   return Object.freeze(Object.fromEntries(entries)) as AuthorizedCoreOperationServices;
 }

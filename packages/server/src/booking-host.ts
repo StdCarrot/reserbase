@@ -1,0 +1,120 @@
+import type { ReserbaseInstance } from "@reserbase/core";
+import {
+  createTypeOrmPublicAuthorizationStateRepository,
+  createTypeOrmPublicScheduleAvailabilityRepository,
+  createTypeOrmRateLimitRepository,
+} from "@reserbase/typeorm";
+import type { DataSource } from "typeorm";
+
+import { createPublicAuthorizationService } from "./authorization/authorization-service.js";
+import { createBookingService } from "./bookings/booking-service.js";
+import { CORE_ROUTES } from "./http/core-routes.js";
+import { createCoreOpenApiDocument, type OpenApiDocument } from "./http/openapi.js";
+import { resolveRateLimitConfig, type RateLimitConfig } from "./http/rate-limit.js";
+import { createRestRouter, resolveCorsConfig, type CorsConfig } from "./http/rest-router.js";
+import { bindAuthorizedCoreOperation } from "./operations/bind-authorized-core-operation.js";
+import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
+import { operationResult, organizationScope } from "./operations/operation-service-support.js";
+import type { AvailabilityService } from "./operations/schedule-availability-service.js";
+import { createPublicMountPaths, type PublicMountPaths } from "./public-mount-paths.js";
+
+export interface ReserbaseBookingHostConfig {
+  readonly dataSource: DataSource;
+  readonly resolveRequestContext: ReserbaseInstance["resolveRequestContext"];
+  readonly publicMountPaths?: Partial<PublicMountPaths>;
+  readonly initializeDataSource?: () => Promise<DataSource>;
+  readonly cors?: CorsConfig;
+  readonly rateLimit?: RateLimitConfig;
+}
+
+export interface ReserbaseBookingHost {
+  readonly kind: "booking";
+  readonly dataSource: DataSource;
+  readonly publicMountPaths: PublicMountPaths;
+  readonly openApiDocument: OpenApiDocument;
+  handle(request: Request): Promise<Response>;
+}
+
+type BookingHostOperationId = "availability.read" | "booking.create" | "booking.cancel";
+type BookingHostOperations = Pick<AuthorizedCoreOperationServices, BookingHostOperationId>;
+
+export function createReserbaseBookingHost(
+  config: ReserbaseBookingHostConfig,
+): ReserbaseBookingHost {
+  if (typeof config !== "object" || config === null) {
+    throw new TypeError("Reserbase booking host configuration is invalid.");
+  }
+  const { dataSource, initializeDataSource, resolveRequestContext } = config;
+  if (
+    typeof resolveRequestContext !== "function"
+    || typeof dataSource?.isInitialized !== "boolean"
+    || (initializeDataSource !== undefined && typeof initializeDataSource !== "function")
+  ) {
+    throw new TypeError("Reserbase booking host configuration is invalid.");
+  }
+
+  const publicMountPaths = createPublicMountPaths(config.publicMountPaths);
+  const rateLimit = resolveRateLimitConfig(config.rateLimit);
+  let initializing: Promise<void> | undefined;
+  async function ensureInitialized() {
+    if (initializing !== undefined) return initializing;
+    if (dataSource.isInitialized) return;
+    if (initializeDataSource === undefined) {
+      throw new TypeError("The booking host requires an initialized DataSource.");
+    }
+    const attempt = Promise.resolve().then(async () => {
+      if (await initializeDataSource() !== dataSource || !dataSource.isInitialized) {
+        throw new TypeError("The booking host initializer must resolve its initialized DataSource.");
+      }
+    });
+    initializing = attempt;
+    try {
+      await attempt;
+    } finally {
+      initializing = undefined;
+    }
+  }
+
+  let bound: BookingHostOperations | undefined;
+  function resolveOperations(): BookingHostOperations {
+    if (bound !== undefined) return bound;
+    const authorization = createPublicAuthorizationService({
+      state: createTypeOrmPublicAuthorizationStateRepository(dataSource),
+    });
+    const availability = createTypeOrmPublicScheduleAvailabilityRepository(dataSource);
+    const readAvailability: AvailabilityService["read"] = async (context, query) => (
+      operationResult("VALUE", await availability.readAvailability(organizationScope(context), query))
+    );
+    const booking = createBookingService({ dataSource });
+    bound = Object.freeze({
+      "availability.read": bindAuthorizedCoreOperation(authorization, "availability.read", readAvailability),
+      "booking.create": bindAuthorizedCoreOperation(authorization, "booking.create", booking.createPublic),
+      "booking.cancel": bindAuthorizedCoreOperation(authorization, "booking.cancel", booking.cancelPublic),
+    });
+    return bound;
+  }
+
+  const operations: BookingHostOperations = Object.freeze({
+    "availability.read": (invocation) => resolveOperations()["availability.read"](invocation),
+    "booking.create": (invocation) => resolveOperations()["booking.create"](invocation),
+    "booking.cancel": (invocation) => resolveOperations()["booking.cancel"](invocation),
+  });
+  const routes = CORE_ROUTES.filter((route) => Object.hasOwn(operations, route.operationId));
+  const router = createRestRouter({
+    core: { resolveRequestContext },
+    operations,
+    publicMountPaths,
+    cors: resolveCorsConfig(config.cors),
+    rateLimit: { ...rateLimit, store: rateLimit.store ?? createTypeOrmRateLimitRepository(dataSource) },
+    initializeDataSource: ensureInitialized,
+  });
+  return Object.freeze({
+    kind: "booking",
+    dataSource,
+    publicMountPaths,
+    openApiDocument: createCoreOpenApiDocument({ routes, apiPath: publicMountPaths.apiPath }),
+    async handle(request: Request) {
+      return await router.handle(request) ?? Response.json({ code: "NOT_FOUND" }, { status: 404 });
+    },
+  });
+}

@@ -1,3 +1,4 @@
+import type { ReserbaseBookingHost } from "@reserbase/server/booking-host";
 import type {
   PublicMountPaths,
   ReserbaseDataSource,
@@ -36,20 +37,43 @@ export interface NextReserbaseInstance<
   isApiRequest(request: Request): boolean;
 }
 
+export interface NextBookingHostConfig {
+  readonly server: ReserbaseBookingHost;
+  readonly requestContext?: NextRequestContextConfig;
+}
+
+export interface NextBookingHostInstance extends Omit<
+  NextReserbaseInstance,
+  "server" | "authRouteHandlers"
+> {
+  readonly server: ReserbaseBookingHost;
+  readonly authRouteHandlers?: never;
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function isBookingHost(
+  server: ReserbaseServerInstance | ReserbaseBookingHost,
+): server is ReserbaseBookingHost {
+  return "kind" in server && server.kind === "booking";
 }
 
 export function createNextReserbase<
   TDataSource extends ReserbaseDataSource,
 >(
   config: NextReserbaseConfig<TDataSource>,
-): NextReserbaseInstance<TDataSource> {
+): NextReserbaseInstance<TDataSource>;
+export function createNextReserbase(
+  config: NextBookingHostConfig,
+): NextBookingHostInstance;
+export function createNextReserbase(
+  config: NextReserbaseConfig | NextBookingHostConfig,
+): NextReserbaseInstance | NextBookingHostInstance {
   if (
     !isObject(config)
     || !isObject(config.server)
-    || !isObject(config.server.config)
-    || !isObject(config.server.core)
     || !isObject(config.server.dataSource)
     || !isObject(config.server.publicMountPaths)
     || typeof config.server.dataSource.isInitialized !== "boolean"
@@ -59,25 +83,37 @@ export function createNextReserbase<
   }
 
   const server = config.server;
+  const isFullServer = !isBookingHost(server);
+  if (isFullServer
+    ? !isObject(server.config) || !isObject(server.core)
+    : !isObject(server.openApiDocument)
+  ) {
+    throw new TypeError("Next.js Reserbase configuration is invalid");
+  }
   const handlers = createNextRouteHandlers({
     server,
     ...(config.requestContext === undefined
       ? {}
       : { requestContext: config.requestContext }),
   });
-  const authRouteHandlers = server.authRoutes === undefined
+  const authRouteHandlers = !isFullServer || server.authRoutes === undefined
     ? undefined
     : createNextAuthRouteHandlers(server);
 
-  return Object.freeze({
-    server,
+  const routes = {
     publicMountPaths: server.publicMountPaths,
     ...handlers,
-    ...(authRouteHandlers === undefined ? {} : { authRouteHandlers }),
     isApiRequest(request: Request) {
       const pathname = new URL(request.url).pathname;
       const apiPath = server.publicMountPaths.apiPath;
       return pathname === apiPath || pathname.startsWith(`${apiPath}/`);
     },
-  });
+  };
+  return isFullServer
+    ? Object.freeze({
+      ...routes,
+      server,
+      ...(authRouteHandlers === undefined ? {} : { authRouteHandlers }),
+    })
+    : Object.freeze({ ...routes, server });
 }

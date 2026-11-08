@@ -146,7 +146,9 @@ The host owns three inputs in this composition:
 - `authorizedOperations` connects the exported server services to TypeORM repositories and applies current-state authorization.
 - the probes report database health and migration readiness.
 
-The current source snapshot requires manual operation composition. Build the complete registry with `createCoreOperationServices` and wrap it with `createAuthorizedCoreOperationServices`. Follow [Compose public operations](./building-a-reservation-product.md#5-compose-public-operations) for that boundary. Do not use request headers or an all-permissions fixture as deployed authentication.
+This guide uses the full server so the host can manage the catalog through public operations. If your host already manages its catalog, use the smaller integration. [Embed the Customer Booking API](./booking-host.md).
+
+Build the complete registry with `createCoreOperationServices` and wrap it with `createAuthorizedCoreOperationServices`. Follow [Compose public operations](./building-a-reservation-product.md#5-compose-public-operations) for that boundary. Do not use request headers or an all-permissions fixture as deployed authentication.
 
 ## 5. Mount the API
 

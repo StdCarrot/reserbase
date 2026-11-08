@@ -48,12 +48,17 @@ import {
   scheduleRuleEntityName,
   type ScheduleRuleRecord,
 } from "../entities/schedule-rule.js";
-import { serviceOfferingEntityName } from "../entities/service-offering.js";
+import {
+  serviceOfferingEntityName,
+  type ServiceOfferingRecord,
+} from "../entities/service-offering.js";
 import {
   waitlistEntryEntityName,
   type WaitlistEntryRecord,
 } from "../entities/waitlist-entry.js";
 import { readDatabaseTime } from "./database-time.js";
+import { readFixedOccurrenceAvailability } from "./fixed-occurrence-availability.js";
+import { filterConfiguredAvailability } from "./resource-allocation.js";
 import {
   normalizeForeignKeyFailure,
   tenantRecordNotFound,
@@ -355,7 +360,8 @@ async function requireActiveOffering(
   scopeNodeId?: string,
 ) {
   const offering = await manager.getRepository(serviceOfferingEntityName)
-    .findOneBy({ organizationId: ownerOrganizationId, serviceOfferingId });
+    .findOneBy({ organizationId: ownerOrganizationId, serviceOfferingId }) as
+      ServiceOfferingRecord | null;
   if (
     offering === null
     || offering.state !== "ACTIVE"
@@ -389,21 +395,35 @@ export function createTypeOrmPublicScheduleAvailabilityRepository(
       input: Parameters<PublicScheduleAvailabilityRepository["readAvailability"]>[1],
     ) {
       const ownerOrganizationId = organizationId(scope);
-      return runDatabaseOperation(dataSource, async () => {
-        await requireActiveOffering(
-          dataSource.manager,
+      const isolation = dataSource.options.type === "postgres"
+        || dataSource.options.type === "mysql"
+        ? "REPEATABLE READ"
+        : undefined;
+      return runInTransaction(dataSource, async (manager) => {
+        const offering = await requireActiveOffering(
+          manager,
           ownerOrganizationId,
           requireIdentifier(input.serviceOfferingId),
         );
-        const schedule = await findSchedule(dataSource.manager, ownerOrganizationId, {
+        if (offering.inventoryMode === "FIXED_OCCURRENCE") {
+          return readFixedOccurrenceAvailability(
+            manager,
+            ownerOrganizationId,
+            offering.serviceOfferingId,
+            offering.scopeNodeId,
+            input,
+            await readDatabaseTime(manager),
+          );
+        }
+        const schedule = await findSchedule(manager, ownerOrganizationId, {
           kind: "OFFERING",
           ownerId: input.serviceOfferingId,
         } as ScheduleOwnerReference);
         if (schedule === null) {
           return Object.freeze([]);
         }
-        const now = await readDatabaseTime(dataSource.manager);
-        return calculateScheduleAvailability({
+        const now = await readDatabaseTime(manager);
+        const slots = calculateScheduleAvailability({
           schedule,
           startLocalDate: input.startLocalDate,
           endLocalDate: input.endLocalDate,
@@ -411,7 +431,15 @@ export function createTypeOrmPublicScheduleAvailabilityRepository(
           nowInstant: now.toISOString(),
           displayTimeZone: input.displayTimeZone,
         });
-      });
+        return filterConfiguredAvailability(
+          manager,
+          ownerOrganizationId,
+          offering.serviceOfferingId,
+          offering.scopeNodeId,
+          slots,
+          now,
+        );
+      }, isolation);
     },
   });
 }

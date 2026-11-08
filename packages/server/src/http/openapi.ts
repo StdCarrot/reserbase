@@ -202,7 +202,39 @@ function issuanceResponse(definition: PublicOperationDefinition) {
   };
 }
 
-function successResponse(definition: PublicOperationDefinition) {
+const bookingAvailabilitySlotSchema = {
+  type: "object",
+  required: [
+    "startInstant", "endInstant", "allocationStartInstant",
+    "allocationEndInstant", "displayTimeZone",
+  ],
+  properties: {
+    startInstant: { type: "string", format: "date-time" },
+    endInstant: { type: "string", format: "date-time" },
+    allocationStartInstant: { type: "string", format: "date-time" },
+    allocationEndInstant: { type: "string", format: "date-time" },
+    displayTimeZone: { type: "string" },
+    occurrenceId: {
+      type: "string",
+      description: "Present for a published fixed occurrence.",
+    },
+  },
+};
+
+function successResponse(
+  definition: PublicOperationDefinition,
+  bookingHost: boolean,
+) {
+  if (bookingHost && definition.operationId === "availability.read") {
+    return {
+      description: "Available candidate starts and published fixed occurrences.",
+      content: {
+        "application/json": {
+          schema: { type: "array", items: bookingAvailabilitySlotSchema },
+        },
+      },
+    };
+  }
   if (definition.resultPolicy === "ONE_TIME_SECRET") {
     return issuanceResponse(definition);
   }
@@ -222,6 +254,7 @@ function successResponse(definition: PublicOperationDefinition) {
 function operationObject(
   route: CoreRouteDefinition,
   definition: PublicOperationDefinition,
+  bookingHost: boolean,
 ) {
   const parameters = [
     ...pathParameters(route.path).map((name) => parameter(
@@ -233,10 +266,10 @@ function operationObject(
     ...route.queryKeys.map((name) => parameter(
       name,
       "query",
-      false,
+      bookingHost && definition.operationId === "availability.read" && name !== "displayTimeZone",
       publicFieldSchema(name),
     )),
-    ...(definition.organizationContextRequired
+    ...(definition.organizationContextRequired && !bookingHost
       ? [parameter(
           "X-Organization-Id",
           "header",
@@ -268,7 +301,7 @@ function operationObject(
           },
         }),
     responses: {
-      [successStatus(definition)]: successResponse(definition),
+      [successStatus(definition)]: successResponse(definition, bookingHost),
       default: {
         description: "A stable public API error.",
         content: {
@@ -289,15 +322,24 @@ function operationObject(
   };
 }
 
-export function createCoreOpenApiDocument(): OpenApiDocument {
+export function createCoreOpenApiDocument(
+  selection?: Readonly<{
+    routes: readonly CoreRouteDefinition[];
+    apiPath: string;
+  }>,
+): OpenApiDocument {
   const definitions = new Map(CORE_OPERATION_CATALOG.map((definition) => (
     [definition.operationId, definition]
   )));
   const paths: Record<string, Record<string, unknown>> = {};
-  for (const route of CORE_ROUTES) {
+  const permissionIds = new Set<string>();
+  for (const route of selection?.routes ?? CORE_ROUTES) {
     const definition = definitions.get(route.operationId);
     if (definition === undefined) {
       throw new TypeError("The core OpenAPI operation catalog is incomplete.");
+    }
+    for (const alternative of definition.authorization.alternatives) {
+      for (const permissionId of alternative.permissionIds) permissionIds.add(permissionId);
     }
     const path = openApiPath(route.path);
     const item = paths[path] ?? {};
@@ -305,7 +347,7 @@ export function createCoreOpenApiDocument(): OpenApiDocument {
     if (Object.hasOwn(item, method)) {
       throw new TypeError("The core OpenAPI route table has a collision.");
     }
-    item[method] = operationObject(route, definition);
+    item[method] = operationObject(route, definition, selection !== undefined);
     paths[path] = item;
   }
   return deepFreeze({
@@ -314,13 +356,14 @@ export function createCoreOpenApiDocument(): OpenApiDocument {
       title: "Reserbase Public API",
       version: "1.0.0",
     },
+    ...(selection === undefined ? {} : { servers: [{ url: selection.apiPath }] }),
     paths,
     components: {
       securitySchemes: {
         bearerAuth: {
           type: "http",
           scheme: "bearer",
-          bearerFormat: "JWT",
+          ...(selection === undefined ? { bearerFormat: "JWT" } : {}),
         },
       },
       schemas: {
@@ -337,7 +380,9 @@ export function createCoreOpenApiDocument(): OpenApiDocument {
         },
       },
     },
-    "x-reserbase-permissions": [...CORE_PUBLIC_PERMISSION_IDS].sort(),
+    "x-reserbase-permissions": [
+      ...(selection === undefined ? CORE_PUBLIC_PERMISSION_IDS : permissionIds),
+    ].sort(),
   });
 }
 

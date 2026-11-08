@@ -24,6 +24,7 @@ import {
 } from "@reserbase/server";
 
 import {
+  checkReferenceDatabaseReadiness,
   getReferenceDataSource,
   initializeReferenceDataSource,
 } from "./data-source.js";
@@ -189,17 +190,7 @@ function createReferenceReserbase() {
       },
     },
     readinessProbe: {
-      async check() {
-        return dataSource.isInitialized
-          ? available("reference-database")
-          : {
-              components: [{
-                name: "reference-database",
-                status: "unavailable",
-                errorCode: "DATABASE_NOT_INITIALIZED",
-              }],
-            };
-      },
+      check: checkReferenceDatabaseReadiness,
     },
   } satisfies ReserbaseConfig);
   const core = createReserbase(coreConfig);

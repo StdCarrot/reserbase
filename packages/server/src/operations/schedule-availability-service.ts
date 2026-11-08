@@ -24,7 +24,7 @@ export interface AvailabilityReadQuery {
   readonly startLocalDate: string;
   readonly endLocalDate: string;
   readonly durationMinutes: number;
-  readonly displayTimeZone: string;
+  readonly displayTimeZone?: string;
 }
 
 export interface ScheduleService {

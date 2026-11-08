@@ -1,0 +1,388 @@
+import {
+  createOfferingAssignmentPolicy,
+  createOrganizationOperationScope,
+  createResourceRequirement,
+  createSchedule,
+  createScheduleOwnerReference,
+  requireOrganizationContext,
+  type AvailabilitySlot,
+} from "@reserbase/core";
+import {
+  createDatabaseNamespace,
+  createReserbaseDataSourceConfiguration,
+  createTypeOrmPublicOccurrenceRepository,
+  createTypeOrmResourceRequirementRepository,
+  createTypeOrmScheduleRepository,
+  createTypeOrmTenancyRepositories,
+  readDatabaseTime,
+} from "@reserbase/typeorm";
+import { DataSource } from "typeorm";
+import { expect, test } from "vitest";
+
+import { createReserbaseBookingHost } from "../src/booking-host.js";
+
+const organizationId = "host-org";
+const customerId = "host-customer";
+const permissions = ["reserbase.catalog.read", "reserbase.booking.create"];
+const restrictedCustomer = { kind: "principal", principalId: "restricted-customer" } as const;
+const customer = { kind: "principal", principalId: customerId } as const;
+const identity = {
+  organizationId,
+  principal: customer,
+  permissions: permissions.map((permissionId) => ({ permissionId })),
+};
+const environment = { requestId: "host-test", locale: "en", timeZone: "UTC" };
+
+async function seedBookingInventory(dataSource: DataSource) {
+  const tenancy = createTypeOrmTenancyRepositories(dataSource);
+  const context = requireOrganizationContext({ ...identity, ...environment });
+  await dataSource.getRepository("ReserbasePrincipal").insert([customer, restrictedCustomer]);
+  await tenancy.systemOrganizations.insert({
+    organizationId,
+    state: "ACTIVE",
+    displayName: "Host",
+  });
+  await tenancy.systemOrganizations.insert({
+    organizationId: "another-org",
+    state: "ACTIVE",
+    displayName: "Separate organization",
+  });
+  await tenancy.scopeHierarchy.createScope(context, {
+    scopeNodeId: "location",
+    parentScopeNodeId: null,
+    kind: "LOCATION",
+    displayName: "Site",
+    state: "ACTIVE",
+  });
+  await tenancy.memberships.insert(context, {
+    membershipId: "membership",
+    principalId: customerId,
+    assignedScopeNodeIds: [],
+    permissionIds: permissions,
+    roles: ["ORG_ADMIN"],
+    state: "ACTIVE",
+  });
+  await tenancy.memberships.insert(context, {
+    membershipId: "restricted-membership",
+    principalId: restrictedCustomer.principalId,
+    assignedScopeNodeIds: [],
+    permissionIds: ["reserbase.catalog.read"],
+    roles: ["CUSTOMER"],
+    state: "ACTIVE",
+  });
+  await tenancy.services.insert(context, {
+    serviceId: "service",
+    displayName: "Room",
+    state: "ACTIVE",
+  });
+  await tenancy.serviceOfferings.insert(context, {
+    serviceOfferingId: "offering",
+    scopeNodeId: "location",
+    serviceId: "service",
+    displayName: "Room",
+    inventoryMode: "ON_DEMAND",
+    ownership: { kind: "ORGANIZATION" },
+    priceDefinition: null,
+    visibility: "ORGANIZATION",
+    state: "ACTIVE",
+  });
+  await tenancy.resources.insert(context, {
+    resourceId: "room",
+    primaryScopeNodeId: "location",
+    additionalScopeNodeIds: [],
+    displayName: "Room",
+    capacity: { state: "VALUE", value: 1 },
+    ownership: { kind: "ORGANIZATION" },
+    state: "ACTIVE",
+  });
+  const schedule = createSchedule({
+    timeZone: "UTC",
+    rules: [{
+      weekdays: [1, 2, 3, 4, 5, 6, 7],
+      intervals: [{ startTime: "09:00", endTime: "11:00" }],
+    }],
+    exceptions: [],
+    startIncrementMinutes: 60,
+    duration: { kind: "FIXED", minutes: 60 },
+    setupBufferMinutes: 0,
+    cleanupBufferMinutes: 0,
+    leadTimeMinutes: 0,
+    bookingHorizonMinutes: 43200,
+  });
+  const schedules = createTypeOrmScheduleRepository(dataSource);
+  await schedules.replace(context, createScheduleOwnerReference({
+    kind: "OFFERING", ownerId: "offering",
+  }), schedule);
+  await schedules.replace(context, createScheduleOwnerReference({
+    kind: "RESOURCE", ownerId: "room",
+  }), schedule);
+  const owner = { organizationId, serviceOfferingId: "offering" };
+  await createTypeOrmResourceRequirementRepository(dataSource).replace(
+    context,
+    createOfferingAssignmentPolicy({ ...owner, assignmentPolicy: "ASSIGN_AT_HOLD" }),
+    [createResourceRequirement({
+      ...owner,
+      resourceRequirementId: "room-rule",
+      targetKind: "RESOURCE",
+      targetId: "room",
+      resourceCount: 1,
+      capacityUnitsPerResource: 1,
+      customerSelectionAllowed: true,
+      deferredPoolCapacity: null,
+      eligibleResourceIds: [],
+    })],
+  );
+}
+
+test("the booking host exposes an authorized and persistent booking lifecycle", async () => {
+  const dataSource = new DataSource({
+    type: "better-sqlite3",
+    database: ":memory:",
+    ...createReserbaseDataSourceConfiguration(createDatabaseNamespace({
+      dialect: "sqlite",
+      tablePrefix: "host_booking_",
+    })),
+  });
+  await dataSource.initialize();
+  try {
+    await dataSource.runMigrations();
+    await seedBookingInventory(dataSource);
+    const start = await readDatabaseTime(dataSource.manager);
+    start.setUTCDate(start.getUTCDate() + 7);
+    const localDate = start.toISOString().slice(0, 10);
+    const startInstant = `${localDate}T09:00:00.000Z`;
+    const endInstant = `${localDate}T10:00:00.000Z`;
+    const host = createReserbaseBookingHost({
+      dataSource,
+      publicMountPaths: { apiPath: "/booking-api" },
+      async resolveRequestContext(request) {
+        const session = request.headers.get("authorization");
+        if (session === "Bearer wrong-organization") {
+          return { ...environment, ...identity, organizationId: "another-org" };
+        }
+        if (session === "Bearer restricted-session") {
+          return { ...environment, ...identity, principal: restrictedCustomer };
+        }
+        return session === "Bearer host-session"
+          ? { ...environment, ...identity }
+          : { ...environment, organizationId, principal: { kind: "anonymous" }, permissions: [] };
+      },
+    });
+    expect(host.openApiDocument.servers).toEqual([{ url: "/booking-api" }]);
+    const api = "https://host.example/booking-api";
+    const availabilityPath = "/availability?" + new URLSearchParams({
+      serviceOfferingId: "offering",
+      startLocalDate: localDate,
+      endLocalDate: localDate,
+      durationMinutes: "60",
+    });
+    const authorization = "Bearer host-session";
+
+    async function readAvailability() {
+      const response = await host.handle(new Request(api + availabilityPath, {
+        headers: { authorization },
+      }));
+      const value = await response.json() as AvailabilitySlot[];
+      expect(response.status, JSON.stringify(value)).toBe(200);
+      return value.map((slot) => slot.startInstant);
+    }
+
+    async function post(path: string, body: object, key: string, bearer = authorization) {
+      const response = await host.handle(new Request(api + path, {
+        method: "POST",
+        headers: {
+          authorization: bearer,
+          "content-type": "application/json",
+          "idempotency-key": key,
+        },
+        body: JSON.stringify(body),
+      }));
+      return { status: response.status, value: await response.json() };
+    }
+
+    expect(await readAvailability()).toEqual([startInstant, endInstant]);
+    const booking = {
+      serviceOfferingId: "offering",
+      requestedTime: { kind: "ON_DEMAND", startInstant, endInstant, timeZone: "UTC" },
+      partySize: 1,
+      participantIds: [],
+      resourceSelections: [{
+        requirementId: "room-rule",
+        targetKind: "RESOURCE",
+        targetId: "room",
+      }],
+    };
+    const unauthenticated = await host.handle(new Request(api + "/bookings", {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "denied" },
+      body: JSON.stringify(booking),
+    }));
+    expect(unauthenticated.status).toBe(401);
+    const otherOrganization = await host.handle(new Request(api + availabilityPath, {
+      headers: { authorization: "Bearer wrong-organization" },
+    }));
+    expect(otherOrganization.status, JSON.stringify(await otherOrganization.json())).toBe(404);
+
+    const restricted = await post("/bookings", booking, "restricted", "Bearer restricted-session");
+    expect(restricted.status).toBe(404);
+    expect(restricted.value.code).toBe("AUTHORIZATION_DENIED");
+
+    const created = await post("/bookings", booking, "create");
+    expect(created.status, JSON.stringify(created.value)).toBe(201);
+    expect(created.value).toMatchObject({ status: "CONFIRMED" });
+    expect(await post("/bookings", booking, "create")).toEqual(created);
+    expect(await readAvailability()).toEqual([endInstant]);
+
+    const bookingId = created.value.bookingId;
+    const canceled = await post(`/bookings/${bookingId}/cancel`, {
+      reason: "Release the room",
+    }, "cancel");
+    expect(canceled.status, JSON.stringify(canceled.value)).toBe(200);
+    expect(await readAvailability()).toEqual([startInstant, endInstant]);
+  } finally {
+    await dataSource.destroy();
+  }
+});
+
+test("the booking host discovers and books co-timed fixed occurrences by ID", async () => {
+  const dataSource = new DataSource({
+    type: "better-sqlite3",
+    database: ":memory:",
+    ...createReserbaseDataSourceConfiguration(createDatabaseNamespace({
+      dialect: "sqlite",
+      tablePrefix: "host_fixed_booking_",
+    })),
+  });
+  await dataSource.initialize();
+  try {
+    await dataSource.runMigrations();
+    await seedBookingInventory(dataSource);
+    const context = requireOrganizationContext({ ...identity, ...environment });
+    const offeringId = "fixed-offering";
+    await createTypeOrmTenancyRepositories(dataSource).serviceOfferings.insert(context, {
+      serviceOfferingId: offeringId,
+      scopeNodeId: "location",
+      serviceId: "service",
+      displayName: "Guided tour",
+      inventoryMode: "FIXED_OCCURRENCE",
+      ownership: { kind: "ORGANIZATION" },
+      priceDefinition: null,
+      visibility: "ORGANIZATION",
+      state: "ACTIVE",
+    });
+    await createTypeOrmScheduleRepository(dataSource).replace(
+      context,
+      createScheduleOwnerReference({ kind: "OFFERING", ownerId: offeringId }),
+      createSchedule({
+        timeZone: "Europe/Paris",
+        rules: [],
+        exceptions: [],
+        startIncrementMinutes: 60,
+        duration: { kind: "FIXED", minutes: 60 },
+        setupBufferMinutes: 0,
+        cleanupBufferMinutes: 0,
+        leadTimeMinutes: 0,
+        bookingHorizonMinutes: 43200,
+      }),
+    );
+    const start = await readDatabaseTime(dataSource.manager);
+    start.setUTCDate(start.getUTCDate() + 7);
+    const localDate = start.toISOString().slice(0, 10);
+    const startInstant = `${localDate}T09:00:00.000Z`;
+    const endInstant = `${localDate}T10:00:00.000Z`;
+    const occurrenceRepository = createTypeOrmPublicOccurrenceRepository(dataSource);
+    const scope = createOrganizationOperationScope(context);
+    for (const occurrenceId of ["tour-a", "tour-b"]) {
+      await occurrenceRepository.insert(scope, {
+        occurrenceId,
+        serviceOfferingId: offeringId,
+        scopeNodeId: "location",
+        startInstant,
+        endInstant,
+        timeZone: "America/New_York",
+        capacityState: "FINITE",
+        capacity: 1,
+      });
+    }
+    const host = createReserbaseBookingHost({
+      dataSource,
+      publicMountPaths: { apiPath: "/booking-api" },
+      async resolveRequestContext() { return { ...environment, ...identity }; },
+    });
+    const api = "https://host.example/booking-api";
+    const availabilityPath = "/availability?" + new URLSearchParams({
+      serviceOfferingId: offeringId,
+      startLocalDate: localDate,
+      endLocalDate: localDate,
+      durationMinutes: "60",
+    });
+    async function readAvailability() {
+      const response = await host.handle(new Request(api + availabilityPath));
+      const value = await response.json() as AvailabilitySlot[];
+      expect(response.status, JSON.stringify(value)).toBe(200);
+      return value;
+    }
+
+    const slots = await readAvailability();
+    expect(slots).toMatchObject([
+      { occurrenceId: "tour-a", startInstant, displayTimeZone: "Europe/Paris" },
+      { occurrenceId: "tour-b", startInstant, displayTimeZone: "Europe/Paris" },
+    ]);
+    const response = await host.handle(new Request(api + "/bookings", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": "book-tour-a",
+      },
+      body: JSON.stringify({
+        serviceOfferingId: offeringId,
+        requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: slots[0]!.occurrenceId },
+        partySize: 1,
+        participantIds: [],
+        resourceSelections: [],
+      }),
+    }));
+    const booking = await response.json();
+    expect(response.status, JSON.stringify(booking)).toBe(201);
+    expect(booking).toMatchObject({ status: "CONFIRMED" });
+    expect(await readAvailability()).toMatchObject([{ occurrenceId: "tour-b" }]);
+  } finally {
+    await dataSource.destroy();
+  }
+});
+
+test("the booking host advertises only its enabled REST methods", async () => {
+  const dataSource = new DataSource({ type: "better-sqlite3", database: ":memory:" });
+  const host = createReserbaseBookingHost({
+    dataSource,
+    async resolveRequestContext() {
+      throw new Error("Disabled routes and OPTIONS must not resolve identity");
+    },
+  });
+  expect(host.openApiDocument.paths).toMatchObject({
+    "/availability": { get: { operationId: "availability.read" } },
+    "/bookings": { post: { operationId: "booking.create" } },
+    "/bookings/{bookingId}/cancel": { post: { operationId: "booking.cancel" } },
+  });
+  expect(host.openApiDocument).toHaveProperty([
+    "paths", "/availability", "get", "responses", "200", "content", "application/json",
+    "schema", "items", "properties", "occurrenceId",
+  ], {
+    type: "string",
+    description: "Present for a published fixed occurrence.",
+  });
+  expect(Object.keys(host.openApiDocument.paths as object)).toHaveLength(3);
+  expect(host.openApiDocument.paths).not.toHaveProperty(["/bookings", "get"]);
+  expect(host.openApiDocument).toHaveProperty(
+    ["components", "securitySchemes", "bearerAuth"],
+    { type: "http", scheme: "bearer" },
+  );
+  expect(host.openApiDocument["x-reserbase-permissions"]).toEqual([
+    "reserbase.booking.create", "reserbase.booking.manage", "reserbase.catalog.read",
+  ]);
+  const api = "https://host.example/api/reserbase/v1";
+  const options = await host.handle(new Request(api + "/bookings", { method: "OPTIONS" }));
+  expect(options.headers.get("allow")).toBe("POST, OPTIONS");
+  expect((await host.handle(new Request(api + "/bookings"))).status).toBe(405);
+  expect((await host.handle(new Request(api + "/bookings/booking-id"))).status).toBe(404);
+});

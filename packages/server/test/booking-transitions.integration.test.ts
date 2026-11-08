@@ -572,6 +572,123 @@ describe("transactional booking transitions", () => {
     })).resolves.toMatchObject({ payload: { status: "CANCELLED" } });
   });
 
+  test("books an available pool alternative when the first resource is occupied", async () => {
+    const fixture = await createFixture();
+    const serviceOfferingId = "offering-on-demand";
+    await fixture.requirements.replace(
+      fixture.customer,
+      assignmentPolicy("ASSIGN_AT_HOLD"),
+      [requirement("resource", { capacityUnitsPerResource: 4 })],
+    );
+    await typeormAdapter.createTypeOrmScheduleRepository(fixture.dataSource).replace(
+      fixture.customer,
+      core.createScheduleOwnerReference({ kind: "OFFERING", ownerId: serviceOfferingId }),
+      core.createSchedule({
+        ...schedule(),
+        rules: [{
+          weekdays: [1, 2, 3, 4, 5, 6, 7],
+          intervals: [{ startTime: "10:00", endTime: "11:00" }],
+        }],
+      }),
+    );
+    const startInstant = "2026-07-20T10:00:00.000Z";
+    const command = {
+      serviceOfferingId,
+      requestedTime: {
+        kind: "ON_DEMAND",
+        startInstant,
+        endInstant: "2026-07-20T11:00:00.000Z",
+        timeZone: "UTC",
+      },
+      partySize: 1,
+      participantIds: [],
+    };
+    const pinned = {
+      ...command,
+      resourceSelections: [{
+        requirementId: "resource",
+        targetKind: "RESOURCE",
+        targetId: "resource-a",
+      }],
+    };
+    await expect(fixture.service.createPublic(fixture.customer, {
+      ...pinned,
+      idempotencyKey: "first-resource",
+    })).resolves.toMatchObject({ category: "CREATED" });
+    await expect(fixture.service.createPublic(fixture.customer, {
+      ...pinned,
+      idempotencyKey: "pinned-full-resource",
+    })).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+    const availability = typeormAdapter.createTypeOrmPublicScheduleAvailabilityRepository(
+      fixture.dataSource,
+    );
+    await expect(availability.readAvailability(
+      core.createOrganizationOperationScope(fixture.customer),
+      {
+        serviceOfferingId,
+        startLocalDate: "2026-07-20",
+        endLocalDate: "2026-07-20",
+        durationMinutes: 60,
+        displayTimeZone: "UTC",
+      },
+    )).resolves.toEqual([expect.objectContaining({ startInstant })]);
+    const booked = await fixture.service.createPublic(fixture.customer, {
+      ...command,
+      resourceSelections: [],
+      idempotencyKey: "any-resource",
+    });
+    expect(booked).toMatchObject({ category: "CREATED" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation").findOneBy({
+      bookingId: body(booked).bookingId,
+    })).resolves.toMatchObject({ targetId: "resource-b" });
+  });
+
+  test("automatically assigns an active pool resource associated with the offering scope", async () => {
+    const fixture = await createFixture();
+    await fixture.requirements.replace(
+      fixture.customer,
+      assignmentPolicy("ASSIGN_AT_HOLD"),
+      [requirement("resource", { customerSelectionAllowed: false })],
+    );
+    const organizationId = "organization-a";
+    const resources = fixture.dataSource.getRepository("ReserbaseResource");
+    await resources.update(
+      { organizationId, resourceId: "resource-a" },
+      { state: "INACTIVE" },
+    );
+    await resources.update(
+      { organizationId, resourceId: "resource-b" },
+      { primaryScopeNodeId: "other-location" },
+    );
+    await fixture.dataSource.getRepository("ReserbaseResourceScopeAssignment").insert({
+      organizationId,
+      resourceId: "resource-b",
+      scopeNodeId: "location",
+    });
+    const booked = await fixture.service.createPublic(fixture.customer, {
+      serviceOfferingId: "offering-on-demand",
+      requestedTime: {
+        kind: "ON_DEMAND",
+        startInstant: "2026-07-20T10:00:00.000Z",
+        endInstant: "2026-07-20T11:00:00.000Z",
+        timeZone: "UTC",
+      },
+      partySize: 1,
+      participantIds: [],
+      resourceSelections: [{
+        requirementId: "resource",
+        targetKind: "RESOURCE_POOL",
+        targetId: "resources",
+      }],
+      idempotencyKey: "automatic-resource",
+    });
+    expect(booked).toMatchObject({ category: "CREATED" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation").findOneBy({
+      organizationId,
+      bookingId: body(booked).bookingId,
+    })).resolves.toMatchObject({ targetId: "resource-b" });
+  });
+
   test("creates a fixed-occurrence booking without resource requirements", async () => {
     const fixture = await createFixture();
 
