@@ -929,54 +929,91 @@ describe("owned process lifecycle", () => {
     },
   );
 
-  test("drains every token-owned group when identity initialization fails", async () => {
-    const fixtureRoot = await mkdtemp(
-      join(tmpdir(), "reserbase-owned-preidentity-multiple-"),
-    );
-    const registryDirectory = await mkdtemp(join(fixtureRoot, "registry-"));
-    const temporaryDirectory = await mkdtemp(join(fixtureRoot, "owned-"));
-    const statePath = join(fixtureRoot, "state.json");
-    let state: PreidentityMultipleState | undefined;
-    try {
-      const failure = await startOwnedProcess({
-        args: [preidentityMultipleFixturePath, statePath],
-        command: process.execPath,
-        cwd: resolve(import.meta.dirname, "../../.."),
-        environment: {
-          ...process.env,
-          [OWNED_PROCESS_REGISTRY_ENV]: registryDirectory,
-        },
-        shutdownTimeoutMs: 50,
-        temporaryPaths: [temporaryDirectory],
-      }, {
-        inspectProcess() {
-          state = waitForPreidentityStateSync(statePath);
-          return undefined;
-        },
-      }).catch((error: unknown) => error);
+  test.each(["actual", "reuse-initial-discovery"] as const)(
+    "drains every token-owned group when identity initialization fails (%s)",
+    async (scanMode) => {
+      const fixtureRoot = await mkdtemp(
+        join(tmpdir(), "reserbase-owned-preidentity-multiple-"),
+      );
+      const registryDirectory = await mkdtemp(join(fixtureRoot, "registry-"));
+      const temporaryDirectory = await mkdtemp(join(fixtureRoot, "owned-"));
+      const statePath = join(fixtureRoot, "state.json");
+      let state: PreidentityMultipleState | undefined;
+      let scanCount = 0;
+      try {
+        const failure = await startOwnedProcess({
+          args: [preidentityMultipleFixturePath, statePath],
+          command: process.execPath,
+          cwd: resolve(import.meta.dirname, "../../.."),
+          environment: {
+            ...process.env,
+            [OWNED_PROCESS_REGISTRY_ENV]: registryDirectory,
+          },
+          shutdownTimeoutMs: 50,
+          temporaryPaths: [temporaryDirectory],
+        }, {
+          ...(scanMode !== "reuse-initial-discovery" ? {} : {
+            processIdentitiesWithOwnerToken() {
+              scanCount += 1;
+              const pids = [state!.rootPid, state!.extraPid];
+              if (scanCount === 1) {
+                const identities = pids.map((pid) => {
+                  const output = execFileSync("ps", [
+                    "-o", "pgid=", "-o", "lstart=", "-p", String(pid),
+                  ], { encoding: "utf8" }).trim();
+                  const match = /^(\d+)\s+(.+)$/u.exec(output)!;
+                  return {
+                    pid,
+                    processGroupId: Number(match[1]),
+                    processStartIdentity: match[2]!.trim(),
+                  };
+                });
+                return { diagnostics: [], identities };
+              }
+              const anyGroupIsLive = pids.some((pid) => {
+                try {
+                  return !execFileSync("ps", ["-o", "state=", "-p", String(pid)], {
+                    encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+                  }).trim().startsWith("Z");
+                } catch { return false; }
+              });
+              return {
+                diagnostics: anyGroupIsLive ? ["Initial discovery was not drained before its absence scan"] : [],
+                identities: [],
+              };
+            },
+          }),
+          inspectProcess() {
+            state = waitForPreidentityStateSync(statePath);
+            return undefined;
+          },
+        }).catch((error: unknown) => error);
 
-      expect(failure).toBeInstanceOf(Error);
-      expect((failure as Error).message).toMatch(/identity could not be registered/iu);
-      expect(await processGroupIsAlive(state!.rootProcessGroupId)).toBe(false);
-      expect(await processGroupIsAlive(state!.extraProcessGroupId)).toBe(false);
-      expect(await pathExists(temporaryDirectory)).toBe(false);
-      expect((await readdir(registryDirectory)).filter(
-        (name) => name.endsWith(".json") || name.startsWith(".starting-"),
-      )).toEqual([]);
-    } finally {
-      if (state !== undefined) {
-        for (const processGroupId of new Set([
-          state.rootProcessGroupId,
-          state.extraProcessGroupId,
-        ])) {
-          if (await processGroupIsAlive(processGroupId)) {
-            process.kill(-processGroupId, "SIGKILL");
+        if (scanMode === "reuse-initial-discovery") expect(scanCount).toBeGreaterThanOrEqual(2);
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).toMatch(/identity could not be registered/iu);
+        expect(await processGroupIsAlive(state!.rootProcessGroupId)).toBe(false);
+        expect(await processGroupIsAlive(state!.extraProcessGroupId)).toBe(false);
+        expect(await pathExists(temporaryDirectory)).toBe(false);
+        expect((await readdir(registryDirectory)).filter(
+          (name) => name.endsWith(".json") || name.startsWith(".starting-"),
+        )).toEqual([]);
+      } finally {
+        if (state !== undefined) {
+          for (const processGroupId of new Set([
+            state.rootProcessGroupId,
+            state.extraProcessGroupId,
+          ])) {
+            if (await processGroupIsAlive(processGroupId)) {
+              process.kill(-processGroupId, "SIGKILL");
+            }
           }
         }
+        await rm(fixtureRoot, { force: true, recursive: true });
       }
-      await rm(fixtureRoot, { force: true, recursive: true });
-    }
-  }, 10_000);
+    },
+    10_000,
+  );
 
   test("closes a provisional descendant that is paused before registry commit", async () => {
     const fixtureRoot = await mkdtemp(

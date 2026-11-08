@@ -89,7 +89,9 @@ const childArguments = [
     "const fs=require('node:fs')",
     "const {spawn}=require('node:child_process')",
     "const http=require('node:http')",
-    "process.on('SIGTERM',()=>{})",
+    behavior === "registered-multiple"
+      ? "process.on('SIGTERM',()=>process.exit(0))"
+      : "process.on('SIGTERM',()=>{})",
     "const extra=process.argv[3]==='multiple'?spawn(process.execPath,['--eval',\"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)\"],{detached:true,env:process.env,stdio:'ignore'}):undefined",
     "const server=http.createServer((_request,response)=>response.end('ready'))",
     "server.listen(Number(process.argv[1]),'127.0.0.1',()=>fs.writeFileSync(process.argv[2],JSON.stringify({listenerPid:process.pid,...(extra===undefined?{}:{extraPid:extra.pid,extraProcessGroupId:extra.pid})})))",

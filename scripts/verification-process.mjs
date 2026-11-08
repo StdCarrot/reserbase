@@ -1076,11 +1076,11 @@ async function terminateRegistryTree(
   protectedStartingReservationIds,
   attemptedSignals,
   quarantinedEntries,
+  discoveredStartingGroups,
 ) {
   const diagnostics = [];
   let stableEmptyScans = 0;
   // Reuse positive discovery for signalling only; removal requires a fresh scan.
-  const discoveredStartingGroups = new Map();
   await writeFile(closingMarkerPath(directory, rootEntry.id), "closing", {
     flag: "wx",
   }).catch((error) => {
@@ -1478,6 +1478,7 @@ async function drainRegistryTreeWithDeadline(
   rootEntry,
   shutdownTimeoutMs,
   dependencies,
+  discoveredStartingGroups = new Map(),
 ) {
   const totalBudget = cleanupBudget(
     shutdownTimeoutMs,
@@ -1504,6 +1505,7 @@ async function drainRegistryTreeWithDeadline(
         protectedStartingReservationIds,
         attemptedSignals,
         quarantinedEntries,
+        discoveredStartingGroups,
       );
       diagnostics.push(...primaryDiagnostics);
       emergencyRequired = primaryDiagnostics.length > 0;
@@ -1717,6 +1719,7 @@ export async function executeVerificationCommand(request, dependencies = {}) {
   } catch (error) {
     const cleanupDiagnostics = [];
     let cleanupRootEntry = rootEntry;
+    const initialStartingGroups = new Map();
     try {
       const registrarIdentity = inspectProcess(process.pid);
       if (registrarIdentity === undefined) {
@@ -1751,6 +1754,7 @@ export async function executeVerificationCommand(request, dependencies = {}) {
         if (scan.diagnostics.length > 0) {
           throw new Error(scan.diagnostics.join("\n"));
         }
+        if (scan.identities.length > 0) initialStartingGroups.set(entryId, scan);
         const identity = scan.identities.find((candidate) => candidate.pid === pid)
           ?? scan.identities[0];
         if (identity === undefined && processIsAlive(pid)) {
@@ -1776,6 +1780,7 @@ export async function executeVerificationCommand(request, dependencies = {}) {
         cleanupRootEntry,
         shutdownTimeoutMs,
         dependencies,
+        initialStartingGroups,
       ));
       if (cleanupDiagnostics.length === 0) {
         await removeEntryArtifacts(registryDirectory, cleanupRootEntry);

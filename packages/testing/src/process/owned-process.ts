@@ -1236,6 +1236,7 @@ async function closeRegistryTree(
   rootEntry: RegistryEntry,
   shutdownTimeoutMs: number,
   dependencies: OwnedProcessDependencies = {},
+  discoveredStartingGroups = new Map<string, OwnerTokenIdentityScan>(),
 ) {
   const budget = cleanupBudget(shutdownTimeoutMs, "Owned process cleanup");
   const diagnostics: string[] = [];
@@ -1245,7 +1246,6 @@ async function closeRegistryTree(
     ?? waitForListenersToRefuse;
   let stableEmptyScans = 0;
   // Reuse positive discovery for signalling only; removal requires a fresh scan.
-  const discoveredStartingGroups = new Map<string, OwnerTokenIdentityScan>();
   try {
     await writeFile(closingMarkerPath(directory, rootEntry.id), "closing", {
       flag: "wx",
@@ -1960,6 +1960,7 @@ async function startOwnedProcessWithSignalPolicy(
   let exited: Promise<OwnedProcessExit> | undefined;
   let pid: number | undefined;
   let rootEntry: RegistryEntry | undefined;
+  const initialStartingGroups = new Map<string, OwnerTokenIdentityScan>();
   const resolveInitializationRootEntry = async () => {
     if (rootEntry !== undefined) return rootEntry;
     if (pid === undefined) {
@@ -1973,6 +1974,7 @@ async function startOwnedProcessWithSignalPolicy(
     if (scan.diagnostics.length > 0) {
       throw new OwnedProcessCleanupError(scan.diagnostics);
     }
+    if (scan.identities.length > 0) initialStartingGroups.set(entryId, scan);
     const identity = scan.identities.find((candidate) => candidate.pid === pid)
       ?? scan.identities[0];
     if (identity === undefined && processIsAlive(pid)) {
@@ -2021,6 +2023,7 @@ async function startOwnedProcessWithSignalPolicy(
             cleanupRootEntry,
             shutdownTimeoutMs,
             dependencies,
+            initialStartingGroups,
           );
           if (exited === undefined) {
             throw new OwnedProcessCleanupError([
