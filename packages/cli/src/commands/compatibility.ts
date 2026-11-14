@@ -1,0 +1,110 @@
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+
+import { loadConfig, type InstallationConfig } from "../config/load-config.js";
+
+interface VersionRequirement {
+  readonly packageName: string;
+  readonly version: readonly [number, number, number];
+}
+
+export interface CompatibilityReport {
+  readonly ok: boolean;
+  readonly node: Readonly<{ supported: boolean; version?: string }>;
+  readonly packages: readonly Readonly<{
+    name: string;
+    status: "SUPPORTED" | "MISSING" | "UNSUPPORTED";
+    version?: string;
+  }>[];
+}
+
+const dependencies = [
+  { packageName: "next", version: [16, 2, 0] },
+  { packageName: "react", version: [19, 2, 0] },
+  { packageName: "react-dom", version: [19, 2, 0] },
+  { packageName: "typeorm", version: [1, 1, 0] },
+] as const satisfies readonly VersionRequirement[];
+
+const drivers = {
+  sqlite: { packageName: "better-sqlite3", version: [12, 11, 1] },
+  postgres: { packageName: "pg", version: [8, 22, 0] },
+  mysql: { packageName: "mysql2", version: [3, 22, 6] },
+} as const satisfies Record<string, VersionRequirement>;
+
+function versionParts(value: unknown): [number, number, number] | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = /^v?(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})(?:\+[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?$/u.exec(value);
+  return match === null ? undefined : [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function meetsMinimum(
+  installed: readonly [number, number, number],
+  minimum: readonly [number, number, number],
+) {
+  return installed[0] > minimum[0]
+    || (installed[0] === minimum[0] && (
+      installed[1] > minimum[1]
+      || (installed[1] === minimum[1] && installed[2] >= minimum[2])
+    ));
+}
+
+async function packageVersion(root: string, name: string): Promise<unknown> {
+  const require = createRequire(resolve(root, "package.json"));
+  for (const directory of require.resolve.paths(name) ?? []) {
+    try {
+      const manifest: unknown = JSON.parse(await readFile(resolve(directory, name, "package.json"), "utf8"));
+      if (typeof manifest === "object" && manifest !== null && "version" in manifest) {
+        return manifest.version;
+      }
+      return null;
+    } catch (error) {
+      if (typeof error !== "object" || error === null || !("code" in error) || error.code !== "ENOENT") {
+        return null;
+      }
+    }
+  }
+  return undefined;
+}
+
+export async function checkCompatibility(
+  root: string,
+  config: InstallationConfig,
+  nodeVersion = process.versions.node,
+): Promise<CompatibilityReport> {
+  const version = versionParts(nodeVersion);
+  const supported = version !== undefined && (
+    (version[0] === 22 && meetsMinimum(version, [22, 13, 0]))
+    || meetsMinimum(version, [24, 11, 0])
+  );
+  const packages = await Promise.all(
+    [...dependencies, drivers[config.database.namespace.dialect]].map(async (dependency) => {
+      const metadata = await packageVersion(root, dependency.packageName);
+      const installed = versionParts(metadata);
+      const compatible = installed !== undefined
+        && installed[0] === dependency.version[0]
+        && meetsMinimum(installed, dependency.version);
+      return Object.freeze({
+        name: dependency.packageName,
+        status: metadata === undefined ? "MISSING" as const
+          : compatible ? "SUPPORTED" as const : "UNSUPPORTED" as const,
+        ...(installed === undefined ? {} : { version: installed.join(".") }),
+      });
+    }),
+  );
+  return Object.freeze({
+    ok: supported && packages.every(({ status }) => status === "SUPPORTED"),
+    node: Object.freeze({
+      supported,
+      ...(version === undefined ? {} : { version: version.join(".") }),
+    }),
+    packages: Object.freeze(packages),
+  });
+}
+
+export async function compatibility(
+  root: string,
+  { nodeVersion }: Readonly<{ nodeVersion?: string }> = {},
+): Promise<CompatibilityReport> {
+  return checkCompatibility(root, await loadConfig(root), nodeVersion);
+}

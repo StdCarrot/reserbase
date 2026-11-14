@@ -435,7 +435,24 @@ importers:
         specifier: 'catalog:'
         version: 2.2.1
 
-  packages/cli: {}
+  packages/cli:
+    dependencies:
+      '@reserbase/server':
+        specifier: workspace:*
+        version: link:../server
+      '@reserbase/typeorm':
+        specifier: workspace:*
+        version: link:../typeorm
+      typeorm:
+        specifier: 'catalog:'
+        version: 1.1.0(better-sqlite3@12.11.1)(mysql2@3.22.6(@types/node@22.20.1))(pg@8.22.0)
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.1
 
   packages/core:
     devDependencies:

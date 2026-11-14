@@ -1,0 +1,109 @@
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test } from "vitest";
+
+import { check } from "../src/commands/check.js";
+import { compatibility } from "../src/commands/compatibility.js";
+import { loadConfig, resolveInstallationConfig } from "../src/config/load-config.js";
+
+const openRoots: string[] = [];
+const base = {
+  version: 1,
+  mounts: {
+    apiPath: "/api/booking/v1",
+    administrationPath: "/admin/calendar",
+    caldavPath: "/calendar/dav",
+  },
+  database: { namespace: { dialect: "sqlite" }, connectionEnv: "BOOKING_DB_FILE" },
+  adapters: { server: "./reserbase.server.js", database: "./host-database.mjs" },
+  requiredEnv: ["BOOKING_SECRET"],
+};
+
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), "reserbase-config-"));
+  openRoots.push(root);
+  await writeFile(join(root, "reserbase.config.json"), JSON.stringify(base));
+  await writeFile(join(root, "host-database.mjs"), 'throw new Error("host code ran")');
+  for (const [name, version] of [
+    ["next", "16.2.0"],
+    ["react", "19.2.0"],
+    ["react-dom", "19.2.0"],
+    ["typeorm", "1.1.0"],
+    ["better-sqlite3", "12.11.1"],
+  ]) {
+    const directory = join(root, "node_modules", name);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "package.json"), JSON.stringify({ name, version }));
+  }
+  return root;
+}
+
+afterEach(async () => {
+  await Promise.all(openRoots.splice(0).map((root) => rm(root, { recursive: true })));
+});
+
+test("normalizes all namespace modes using the runtime namespace rules", () => {
+  for (const [namespace, expected] of [
+    [{ dialect: "postgres", schema: "reservations" }, { strategy: "schema", schema: "reservations" }],
+    [{ dialect: "mysql", database: "warehouse" }, { strategy: "database", database: "warehouse" }],
+    [{ dialect: "mysql", tablePrefix: "bk_" }, { strategy: "prefix", tablePrefix: "bk_" }],
+    [{ dialect: "sqlite" }, { strategy: "prefix", tablePrefix: "rb_" }],
+  ]) {
+    const loaded = resolveInstallationConfig({
+      ...base, database: { ...base.database, namespace },
+    });
+    expect(loaded.database.namespace).toMatchObject(expected);
+  }
+  expect(() => resolveInstallationConfig({
+    ...base,
+    database: { ...base.database, namespace: { dialect: "mysql", database: "a", tablePrefix: "b_" } },
+  })).toThrow();
+  expect(() => resolveInstallationConfig({
+    ...base,
+    mounts: { ...base.mounts, caldavPath: "/api/booking/v1/dav" },
+  })).toThrow();
+});
+
+test("rejects a MySQL prefix that would exceed physical table-name limits", () => {
+  expect(() => resolveInstallationConfig({
+    ...base,
+    database: {
+      ...base.database,
+      namespace: { dialect: "mysql", tablePrefix: "s".repeat(63) },
+    },
+  })).toThrow("Reserbase installation configuration is invalid.");
+});
+
+test("checks required environment names and supported installed versions without importing adapters", async () => {
+  const root = await fixture();
+  const result = await check(root, { env: { BOOKING_DB_FILE: "private-db-value" } });
+  expect(result).toMatchObject({
+    ok: false,
+    missingEnvironment: ["BOOKING_SECRET"],
+    database: { dialect: "sqlite", namespaceStrategy: "prefix" },
+    warnings: ["SQLITE_SINGLE_NODE"],
+  });
+  expect(JSON.stringify(result)).not.toContain("private-db-value");
+  await expect(check(root, {
+    env: { BOOKING_DB_FILE: "private-db-value", BOOKING_SECRET: "private-secret-value" },
+  })).resolves.toMatchObject({ ok: true });
+  await expect(compatibility(root, { nodeVersion: "22.13.0" })).resolves.toMatchObject({ ok: true });
+  await expect(compatibility(root, { nodeVersion: "23.12.0" })).resolves.toMatchObject({ ok: false });
+  await writeFile(join(root, "node_modules", "next", "package.json"), JSON.stringify({
+    name: "next", version: "17.0.0",
+  }));
+  await expect(compatibility(root)).resolves.toMatchObject({ ok: false });
+});
+
+test("rejects an escaped adapter or linked configuration without reporting its content", async () => {
+  const root = await fixture();
+  const config = join(root, "reserbase.config.json");
+  await writeFile(config, JSON.stringify({
+    ...base, adapters: { ...base.adapters, database: "../secret-path.mjs" },
+  }));
+  await expect(loadConfig(root)).rejects.toThrow("Reserbase installation configuration is invalid.");
+  await rm(config);
+  await symlink(join(root, "host-database.mjs"), config);
+  await expect(loadConfig(root)).rejects.toThrow("Reserbase installation configuration could not be read.");
+});

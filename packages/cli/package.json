@@ -8,6 +8,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "import": "./dist/runtime.js",
+      "default": "./dist/runtime.js"
     }
   },
   "files": [
@@ -21,5 +26,17 @@
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
+  },
+  "bin": {
+    "reserbase": "./dist/bin.js"
+  },
+  "dependencies": {
+    "@reserbase/server": "workspace:*",
+    "@reserbase/typeorm": "workspace:*",
+    "typeorm": "catalog:",
+    "typescript": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:"
   }
 }
