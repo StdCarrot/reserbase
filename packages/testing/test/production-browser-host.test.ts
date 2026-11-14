@@ -9,13 +9,15 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, expect, test } from "vitest";
+import { pathToFileURL } from "node:url";
+import { describe, expect, test, vi } from "vitest";
 
 import {
   startProductionHost,
   withProductionHost,
 } from "../src/browser/production-host.js";
 import { runAgentBrowserSmoke } from "../src/browser/agent-browser.js";
+import * as ownedProcess from "../src/process/owned-process.js";
 
 async function pathExists(path: string) {
   try {
@@ -74,26 +76,6 @@ function signalGroup(processGroupId: number, signal: NodeJS.Signals) {
       throw error;
     }
   }
-}
-
-async function waitForNestedFixtureState(path: string) {
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
-    try {
-      return JSON.parse(await readFile(path, "utf8")) as NestedFixtureState;
-    } catch (error) {
-      if (
-        typeof error !== "object"
-        || error === null
-        || !("code" in error)
-        || error.code !== "ENOENT"
-      ) {
-        throw error;
-      }
-    }
-    await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-  }
-  throw new Error("The nested production fixture did not publish state.");
 }
 
 const buildCommand = Object.freeze({
@@ -240,27 +222,59 @@ describe("production host harness", () => {
       import.meta.dirname,
       "../../../tests/fixtures/verification-process-child.mjs",
     );
+    const delayedFixture = join(packageDirectory, "delayed-start.mjs");
+    const releaseFixturePath = join(packageDirectory, "release-fixture");
+    await writeFile(delayedFixture, `
+      import { existsSync } from "node:fs";
+      import { setTimeout as delay } from "node:timers/promises";
+      while (!existsSync(${JSON.stringify(releaseFixturePath)})) await delay(10);
+      await delay(300);
+      await import(${JSON.stringify(pathToFileURL(nestedFixture).href)});
+    `);
+    const startOwnedProcess = ownedProcess.startOwnedProcess;
     let state: NestedFixtureState | undefined;
-
+    const startSpy = vi.spyOn(ownedProcess, "startOwnedProcess").mockImplementation(
+      async (...args) => {
+        const started = await startOwnedProcess(...args);
+        if (args[0].args?.[0] !== delayedFixture) return started;
+        const waitUntilReady: typeof started.waitUntilReady = async (...readiness) => {
+          await writeFile(releaseFixturePath, "");
+          // Start the HTTP deadline only after the test's descendant is registered.
+          await started.waitUntilReady(() => started.stdout.includes("fixture-ready"), {
+            description: "nested listener registration",
+            timeoutMs: 5_000,
+          });
+          state = JSON.parse(await readFile(statePath, "utf8")) as NestedFixtureState;
+          return started.waitUntilReady(...readiness);
+        };
+        return Object.create(started, {
+          waitUntilReady: { value: waitUntilReady },
+        }) as typeof started;
+      },
+    );
     try {
-      await expect(startProductionHost({
+      const failure = await startProductionHost({
         packageDirectory,
         scenario: "nested-timeout-host",
         buildCommand,
         startCommand: ({ temporaryDirectory }) => ({
           command: process.execPath,
-          args: [nestedFixture, statePath, temporaryDirectory, "wait", "0"],
+          args: [delayedFixture, statePath, temporaryDirectory, "wait", "0"],
         }),
         shutdownTimeoutMs: 100,
         startupTimeoutMs: 200,
         temporaryDirectoryRoot: fixtureRoot,
-      })).rejects.toThrow(/readiness timed out/iu);
-      state = await waitForNestedFixtureState(statePath);
+      }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).toMatchObject({ message: expect.stringMatching(/readiness timed out/iu) });
+      expect(failure).not.toHaveProperty("cleanupDiagnostics");
+      if (state === undefined) throw new Error("Missing registered nested fixture");
       expect(await processIsAlive(state.outerPid)).toBe(false);
       expect(await processIsAlive(state.listenerPid)).toBe(false);
       await expect(fetch(`http://127.0.0.1:${state.port}`)).rejects.toThrow();
       expect(await readdir(fixtureRoot)).toEqual(["state.json"]);
     } finally {
+      startSpy.mockRestore();
       if (state !== undefined && await processIsAlive(state.listenerPid)) {
         signalGroup(state.listenerProcessGroupId, "SIGKILL");
       }

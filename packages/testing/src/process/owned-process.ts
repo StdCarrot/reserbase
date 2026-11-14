@@ -957,10 +957,63 @@ function descendantEntries(
   ));
 }
 
+function darwinRegisteredGroupStatus(entry: RegistryEntry) {
+  if (!processIsAlive(-entry.processGroupId)) {
+    return { kind: "absent" as const };
+  }
+  let output: string;
+  try {
+    output = execFileSync(
+      "ps",
+      [
+        "-Eww", "-g", String(entry.processGroupId),
+        "-o", "pid=", "-o", "pgid=", "-o", "state=", "-o", "lstart=",
+        "-o", "command=",
+      ],
+      { encoding: "utf8", maxBuffer: 4 * 1_024 * 1_024, stdio: ["ignore", "pipe", "ignore"] },
+    );
+  } catch {
+    return undefined;
+  }
+  const expectedToken = `${OWNED_PROCESS_TOKEN_ENV}=${entry.ownerToken}`;
+  let leader: string | undefined;
+  let hasLiveMember = false;
+  let hasOwnerToken = false;
+  for (const line of output.trim().split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/u.exec(line);
+    if (match === null || Number(match[2]) !== entry.processGroupId
+        || match[3] === undefined || match[4] === undefined || match[5] === undefined) {
+      return undefined;
+    }
+    if (Number(match[1]) === entry.pid) leader = match[4];
+    if (match[3].startsWith("Z")) continue;
+    hasLiveMember = true;
+    hasOwnerToken ||= match[5].split(/\s+/u).includes(expectedToken);
+  }
+  if (!hasLiveMember) return { kind: "absent" as const };
+
+  // A live PID missing from the group may have been reused outside it.
+  if (leader === undefined && processIsAlive(entry.pid)) return undefined;
+  const identityMatches = leader === undefined || leader === entry.processStartIdentity;
+  if (identityMatches && hasOwnerToken) return { kind: "live" as const };
+  if (!processGroupIsAlive(entry.processGroupId)) return { kind: "absent" as const };
+  return {
+    diagnostic: `PID ${entry.pid} / PGID ${entry.processGroupId} `
+      + (identityMatches
+        ? "has no live member with the registered owner token"
+        : "no longer matches registered start identity"),
+    kind: "mismatch" as const,
+  };
+}
+
 function matchingLiveEntry(
   entry: RegistryEntry,
   groupHasOwnerToken = processGroupHasOwnerToken,
 ) {
+  if (process.platform === "darwin" && groupHasOwnerToken === processGroupHasOwnerToken) {
+    const status = darwinRegisteredGroupStatus(entry);
+    if (status !== undefined) return status;
+  }
   if (!processGroupIsAlive(entry.processGroupId)) {
     return { kind: "absent" as const };
   }

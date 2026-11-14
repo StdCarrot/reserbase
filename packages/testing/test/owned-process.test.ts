@@ -1738,7 +1738,7 @@ describe("owned process lifecycle", () => {
           timeoutMs: 2_000,
         });
         process.env.PATH = `${binDirectory}:${previousPath ?? ""}`;
-        process.env.RESERBASE_TEST_PS_DELAY = "global";
+        process.env.RESERBASE_TEST_PS_DELAY = "scoped-witness";
         await expect(owned.close()).resolves.toBeUndefined();
         await expect(owned.waitForExit()).resolves.toMatchObject({ signal: expect.any(String) });
         expect(await pathExists(temporaryDirectory)).toBe(false);

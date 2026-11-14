@@ -1268,7 +1268,7 @@ test("closes an absent process group without waiting for a slow process table", 
 }, 15_000);
 
 test.skipIf(process.platform !== "darwin")(
-  "closes a live Darwin group without enumerating unrelated processes",
+  "closes a live Darwin group using scoped ownership evidence",
   async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "reserbase-verifier-live-group-"));
     const temporaryDirectory = await mkdtemp(join(fixtureRoot, "temporary-"));
@@ -1285,7 +1285,7 @@ test.skipIf(process.platform !== "darwin")(
         { mode: 0o755 });
       execFileSync(join(binDirectory, "ps"), ["-p", String(process.pid), "-o", "pid="]);
       process.env.PATH = `${binDirectory}:${previousPath ?? ""}`;
-      process.env.RESERBASE_TEST_PS_DELAY = "global";
+      process.env.RESERBASE_TEST_PS_DELAY = "scoped-witness";
       const result = await executeVerificationCommand({
         command: process.execPath,
         arguments: ["--eval", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"],
@@ -1305,10 +1305,12 @@ test.skipIf(process.platform !== "darwin")(
       )?.[1];
       expect(result).toMatchObject({
         exitCode: 124,
+        signal: "SIGTERM",
         timedOut: true,
         cleanupDiagnostics: [],
         registryDiagnostics: null,
       });
+      expect(await processGroupIsAlive(processGroupId)).toBe(false);
       expect(await pathExists(temporaryDirectory)).toBe(false);
     } finally {
       if (previousPath === undefined) delete process.env.PATH;
@@ -1948,7 +1950,14 @@ test("rejects a reused-looking verifier group without an owner-token witness", a
   }
 }, 10_000);
 
-test("does not signal a live verifier leader with a tampered owner token", async () => {
+test.each([
+  ["ownerToken", "tampered-owner-token", /owner token/iu],
+  ["processStartIdentity", "tampered-start-identity", /start identity/iu],
+] as const)("does not signal a live verifier leader with a tampered %s", async (
+  field,
+  value,
+  diagnostic,
+) => {
   let entryId: string | undefined;
   let registryDirectory: string | undefined;
   let spawnedPid = 0;
@@ -1976,12 +1985,12 @@ test("does not signal a live verifier leader with a tampered owner token", async
         spawnedProcessGroupId = entry.processGroupId;
         await writeFile(
           join(directory, `${entry.id}.json`),
-          JSON.stringify({ ...entry, ownerToken: "tampered-owner-token" }),
+          JSON.stringify({ ...entry, [field]: value }),
         );
       },
     });
 
-    expect(result.cleanupDiagnostics.join("\n")).toMatch(/owner token/iu);
+    expect(result.cleanupDiagnostics.join("\n")).toMatch(diagnostic);
     expect(await processIsAlive(spawnedPid)).toBe(true);
     expect(await processGroupIsAlive(spawnedProcessGroupId)).toBe(true);
     expect(result.registryDiagnostics).toContain(registryDirectory);
