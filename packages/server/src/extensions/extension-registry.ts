@@ -81,7 +81,7 @@ export interface ExtensionRuntimeRegistration {
   }>[];
   readonly healthChecks?: readonly Readonly<{
     name: string;
-    check: () => Promise<Readonly<{
+    check: (signal?: AbortSignal) => Promise<Readonly<{
       status: "available" | "degraded" | "unavailable";
       errorCode?: string;
     }>>;
@@ -149,6 +149,12 @@ export interface ExtensionRegistry {
     extensionName: string;
     name: string;
     eventTypes: readonly string[];
+  }>[];
+  readonly healthIndicators: readonly Readonly<{
+    extensionName: string;
+    name: string;
+    critical: boolean;
+    check(signal?: AbortSignal): Promise<ReturnType<typeof healthResult>>;
   }>[];
   match(path: string): readonly ExtensionRouteMatch[];
   invoke(
@@ -374,12 +380,7 @@ export function createExtensionRegistry(config: Readonly<{
   const clientCapabilities: Record<string, string> = {};
   const providerAdapters: ExtensionRegistry["providerAdapters"][number][] = [];
   const postCommitEffects: ExtensionRegistry["postCommitEffects"][number][] = [];
-  const healthChecks: Array<Readonly<{
-    extensionName: string;
-    name: string;
-    critical: boolean;
-    check: () => Promise<unknown>;
-  }>> = [];
+  const healthChecks: ExtensionRegistry["healthIndicators"][number][] = [];
 
   for (const registration of registrations) {
     registeredRecord(registration, [
@@ -546,15 +547,17 @@ export function createExtensionRegistry(config: Readonly<{
     );
     requireCompleteNames(extension.healthIndicators, healthRuntime);
     for (const indicator of extension.healthIndicators) {
-      const runtime = healthRuntime.get(indicator.name)!;
-      if (typeof runtime.check !== "function") invalid();
+      const check = healthRuntime.get(indicator.name)!.check;
+      if (typeof check !== "function") invalid();
       if (healthNames.has(indicator.name)) collision();
       healthNames.add(indicator.name);
       healthChecks.push(Object.freeze({
         extensionName: extension.name,
         name: indicator.name,
         critical: indicator.critical,
-        check: runtime.check,
+        async check(signal?: AbortSignal) {
+          return healthResult(await (signal === undefined ? check() : check(signal)));
+        },
       }));
     }
   }
@@ -666,13 +669,14 @@ export function createExtensionRegistry(config: Readonly<{
         await match.compiled.runtime.handle(invocation),
       );
     },
+    healthIndicators: Object.freeze(healthChecks),
     async checkHealth() {
       return Object.freeze(await Promise.all(healthChecks.map(async (indicator) => (
         Object.freeze({
           extensionName: indicator.extensionName,
           name: indicator.name,
           critical: indicator.critical,
-          ...healthResult(await indicator.check()),
+          ...await indicator.check(),
         })
       ))));
     },

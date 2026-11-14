@@ -3,6 +3,7 @@ import {
   type OutboxClaimedRecord,
 } from "@reserbase/core";
 
+import { recordMetric } from "../../diagnostics/metrics.js";
 import { JobPermanentError, JobTransientError } from "../job-errors.js";
 import type { JobExecutionContext, RegisteredJob } from "../job-registry.js";
 
@@ -44,7 +45,15 @@ export function createSmtpNotificationDeliveryEffect(
   return Object.freeze({
     effectId: "notifications.smtp",
     async deliver(event: OutboxClaimedRecord, context: JobExecutionContext) {
-      await handler.handle(event, { signal: context.signal });
+      try {
+        await handler.handle(event, { signal: context.signal });
+      } catch (error) {
+        recordMetric({
+          name: "notification.failure", value: 1, unit: "count",
+          attributes: { channel: "SMTP" },
+        });
+        throw error;
+      }
     },
   });
 }
@@ -65,6 +74,10 @@ export function createWebhookDeliveryEffect(
       try {
         await handler.handle(event, { signal: context.signal });
       } catch (error) {
+        recordMetric({
+          name: "notification.failure", value: 1, unit: "count",
+          attributes: { channel: "WEBHOOK" },
+        });
         if (!(error instanceof WebhookDeliveryFailureError)) throw error;
         const { classification, code, message } = error.failure;
         if (classification === "PERMANENT") {

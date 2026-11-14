@@ -32,6 +32,7 @@ import {
 import type { DataSource, EntityManager } from "typeorm";
 
 import { preparePublicBookingStartInput } from "../bookings/booking-service.js";
+import { recordMetric } from "../diagnostics/metrics.js";
 import { createIdempotencyService } from "../idempotency/idempotency-service.js";
 import { createPublicBookingCreateCommand } from "../operations/commands/booking-command.js";
 import type { PublicResourceSelection } from "../operations/commands/booking-command.js";
@@ -205,6 +206,7 @@ export function createWaitlistPromotionService(config: Readonly<{
       const input = promotionInput(supplied);
       return retryInventoryTransaction(() => (
         runTypeOrmBookingTransitionTransaction(dataSource, async (manager) => {
+          let outcome: "NO_CANDIDATE" | "OFFERED" | "PROMOTED" | undefined;
           const operationScope = createOrganizationOperationScope(context);
           const executor = createPublicMutationExecutor({
             idempotency: createIdempotencyService({
@@ -235,6 +237,7 @@ export function createWaitlistPromotionService(config: Readonly<{
                 requestedTarget,
               );
               if (capacity < 1) {
+                outcome = "NO_CANDIDATE";
                 return { category: "ACCEPTED" as const, payload: { state: "NO_CANDIDATE" } };
               }
               const claimId = stableId(
@@ -255,6 +258,7 @@ export function createWaitlistPromotionService(config: Readonly<{
                     claimId,
                   }));
               if (claim === null) {
+                outcome = "NO_CANDIDATE";
                 return { category: "ACCEPTED" as const, payload: { state: "NO_CANDIDATE" } };
               }
               const target = claim.entry.target;
@@ -394,6 +398,7 @@ export function createWaitlistPromotionService(config: Readonly<{
                   );
                 }
               }
+              outcome = booking.status === "HOLD" ? "OFFERED" : "PROMOTED";
               return {
                 category: "ACCEPTED" as const,
                 payload: publicPayload({
@@ -404,9 +409,19 @@ export function createWaitlistPromotionService(config: Readonly<{
               };
             },
           });
-          return executed;
+          return { executed, outcome };
         })
-      ));
+      )).then(({ executed, outcome }) => {
+        if (outcome !== undefined) {
+          recordMetric({
+            name: "waitlist.promotion_outcome",
+            value: 1,
+            unit: "count",
+            attributes: { outcome },
+          });
+        }
+        return executed;
+      });
     },
   });
 }

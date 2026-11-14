@@ -9,18 +9,23 @@ import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
   createTypeOrmMaintenanceJobRepository,
+  createTypeOrmOutboxRepository,
+  readDatabaseTime,
 } from "@reserbase/typeorm";
 import { DataSource } from "typeorm";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
   AUDIT_RETENTION_MAINTENANCE_JOB_ID,
+  BOOKING_DOMAIN_DELIVERY_JOB_ID,
   CALENDAR_SYNC_CLEANUP_JOB_ID,
   EXPIRED_HOLD_CLEANUP_JOB_ID,
   OCCURRENCE_TEMPLATE_MATERIALIZATION_JOB_ID,
+  createBookingDomainDeliveryHandler,
   createBoundedJobExecution,
   createJobRegistry,
   createReserbaseServer,
+  createSmtpNotificationDeliveryEffect,
 } from "../src/index.js";
 import { absoluteJobDeadline } from "../src/jobs/job-deadline.js";
 
@@ -64,6 +69,76 @@ function uninitializedDataSource() {
 }
 
 describe("public bounded one-shot job execution", () => {
+  test("observes persisted outbox backlog and delivery failure through the bounded job entry", async () => {
+    const dataSource = uninitializedDataSource();
+    await dataSource.initialize();
+    await dataSource.runMigrations();
+    const outbox = createTypeOrmOutboxRepository(dataSource);
+    for (const eventId of ["private-failed-event", "private-waiting-event"]) {
+      await outbox.append({
+        schemaVersion: 1,
+        eventId,
+        eventType: "booking.created",
+        scope: { kind: "SYSTEM", organizationId: null },
+        aggregate: { type: "booking", id: "private-booking" },
+        payload: { reference: "private-payload" },
+        jobId: BOOKING_DOMAIN_DELIVERY_JOB_ID,
+        attemptLimit: 1,
+      });
+    }
+    const now = await readDatabaseTime(dataSource.manager);
+    const records = dataSource.getRepository("ReserbaseOutboxRecord");
+    await records.update({ eventId: "private-waiting-event" }, {
+      createdAt: new Date(now.getTime() - 60_000),
+      availableAt: new Date(now.getTime() + 60_000),
+    });
+    const recorded: Array<{ name: string; value: number }> = [];
+    const server = createReserbaseServer({
+      core: coreInstance(),
+      dataSource,
+      diagnostics: {
+        async metrics(sample: { name: string; value: number }) {
+          recorded.push(sample);
+          throw new Error("sink unavailable");
+        },
+      },
+      jobExecution: {
+        delivery: {
+          outboxStore: () => outbox,
+          registry: createJobRegistry([createBookingDomainDeliveryHandler({
+            effects: [createSmtpNotificationDeliveryEffect({
+              async handle() { throw new Error("private-recipient"); },
+            })],
+          })]),
+        },
+      },
+    });
+    const input = {
+      kind: "DELIVERY_OUTBOX" as const,
+      jobId: BOOKING_DOMAIN_DELIVERY_JOB_ID,
+      batchSize: 2,
+      attemptLimit: 1,
+      deadlineMilliseconds: 2_000,
+      leaseDurationSeconds: 5,
+      leaseOwner: "private-worker",
+    };
+    await expect(server.jobExecution!.runOnce(input)).resolves.toMatchObject({
+      claimed: 1, deadLettered: 1,
+    });
+    await expect(server.jobExecution!.runOnce(input)).resolves.toMatchObject({
+      claimed: 0, deadLettered: 0,
+    });
+    const values = (metricName: string) => recorded
+      .filter(({ name }) => name === metricName)
+      .map(({ value }) => value);
+    const ages = values("outbox.oldest_age");
+    expect(ages).toHaveLength(2);
+    expect(Math.min(...ages)).toBeGreaterThanOrEqual(60_000);
+    expect(values("outbox.dead_letter_count")).toEqual([1, 1]);
+    expect(values("notification.failure")).toEqual([1]);
+    expect(JSON.stringify(recorded)).not.toContain("private-");
+  });
+
   test("rejects a lease shorter than the deadline before public side effects", async () => {
     let initialized = false;
     const dataSource = {

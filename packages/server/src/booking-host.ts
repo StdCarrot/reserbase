@@ -1,3 +1,11 @@
+import {
+  correlateDiagnosticRequest,
+  observeDiagnosticRequest,
+  resolveDiagnostics,
+  type ReserbaseDiagnostics,
+} from "./diagnostics/request.js";
+
+export type { ReserbaseDiagnostics } from "./diagnostics/request.js";
 import type { ReserbaseInstance } from "@reserbase/core";
 import {
   createTypeOrmPublicAuthorizationStateRepository,
@@ -25,6 +33,7 @@ export interface ReserbaseBookingHostConfig {
   readonly initializeDataSource?: () => Promise<DataSource>;
   readonly cors?: CorsConfig;
   readonly rateLimit?: RateLimitConfig;
+  readonly diagnostics?: ReserbaseDiagnostics;
 }
 
 export interface ReserbaseBookingHost {
@@ -53,6 +62,7 @@ export function createReserbaseBookingHost(
     throw new TypeError("Reserbase booking host configuration is invalid.");
   }
 
+  const diagnostics = resolveDiagnostics(config.diagnostics);
   const publicMountPaths = createPublicMountPaths(config.publicMountPaths);
   const rateLimit = resolveRateLimitConfig(config.rateLimit);
   let initializing: Promise<void> | undefined;
@@ -101,7 +111,13 @@ export function createReserbaseBookingHost(
   });
   const routes = CORE_ROUTES.filter((route) => Object.hasOwn(operations, route.operationId));
   const router = createRestRouter({
-    core: { resolveRequestContext },
+    core: {
+      async resolveRequestContext(request) {
+        const context = await resolveRequestContext(request);
+        correlateDiagnosticRequest(context);
+        return context;
+      },
+    },
     operations,
     publicMountPaths,
     cors: resolveCorsConfig(config.cors),
@@ -113,8 +129,10 @@ export function createReserbaseBookingHost(
     dataSource,
     publicMountPaths,
     openApiDocument: createCoreOpenApiDocument({ routes, apiPath: publicMountPaths.apiPath }),
-    async handle(request: Request) {
-      return await router.handle(request) ?? Response.json({ code: "NOT_FOUND" }, { status: 404 });
+    handle(request: Request) {
+      return observeDiagnosticRequest(diagnostics, dataSource, request, async () => (
+        await router.handle(request) ?? Response.json({ code: "NOT_FOUND" }, { status: 404 })
+      ));
     },
   });
 }

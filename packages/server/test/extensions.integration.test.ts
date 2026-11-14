@@ -34,7 +34,10 @@ class FleetMigration {
   async down() {}
 }
 
-function extension(validate: (value: unknown) => void | Promise<void>) {
+function extension(
+  validate: (value: unknown) => void | Promise<void>,
+  critical = true,
+) {
   return defineReserbaseExtension({
     name: "fleet",
     permissions: [{ name: "manage", description: "Manage fleet vehicles" }],
@@ -71,7 +74,7 @@ function extension(validate: (value: unknown) => void | Promise<void>) {
       path: "/vehicles",
       permission: "manage",
     }],
-    healthIndicators: [{ name: "vehicle-store", critical: true }],
+    healthIndicators: [{ name: "vehicle-store", critical }],
   });
 }
 
@@ -93,6 +96,11 @@ function requestContext(request: Request): ReserbaseRequestContext {
 function runtimeFixture(input: Readonly<{
   validate?: (value: unknown) => void | Promise<void>;
   currentPermission?: () => boolean;
+  criticalHealth?: boolean;
+  checkHealth?: (signal?: AbortSignal) => Promise<Readonly<{
+    status: "available" | "degraded" | "unavailable";
+    errorCode?: string;
+  }>>;
 }> = {}) {
   const validate = vi.fn(input.validate ?? ((value: unknown) => {
     if (
@@ -106,7 +114,7 @@ function runtimeFixture(input: Readonly<{
       );
     }
   }));
-  const definition = extension(validate);
+  const definition = extension(validate, input.criticalHealth);
   const read = vi.fn(async ({ parameters }) => createApplicationResult({
     category: "VALUE",
     payload: { vehicleId: parameters.vehicleId },
@@ -162,7 +170,7 @@ function runtimeFixture(input: Readonly<{
     }),
   };
   const render = vi.fn(() => "fleet-page");
-  const health = vi.fn(async () => ({ status: "available" as const }));
+  const health = vi.fn(input.checkHealth ?? (async () => ({ status: "available" as const })));
   const provider = Object.freeze({ kind: "fleet-provider" });
   const registration = {
     extension: definition,
@@ -265,6 +273,62 @@ function extensionRequest(path: string, init: RequestInit = {}) {
 }
 
 describe("extension runtime registration", () => {
+  test.each([
+    { critical: false, expectedStatus: 200 },
+    { critical: true, expectedStatus: 503 },
+  ])("reports an unavailable extension in readiness (required: $critical)", async ({
+    critical,
+    expectedStatus,
+  }) => {
+    const fixture = runtimeFixture({
+      criticalHealth: critical,
+      async checkHealth() { throw new Error("private integration diagnostic"); },
+    });
+    const response = await server(fixture.registry).handle(new Request(
+      "https://example.test/api/reserbase/health/ready",
+    ));
+
+    expect(response.status).toBe(expectedStatus);
+    const body = await response.text();
+    expect(body).toContain("vehicle-store");
+    expect(body).not.toContain("private integration diagnostic");
+  });
+
+  test.each([
+    { critical: false, status: 200, componentStatus: "degraded" },
+    { critical: true, status: 503, componentStatus: "unavailable" },
+  ])("bounds a stalled readiness integration (required: $critical)", async ({
+    critical,
+    status,
+    componentStatus,
+  }) => {
+    vi.useFakeTimers();
+    try {
+      const fixture = runtimeFixture({
+        criticalHealth: critical,
+        checkHealth() { return new Promise(() => {}); },
+      });
+      const host = server(fixture.registry);
+      const request = () => new Request("https://example.test/api/reserbase/health/ready");
+      const pending = host.handle(request());
+      await vi.advanceTimersByTimeAsync(2_000);
+      const response = await pending;
+      expect(response.status).toBe(status);
+      await expect(response.json()).resolves.toEqual({
+        components: [{
+          name: "vehicle-store",
+          status: componentStatus,
+          errorCode: "INTEGRATION_CHECK_TIMEOUT",
+        }],
+      });
+      expect((await host.handle(request())).status).toBe(status);
+      expect(fixture.health).toHaveBeenCalledTimes(1);
+      expect(fixture.health.mock.calls[0]?.[0]?.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   test("dispatches a namespaced route through current authorization and organization context", async () => {
     let currentPermission = true;
     const fixture = runtimeFixture({ currentPermission: () => currentPermission });

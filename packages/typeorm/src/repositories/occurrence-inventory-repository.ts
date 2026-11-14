@@ -23,6 +23,7 @@ import type {
   QueryDeepPartialEntity,
 } from "typeorm";
 
+import { measureInventoryLock } from "../diagnostics.js";
 import {
   bookingAllocationEntityName,
   type BookingAllocationRecord,
@@ -116,10 +117,13 @@ async function requireFixedOffering(
       organizationId: actor.organizationId,
       serviceOfferingId: input.serviceOfferingId,
     });
-  if (locksRows(manager)) {
+  const rowLocks = locksRows(manager);
+  if (rowLocks) {
     query.setLock("pessimistic_write");
   }
-  const offering = await query.getOne();
+  const offering = await (rowLocks
+    ? measureInventoryLock(manager.connection, () => query.getOne())
+    : query.getOne());
   if (
     offering === null
     || offering.scopeNodeId !== input.scopeNodeId
@@ -199,11 +203,14 @@ async function lockOccurrence(
       organizationId: actor.organizationId,
       occurrenceId: input.occurrenceId,
     });
-  if (locksRows(manager)) {
+  const rowLocks = locksRows(manager);
+  if (rowLocks) {
     query.setLock("pessimistic_write");
   }
   return requireStoredOccurrence(
-    await query.getOne() as OccurrenceRecord | null,
+    await (rowLocks
+    ? measureInventoryLock(manager.connection, () => query.getOne())
+    : query.getOne()) as OccurrenceRecord | null,
     input,
   );
 }
@@ -402,10 +409,13 @@ async function lockReleaseOccurrence(
   const query = manager.getRepository(occurrenceEntityName)
     .createQueryBuilder("occurrence")
     .where({ organizationId: actor.organizationId, occurrenceId });
-  if (locksRows(manager)) {
+  const rowLocks = locksRows(manager);
+  if (rowLocks) {
     query.setLock("pessimistic_write");
   }
-  const occurrence = await query.getOne() as OccurrenceRecord | null;
+  const occurrence = await (rowLocks
+    ? measureInventoryLock(manager.connection, () => query.getOne())
+    : query.getOne()) as OccurrenceRecord | null;
   if (occurrence === null) {
     throw tenantRecordNotFound();
   }

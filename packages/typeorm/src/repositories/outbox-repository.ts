@@ -34,6 +34,7 @@ import {
   type OutboxRecordRow,
 } from "../entities/outbox-record.js";
 import { readDatabaseTime } from "./database-time.js";
+import { readDeliveryDiagnostics } from "./delivery-diagnostics.js";
 import {
   requireActiveTransactionManager,
   runDatabaseOperation,
@@ -206,6 +207,12 @@ export function createTypeOrmOutboxRepository(
     : requireActiveTransactionManager(dataSource, suppliedManager);
 
   return Object.freeze<OutboxStore & OutboxAdministrationStore>({
+    readDiagnostics(signal) {
+      return manager === undefined
+        ? runDatabaseOperation(dataSource, () => readDeliveryDiagnostics(dataSource.manager, signal))
+        : readDeliveryDiagnostics(requireActiveTransactionManager(dataSource, manager), signal);
+    },
+
     async append(suppliedInput) {
       const input = appendInput(suppliedInput);
       const operation = async (activeManager: EntityManager) => {

@@ -10,6 +10,7 @@ import {
   type PublicOperationDefinition,
 } from "../operations/core-operation-catalog.js";
 import { CORE_ROUTES, type CoreRouteDefinition } from "./core-routes.js";
+import { operationalPaths, operationalSchemas } from "./operational-openapi.js";
 import { publicFieldSchema } from "./request-schema.js";
 
 export type OpenApiDocument = Readonly<Record<string, unknown>>;
@@ -357,7 +358,7 @@ export function createCoreOpenApiDocument(
       version: "1.0.0",
     },
     ...(selection === undefined ? {} : { servers: [{ url: selection.apiPath }] }),
-    paths,
+    paths: selection === undefined ? { ...paths, ...operationalPaths } : paths,
     components: {
       securitySchemes: {
         bearerAuth: {
@@ -367,6 +368,7 @@ export function createCoreOpenApiDocument(
         },
       },
       schemas: {
+        ...(selection === undefined ? operationalSchemas : {}),
         ApiError: {
           type: "object",
           additionalProperties: false,

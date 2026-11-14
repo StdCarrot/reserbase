@@ -15,6 +15,7 @@ import type {
   ObjectLiteral,
 } from "typeorm";
 
+import { measureInventoryLock, startInventoryLockMeasurement } from "../diagnostics.js";
 import {
   bookingAllocationEntityName,
   type BookingAllocationRecord,
@@ -104,24 +105,28 @@ async function ensureAndLockGuards(
   guards: ReturnType<typeof createInventoryGuardKeys>,
 ) {
   const repository = manager.getRepository(inventoryGuardEntityName);
-  for (const guard of guards) {
-    await repository.createQueryBuilder()
-      .insert()
-      .values(guard)
-      .orIgnore()
-      .execute();
-  }
-  if (
-    manager.connection.options.type !== "postgres"
-    && manager.connection.options.type !== "mysql"
-  ) {
-    return;
-  }
-  for (const guard of guards) {
-    await repository.createQueryBuilder("guard")
-      .setLock("pessimistic_write")
-      .where(guard)
-      .getOneOrFail();
+  const rowLocks = manager.connection.options.type === "postgres"
+    || manager.connection.options.type === "mysql";
+  const finish = rowLocks && guards.length > 0
+    ? startInventoryLockMeasurement(manager.connection)
+    : undefined;
+  try {
+    for (const guard of guards) {
+      await repository.createQueryBuilder()
+        .insert()
+        .values(guard)
+        .orIgnore()
+        .execute();
+    }
+    if (!rowLocks) return;
+    for (const guard of guards) {
+      await repository.createQueryBuilder("guard")
+        .setLock("pessimistic_write")
+        .where(guard)
+        .getOneOrFail();
+    }
+  } finally {
+    finish?.();
   }
 }
 
@@ -134,13 +139,14 @@ async function requireOffering(
   const query = manager.getRepository(serviceOfferingEntityName)
     .createQueryBuilder("offering")
     .where({ organizationId, serviceOfferingId });
-  if (
-    manager.connection.options.type === "postgres"
-    || manager.connection.options.type === "mysql"
-  ) {
+  const rowLocks = manager.connection.options.type === "postgres"
+    || manager.connection.options.type === "mysql";
+  if (rowLocks) {
     query.setLock("pessimistic_write");
   }
-  const offering = await query.getOne();
+  const offering = await (rowLocks
+    ? measureInventoryLock(manager.connection, () => query.getOne())
+    : query.getOne());
   if (
     offering === null
     || offering.scopeNodeId !== scopeNodeId

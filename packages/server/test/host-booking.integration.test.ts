@@ -152,9 +152,13 @@ test("the booking host exposes an authorized and persistent booking lifecycle", 
     const localDate = start.toISOString().slice(0, 10);
     const startInstant = `${localDate}T09:00:00.000Z`;
     const endInstant = `${localDate}T10:00:00.000Z`;
+    const diagnosticMetrics: unknown[] = [];
     const host = createReserbaseBookingHost({
       dataSource,
       publicMountPaths: { apiPath: "/booking-api" },
+      diagnostics: {
+        metrics(metric) { diagnosticMetrics.push(metric); },
+      },
       async resolveRequestContext(request) {
         const session = request.headers.get("authorization");
         if (session === "Bearer wrong-organization") {
@@ -226,12 +230,26 @@ test("the booking host exposes an authorized and persistent booking lifecycle", 
     const restricted = await post("/bookings", booking, "restricted", "Bearer restricted-session");
     expect(restricted.status).toBe(404);
     expect(restricted.value.code).toBe("AUTHORIZATION_DENIED");
+    expect(diagnosticMetrics).toContainEqual(expect.objectContaining({
+      name: "request.duration",
+      attributes: { method: "POST", operation: "booking.create", outcome: "denial" },
+    }));
 
     const created = await post("/bookings", booking, "create");
     expect(created.status, JSON.stringify(created.value)).toBe(201);
     expect(created.value).toMatchObject({ status: "CONFIRMED" });
     expect(await post("/bookings", booking, "create")).toEqual(created);
     expect(await readAvailability()).toEqual([endInstant]);
+    const rejected = await post("/bookings", booking, "capacity-attempt");
+    expect(rejected.status, JSON.stringify(rejected.value)).toBe(409);
+    expect(diagnosticMetrics).toContainEqual(expect.objectContaining({
+      name: "booking.conflict", value: 1, unit: "count",
+    }));
+    expect(diagnosticMetrics).toContainEqual(expect.objectContaining({
+      name: "inventory.lock_wait", unit: "ms", attributes: { dialect: "sqlite" },
+    }));
+    expect(JSON.stringify(diagnosticMetrics)).not.toMatch(/host-org|host-test|capacity-attempt|room-rule/);
+
 
     const bookingId = created.value.bookingId;
     const canceled = await post(`/bookings/${bookingId}/cancel`, {

@@ -1,3 +1,8 @@
+import { resolveDiagnostics, type ReserbaseDiagnostics } from "./diagnostics/request.js";
+import {
+  resolveMigrationDiagnostics,
+  type MigrationDiagnosticsConfig,
+} from "./diagnostics/migrations.js";
 import type {
   ReserbaseInstance,
   ReserbaseRequestContext,
@@ -74,6 +79,8 @@ export interface ReserbaseServerConfig<
   readonly credentialExchange?: CredentialExchangeRouteConfig;
   readonly authInteractions?: AuthInteractionRouteConfig;
   readonly caldav?: CalDavServerConfig;
+  readonly diagnostics?: ReserbaseDiagnostics;
+  readonly migrationDiagnostics?: MigrationDiagnosticsConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
   readonly jobExecution?: ReserbaseJobExecutionConfig<TDataSource>;
@@ -93,6 +100,8 @@ export interface ResolvedReserbaseServerConfig<
   readonly credentialExchange?: CredentialExchangeRouteConfig;
   readonly authInteractions?: AuthInteractionRouteConfig;
   readonly caldav?: CalDavServerConfig;
+  readonly diagnostics?: ReserbaseDiagnostics;
+  readonly migrationDiagnostics?: MigrationDiagnosticsConfig;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
   readonly jobExecution?: ReserbaseJobExecutionConfig<TDataSource>;
@@ -230,6 +239,8 @@ export function resolveReserbaseServerConfig<
     throw new TypeError("Reserbase server configuration is invalid");
   }
 
+  const diagnostics = resolveDiagnostics(config.diagnostics);
+  const migrationDiagnostics = resolveMigrationDiagnostics(config.migrationDiagnostics);
   return Object.freeze({
     core: config.core,
     dataSource: config.dataSource,
@@ -250,6 +261,8 @@ export function resolveReserbaseServerConfig<
       ? {}
       : { authInteractions: config.authInteractions }),
     ...(config.caldav === undefined ? {} : { caldav: config.caldav }),
+    ...(diagnostics === undefined ? {} : { diagnostics }),
+    ...(migrationDiagnostics === undefined ? {} : { migrationDiagnostics }),
     ...(config.decorateResponse === undefined
       ? {}
       : { decorateResponse: config.decorateResponse }),

@@ -1,3 +1,18 @@
+export type { ReserbaseDiagnostics } from "./diagnostics/request.js";
+export type { DiagnosticSink, RequestDiagnosticLog } from "./diagnostics/logger.js";
+export type {
+  DiagnosticMetric,
+  RequestDiagnosticAttributes,
+  RequestDiagnosticMethod,
+  RequestDiagnosticOperation,
+  RequestDiagnosticOutcome,
+} from "./diagnostics/metrics.js";
+export type { RequestDiagnosticTrace } from "./diagnostics/tracing.js";
+export type {
+  MigrationCounts,
+  MigrationDiagnostics,
+  MigrationDiagnosticsConfig,
+} from "./diagnostics/migrations.js";
 export * from "./audit/audit-service.js";
 export * from "./audit/system-audit-service.js";
 export * from "./auth/auth-routes.js";

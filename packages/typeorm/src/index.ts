@@ -1,4 +1,9 @@
 export { createReserbaseDataSourceConfiguration } from "./data-source.js";
+export {
+  withTypeOrmDiagnostics,
+  type TypeOrmMetric,
+  type TypeOrmMetricSink,
+} from "./diagnostics.js";
 export { createReserbaseEntities } from "./entities/index.js";
 export type {
   ResourceRecord,

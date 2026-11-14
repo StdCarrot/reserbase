@@ -10663,6 +10663,140 @@
           "CX-09"
         ]
       }
+    },
+    "/liveness": {
+      "get": {
+        "operationId": "diagnostics.liveness",
+        "security": [],
+        "x-reserbase-operational": true,
+        "responses": {
+          "200": {
+            "description": "Process is live",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalProbe"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readiness": {
+      "get": {
+        "operationId": "diagnostics.readiness",
+        "security": [],
+        "x-reserbase-operational": true,
+        "responses": {
+          "200": {
+            "description": "Required components are ready",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalProbe"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A required component is unavailable",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalProbe"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/migrations": {
+      "get": {
+        "operationId": "diagnostics.migrations",
+        "security": [],
+        "x-reserbase-operational": true,
+        "responses": {
+          "200": {
+            "description": "Required migrations are applied",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalMigrationCurrent"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Migrations are pending or could not be checked",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/OperationalMigrationPending"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OperationalMigrationUnavailable"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10674,6 +10808,176 @@
       }
     },
     "schemas": {
+      "OperationalProbe": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "components"
+        ],
+        "properties": {
+          "components": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperationalComponent"
+            }
+          }
+        }
+      },
+      "OperationalComponent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "status"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "available",
+              "degraded",
+              "unavailable"
+            ]
+          },
+          "errorCode": {
+            "type": "string"
+          }
+        }
+      },
+      "OperationalMigrationCurrent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "dialect",
+          "applied",
+          "pending",
+          "warnings"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "current"
+            ]
+          },
+          "dialect": {
+            "type": "string",
+            "enum": [
+              "postgres",
+              "mysql",
+              "sqlite"
+            ]
+          },
+          "applied": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 0
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "SQLITE_SINGLE_NODE_ONLY"
+              ]
+            }
+          }
+        }
+      },
+      "OperationalMigrationPending": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "dialect",
+          "applied",
+          "pending",
+          "warnings"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending"
+            ]
+          },
+          "dialect": {
+            "type": "string",
+            "enum": [
+              "postgres",
+              "mysql",
+              "sqlite"
+            ]
+          },
+          "applied": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "SQLITE_SINGLE_NODE_ONLY"
+              ]
+            }
+          }
+        }
+      },
+      "OperationalMigrationUnavailable": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "errorCode",
+          "warnings"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "unavailable"
+            ]
+          },
+          "dialect": {
+            "type": "string",
+            "enum": [
+              "postgres",
+              "mysql",
+              "sqlite"
+            ]
+          },
+          "errorCode": {
+            "type": "string",
+            "enum": [
+              "MIGRATION_CHECK_FAILED",
+              "MIGRATION_CHECK_TIMEOUT",
+              "MIGRATION_CHECK_NOT_CONFIGURED"
+            ]
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "SQLITE_SINGLE_NODE_ONLY"
+              ]
+            }
+          }
+        }
+      },
       "ApiError": {
         "type": "object",
         "additionalProperties": false,

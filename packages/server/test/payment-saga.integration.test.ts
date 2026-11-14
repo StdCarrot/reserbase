@@ -19,6 +19,7 @@ import {
   createPaymentProviderDispatchHandler,
   createPaymentSagaService,
   createPublicAuthorizationService,
+  createReserbaseServer,
 } from "../src/index.js";
 
 const openDataSources = new Set<DataSource>();
@@ -515,6 +516,73 @@ describe("payment saga", () => {
     await expect(dataSource.getRepository("ReserbasePaymentIntent").findOneByOrFail({
       paymentIntentId,
     })).resolves.toMatchObject({ state: "CAPTURED" });
+  });
+
+  test("samples the age of an unresolved payment and clears it after reconciliation", async () => {
+    const { context, dataSource } = await fixture();
+    const created = await createPaymentSagaService({ dataSource }).paymentIntent.create(context, {
+      bookingId: "booking-payment-saga",
+      idempotencyKey: "diagnostics-payment",
+    });
+    const { paymentIntentId } = created.payload as { paymentIntentId: string };
+    const now = await typeormAdapter.readDatabaseTime(dataSource.manager);
+    await dataSource.getRepository("ReserbasePaymentIntent").update(
+      { paymentIntentId },
+      { createdAt: new Date(now.getTime() - 90_000) },
+    );
+    const provider = createTestPaymentProvider({
+      scenarios: { [paymentIntentId]: "TIMEOUT_AFTER_CAPTURE" },
+    });
+    const probe = { async check() { return { components: [] }; } };
+    const samples: Array<{ name: string; value: number }> = [];
+    const server = createReserbaseServer({
+      core: core.createReserbase({
+        authAdapter: {
+          managementCapabilities: [],
+          async resolve() { return { principal: { kind: "anonymous" }, permissions: [] }; },
+          async revokeSession() {},
+        },
+        requestEnvironment: {
+          async resolve() { return { requestId: "test", timeZone: "UTC", locale: "en" }; },
+        },
+        healthProbe: probe,
+        readinessProbe: probe,
+      }),
+      diagnostics: {
+        metrics(sample: { name: string; value: number }) { samples.push(sample); },
+      },
+      dataSource,
+      jobExecution: {
+        delivery: {
+          outboxStore: typeormAdapter.createTypeOrmOutboxRepository,
+          registry: createJobRegistry([createPaymentProviderDispatchHandler({
+            actorPrincipalId: "customer",
+            dataSource,
+            provider,
+          })]),
+        },
+      },
+    });
+    const runJob = () => server.jobExecution!.runOnce({
+      kind: "DELIVERY_OUTBOX",
+      jobId: PAYMENT_PROVIDER_JOB_ID,
+      batchSize: 1,
+      attemptLimit: 8,
+      deadlineMilliseconds: 5_000,
+      leaseDurationSeconds: 30,
+      leaseOwner: "payment-diagnostics",
+    });
+    await expect(runJob()).resolves.toMatchObject({ claimed: 1, retried: 1 });
+    const ages = () => samples.filter(({ name }) => name === "payment.reconciliation_age")
+      .map(({ value }) => value);
+    expect(ages()).toHaveLength(1);
+    expect(ages()[0]).toBeGreaterThanOrEqual(90_000);
+    await dataSource.getRepository("ReserbaseOutboxRecord").update(
+      { aggregateId: paymentIntentId },
+      { availableAt: new Date("2000-01-01T00:00:00.000Z") },
+    );
+    await expect(runJob()).resolves.toMatchObject({ claimed: 1, succeeded: 1 });
+    expect(ages().slice(1)).toEqual([0]);
   });
 
   test("dispatches cancellation and full or partial refunds through durable work", async () => {

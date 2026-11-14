@@ -1,5 +1,6 @@
 import type { OutboxStore } from "@reserbase/core";
 
+import { hasMetricSink, recordMetric } from "../diagnostics/metrics.js";
 import {
   classifyJobError,
   JobPermanentError,
@@ -73,6 +74,34 @@ function finalizationReserveMilliseconds(remainingMilliseconds: number) {
 function isDeadlineExceeded(error: unknown) {
   return error instanceof JobTransientError
     && error.code === "JOB_DEADLINE_EXCEEDED";
+}
+
+async function sampleDeliveryDiagnostics(store: OutboxStore, deadlineAt: number) {
+  if (!hasMetricSink() || store.readDiagnostics === undefined) {
+    return;
+  }
+  const controller = new AbortController();
+  try {
+    const snapshot = await raceWithAbsoluteJobDeadline(
+      () => store.readDiagnostics!(controller.signal),
+      deadlineAt,
+      () => controller.abort(),
+    );
+    recordMetric({
+      name: "outbox.oldest_age", value: snapshot.oldestPendingAgeMilliseconds,
+      unit: "ms", attributes: {},
+    });
+    recordMetric({
+      name: "outbox.dead_letter_count", value: snapshot.deadLetterCount,
+      unit: "count", attributes: {},
+    });
+    recordMetric({
+      name: "payment.reconciliation_age", value: snapshot.oldestReconciliationAgeMilliseconds,
+      unit: "ms", attributes: {},
+    });
+  } catch {
+    // A failed observation cannot change a completed job run.
+  }
 }
 
 export function createJobRunner(config: Readonly<{
@@ -166,6 +195,7 @@ export function createJobRunner(config: Readonly<{
         }), deadlineAt);
         succeeded += 1;
       }
+      await sampleDeliveryDiagnostics(config.outboxStore, deadlineAt);
       return Object.freeze({ claimed: claimed.length, succeeded, retried, deadLettered, timedOut });
     },
   });

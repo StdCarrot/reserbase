@@ -170,6 +170,12 @@ export type OutboxReplayAuthorizer = (
   record: OutboxRecord,
 ) => Promise<boolean>;
 
+export interface OutboxDiagnosticsSnapshot {
+  readonly oldestPendingAgeMilliseconds: number;
+  readonly deadLetterCount: number;
+  readonly oldestReconciliationAgeMilliseconds: number;
+}
+
 export interface OutboxStore {
   append(input: OutboxAppendInput): Promise<OutboxRecord>;
   claim(input: OutboxClaimInput): Promise<readonly OutboxClaimedRecord[]>;
@@ -181,6 +187,7 @@ export interface OutboxStore {
     authorize: OutboxReplayAuthorizer,
   ): Promise<OutboxRecord>;
   listAttempts(eventId: string): Promise<readonly OutboxAttempt[]>;
+  readDiagnostics?(signal: AbortSignal): Promise<OutboxDiagnosticsSnapshot>;
 }
 
 export interface OutboxAdministrationStore {

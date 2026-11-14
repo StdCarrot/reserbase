@@ -24,6 +24,7 @@ import {
 } from "@reserbase/core";
 import { In, type DataSource, type EntityManager } from "typeorm";
 
+import { startInventoryLockMeasurement } from "../diagnostics.js";
 import {
   bookingAllocationEntityName,
   type BookingAllocationRecord,
@@ -1662,17 +1663,23 @@ async function ensureAndLockGuardKeys(
   guards: readonly InventoryGuardKey[],
 ) {
   const repository = manager.getRepository(inventoryGuardEntityName);
-  for (const guard of guards) {
-    await repository.createQueryBuilder().insert().values(guard).orIgnore().execute();
-  }
-  if (!locksRows(manager)) {
-    return;
-  }
-  for (const guard of guards) {
-    await repository.createQueryBuilder("guard")
-      .setLock("pessimistic_write")
-      .where(guard)
-      .getOneOrFail();
+  const rowLocks = locksRows(manager);
+  const finish = rowLocks && guards.length > 0
+    ? startInventoryLockMeasurement(manager.connection)
+    : undefined;
+  try {
+    for (const guard of guards) {
+      await repository.createQueryBuilder().insert().values(guard).orIgnore().execute();
+    }
+    if (!rowLocks) return;
+    for (const guard of guards) {
+      await repository.createQueryBuilder("guard")
+        .setLock("pessimistic_write")
+        .where(guard)
+        .getOneOrFail();
+    }
+  } finally {
+    finish?.();
   }
 }
 

@@ -69,7 +69,7 @@ import {
 import { tenantRecordNotFound } from "./repository-errors.js";
 import {
   requireActiveTransactionManager,
-  runInTransaction,
+  runInventoryInTransaction,
 } from "./transaction.js";
 
 export interface TypeOrmBookingSeriesRepository extends BookingSeriesRepository {}
@@ -1192,5 +1192,5 @@ export function runTypeOrmBookingSeriesTransaction<T>(
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
   }
-  return runInTransaction(dataSource, operation);
+  return runInventoryInTransaction(dataSource, operation);
 }

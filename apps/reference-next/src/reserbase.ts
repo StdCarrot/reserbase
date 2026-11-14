@@ -25,6 +25,7 @@ import {
 
 import {
   checkReferenceDatabaseReadiness,
+  checkReferenceMigrationCounts,
   getReferenceDataSource,
   initializeReferenceDataSource,
 } from "./data-source.js";
@@ -319,6 +320,10 @@ function createReferenceReserbase() {
       return response;
     },
     initializeDataSource: initializeReferenceCompositionDataSource,
+    migrationDiagnostics: {
+      dialect: "sqlite",
+      check: checkReferenceMigrationCounts,
+    },
     jobExecution: {
       delivery: {
         outboxStore: (initializedDataSource) => (

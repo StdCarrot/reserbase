@@ -1,5 +1,7 @@
 import type { DataSource, EntityManager } from "typeorm";
 
+import { startInventoryLockMeasurement } from "../diagnostics.js";
+
 type TransactionIsolation =
   | "READ COMMITTED"
   | "REPEATABLE READ"
@@ -59,6 +61,20 @@ export function runInTransaction<T>(
     : dataSource.transaction(isolation, operation));
 }
 
+export function runInventoryInTransaction<T>(
+  dataSource: DataSource,
+  operation: (manager: EntityManager) => Promise<T>,
+): Promise<T> {
+  const finish = dataSource.options.type === "better-sqlite3"
+    ? startInventoryLockMeasurement(dataSource)
+    : undefined;
+  if (finish === undefined) return runInTransaction(dataSource, operation);
+  return runInTransaction(dataSource, (manager) => {
+    finish();
+    return operation(manager);
+  });
+}
+
 export function runSqliteImmediateTransaction<T>(
   dataSource: DataSource,
   operation: (manager: EntityManager) => Promise<T>,
@@ -66,11 +82,16 @@ export function runSqliteImmediateTransaction<T>(
   if (dataSource.options.type !== "better-sqlite3") {
     throw new TypeError("BEGIN IMMEDIATE is available only for SQLite.");
   }
+  const finish = startInventoryLockMeasurement(dataSource);
   return runDatabaseOperation(dataSource, async () => {
     const queryRunner = dataSource.createQueryRunner();
     await queryRunner.connect();
     try {
-      await queryRunner.query("BEGIN IMMEDIATE");
+      try {
+        await queryRunner.query("BEGIN IMMEDIATE");
+      } finally {
+        finish?.();
+      }
       const result = await operation(queryRunner.manager);
       await queryRunner.query("COMMIT");
       return result;

@@ -1,3 +1,4 @@
+import { markDiagnosticOperation, recordDiagnosticError } from "../diagnostics/request.js";
 import type { ReserbaseInstance, ReserbaseRequestContext } from "@reserbase/core";
 
 import type {
@@ -216,6 +217,7 @@ function errorResponse(
   rateLimit?: RateLimitResult,
 ) {
   const mapped = apiErrorFromUnknown(error, requestId);
+  recordDiagnosticError(mapped.body.code);
   const headers = commonHeaders(requestId, origin, rateLimit);
   for (const [key, value] of Object.entries(mapped.headers ?? {})) {
     headers.set(key, value);
@@ -330,6 +332,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
       const url = new URL(request.url);
       const path = requestPath(url, config.publicMountPaths.apiPath);
       if (path === undefined) return null;
+      markDiagnosticOperation("rest");
       let requestId = requestIdentifier(request);
       let origin: string | undefined;
       let rateLimit: RateLimitResult | undefined;
@@ -384,6 +387,11 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
             405,
             { headers: { allow: [...allowedMethods, "OPTIONS"].join(", ") } },
           );
+        }
+        if (selectedExtension !== undefined) {
+          markDiagnosticOperation("extension");
+        } else if (selected !== undefined) {
+          markDiagnosticOperation(selected.route.definition.operationId);
         }
         requireJsonResponseAccepted(request);
         const context = await config.core.resolveRequestContext(request);

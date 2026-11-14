@@ -61,6 +61,41 @@ export interface WebhookSubscriptionResource {
   readonly disabledAt: string | null;
 }
 
+export interface OperationalProbe {
+  readonly components: readonly OperationalComponent[];
+}
+
+export interface OperationalComponent {
+  readonly name: string;
+  readonly status: "available" | "degraded" | "unavailable";
+  readonly errorCode?: string;
+}
+
+export interface OperationalMigrationCurrent {
+  readonly status: "current";
+  readonly dialect: "postgres" | "mysql" | "sqlite";
+  readonly applied: number;
+  readonly pending: number;
+  readonly warnings: readonly "SQLITE_SINGLE_NODE_ONLY"[];
+}
+
+export interface OperationalMigrationPending {
+  readonly status: "pending";
+  readonly dialect: "postgres" | "mysql" | "sqlite";
+  readonly applied: number;
+  readonly pending: number;
+  readonly warnings: readonly "SQLITE_SINGLE_NODE_ONLY"[];
+}
+
+export interface OperationalMigrationUnavailable {
+  readonly status: "unavailable";
+  readonly dialect?: "postgres" | "mysql" | "sqlite";
+  readonly errorCode: "MIGRATION_CHECK_FAILED" | "MIGRATION_CHECK_TIMEOUT" | "MIGRATION_CHECK_NOT_CONFIGURED";
+  readonly warnings: readonly "SQLITE_SINGLE_NODE_ONLY"[];
+}
+
+export type DiagnosticInput = Pick<OperationInput, "headers" | "signal">;
+
 export interface ApiErrorBody {
   readonly code: string;
   readonly message: string;
@@ -924,6 +959,223 @@ const operationsById = new Map(CORE_OPERATIONS.map((operation) => (
   [operation.operationId as CoreOperationId, operation]
 )));
 
+type OperationalSchema = Readonly<{
+  $ref?: string;
+  type?: string;
+  required?: readonly string[];
+  additionalProperties?: false;
+  properties?: Readonly<Record<string, OperationalSchema>>;
+  oneOf?: readonly OperationalSchema[];
+  items?: OperationalSchema;
+  enum?: readonly string[];
+  minimum?: number;
+  maximum?: number;
+}>;
+
+const operationalSchemas: Readonly<Record<string, OperationalSchema>> =
+  {
+  "OperationalProbe": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "components"
+    ],
+    "properties": {
+      "components": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/OperationalComponent"
+        }
+      }
+    }
+  },
+  "OperationalComponent": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "name",
+      "status"
+    ],
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "available",
+          "degraded",
+          "unavailable"
+        ]
+      },
+      "errorCode": {
+        "type": "string"
+      }
+    }
+  },
+  "OperationalMigrationCurrent": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "status",
+      "dialect",
+      "applied",
+      "pending",
+      "warnings"
+    ],
+    "properties": {
+      "status": {
+        "type": "string",
+        "enum": [
+          "current"
+        ]
+      },
+      "dialect": {
+        "type": "string",
+        "enum": [
+          "postgres",
+          "mysql",
+          "sqlite"
+        ]
+      },
+      "applied": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "pending": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 0
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "SQLITE_SINGLE_NODE_ONLY"
+          ]
+        }
+      }
+    }
+  },
+  "OperationalMigrationPending": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "status",
+      "dialect",
+      "applied",
+      "pending",
+      "warnings"
+    ],
+    "properties": {
+      "status": {
+        "type": "string",
+        "enum": [
+          "pending"
+        ]
+      },
+      "dialect": {
+        "type": "string",
+        "enum": [
+          "postgres",
+          "mysql",
+          "sqlite"
+        ]
+      },
+      "applied": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "pending": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "SQLITE_SINGLE_NODE_ONLY"
+          ]
+        }
+      }
+    }
+  },
+  "OperationalMigrationUnavailable": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "status",
+      "errorCode",
+      "warnings"
+    ],
+    "properties": {
+      "status": {
+        "type": "string",
+        "enum": [
+          "unavailable"
+        ]
+      },
+      "dialect": {
+        "type": "string",
+        "enum": [
+          "postgres",
+          "mysql",
+          "sqlite"
+        ]
+      },
+      "errorCode": {
+        "type": "string",
+        "enum": [
+          "MIGRATION_CHECK_FAILED",
+          "MIGRATION_CHECK_TIMEOUT",
+          "MIGRATION_CHECK_NOT_CONFIGURED"
+        ]
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "SQLITE_SINGLE_NODE_ONLY"
+          ]
+        }
+      }
+    }
+  }
+};
+
+function validDiagnostic(schema: OperationalSchema, value: unknown): boolean {
+  if (schema.$ref !== undefined) {
+    const target = operationalSchemas[schema.$ref.split("/").at(-1) ?? ""];
+    return target !== undefined && validDiagnostic(target, value);
+  }
+  if (schema.oneOf !== undefined) {
+    return schema.oneOf.some((candidate) => validDiagnostic(candidate, value));
+  }
+  if (schema.type === "string") {
+    return typeof value === "string" && (schema.enum === undefined || schema.enum.includes(value));
+  }
+  if (schema.type === "integer") {
+    return typeof value === "number" && Number.isSafeInteger(value)
+      && (schema.minimum === undefined || value >= schema.minimum)
+      && (schema.maximum === undefined || value <= schema.maximum);
+  }
+  if (schema.type === "array") {
+    const items = schema.items;
+    return items !== undefined && Array.isArray(value)
+      && value.every((item) => validDiagnostic(items, item));
+  }
+  if (schema.type !== "object" || schema.properties === undefined
+    || typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const fields = schema.properties;
+  return (schema.required ?? []).every((name) => Object.hasOwn(value, name))
+    && Object.entries(value).every(([name, field]) => (
+      Object.hasOwn(fields, name) && validDiagnostic(fields[name]!, field)
+    ));
+}
+
 function apiErrorBody(value: unknown): ApiErrorBody | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return;
   const body = value as Record<string, unknown>;
@@ -964,6 +1216,27 @@ export class ReserbaseClient {
     this.#baseUrl = baseUrl(config.baseUrl);
     this.#fetch = config.fetch ?? globalThis.fetch.bind(globalThis);
     this.#headers = Object.freeze({ ...(config.headers ?? {}) });
+  }
+
+  async #diagnostic(
+    path: string,
+    schemas: Readonly<Record<string, OperationalSchema>>,
+    input: DiagnosticInput,
+  ): Promise<{ readonly status: number; readonly body: unknown }> {
+    const response = await this.#fetch(new Request(new URL(`${this.#baseUrl}${path}`), {
+      headers: new Headers({ accept: "application/json", ...this.#headers, ...input.headers }),
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    }));
+    const body: unknown = await response.json().catch(() => undefined);
+    const schema = schemas[response.status];
+    if (schema !== undefined && validDiagnostic(schema, body)) {
+      return { status: response.status, body };
+    }
+    throw new ReserbaseApiError(response.status, apiErrorBody(body) ?? {
+      code: "INVALID_API_ERROR",
+      message: "The server returned an invalid diagnostic response.",
+      requestId: response.headers.get("x-request-id") ?? "unknown",
+    });
   }
 
   async invoke(
@@ -1481,6 +1754,55 @@ export class ReserbaseClient {
 
   webhookSubscriptionUpdate(input: OperationInput = {}) {
     return this.invoke("webhookSubscription.update", input);
+  }
+
+  diagnosticsLiveness(input: DiagnosticInput = {}) {
+    return this.#diagnostic(
+      "/liveness",
+      {
+        "200": {
+          "$ref": "#/components/schemas/OperationalProbe"
+        }
+      },
+      input,
+    ) as Promise<{ readonly status: 200; readonly body: OperationalProbe }>;
+  }
+
+  diagnosticsMigrations(input: DiagnosticInput = {}) {
+    return this.#diagnostic(
+      "/migrations",
+      {
+        "200": {
+          "$ref": "#/components/schemas/OperationalMigrationCurrent"
+        },
+        "503": {
+          "oneOf": [
+            {
+              "$ref": "#/components/schemas/OperationalMigrationPending"
+            },
+            {
+              "$ref": "#/components/schemas/OperationalMigrationUnavailable"
+            }
+          ]
+        }
+      },
+      input,
+    ) as Promise<{ readonly status: 200; readonly body: OperationalMigrationCurrent } | { readonly status: 503; readonly body: OperationalMigrationPending | OperationalMigrationUnavailable }>;
+  }
+
+  diagnosticsReadiness(input: DiagnosticInput = {}) {
+    return this.#diagnostic(
+      "/readiness",
+      {
+        "200": {
+          "$ref": "#/components/schemas/OperationalProbe"
+        },
+        "503": {
+          "$ref": "#/components/schemas/OperationalProbe"
+        }
+      },
+      input,
+    ) as Promise<{ readonly status: 200; readonly body: OperationalProbe } | { readonly status: 503; readonly body: OperationalProbe }>;
   }
 }
 

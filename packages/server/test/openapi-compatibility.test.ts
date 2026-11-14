@@ -43,14 +43,17 @@ const ONE_TIME_SECRET_OPERATION_IDS = [
 describe("core OpenAPI 3.1 contract", () => {
   test("derives every stable operation from the route and operation catalogs", () => {
     const document = CORE_OPENAPI_DOCUMENT as unknown as Record<string, any>;
-    const operations = Object.values(document.paths)
+    const productPaths = Object.entries(document.paths).filter(([, path]: [string, any]) => (
+      !path.get?.["x-reserbase-operational"]
+    ));
+    const operations = productPaths.map(([, path]) => path)
       .flatMap((path: any) => Object.values(path))
       .map((value: any) => value.operationId);
 
     expect(document.openapi).toBe("3.1.0");
     expect(new Set(operations)).toEqual(new Set(CORE_OPERATION_IDS));
     expect(operations).toHaveLength(115);
-    expect(Object.keys(document.paths)).toHaveLength(new Set(
+    expect(productPaths).toHaveLength(new Set(
       CORE_ROUTES.map(({ path }) => path),
     ).size);
     expect(document["x-reserbase-permissions"])
@@ -59,6 +62,28 @@ describe("core OpenAPI 3.1 contract", () => {
     expect(JSON.stringify(document)).not.toMatch(
       /(?:generatedAt|timestamp)\s*"?:/i,
     );
+  });
+
+  test("documents the full server's unauthenticated operational routes and response schemas", () => {
+    const document = CORE_OPENAPI_DOCUMENT as Record<string, any>;
+    const liveness = document.paths["/liveness"].get;
+    const readiness = document.paths["/readiness"].get;
+    const migrations = document.paths["/migrations"].get;
+    expect(liveness.operationId).toBe("diagnostics.liveness");
+    expect(readiness.operationId).toBe("diagnostics.readiness");
+    expect(migrations.operationId).toBe("diagnostics.migrations");
+    expect(liveness.responses).not.toHaveProperty("503");
+    for (const endpoint of [liveness, readiness, migrations]) {
+      expect(endpoint.security).toEqual([]);
+      expect(endpoint.responses[200].headers["Cache-Control"].schema.enum).toEqual(["no-store"]);
+    }
+    expect(readiness.responses[503].content["application/json"].schema).toEqual({
+      $ref: "#/components/schemas/OperationalProbe",
+    });
+    expect(migrations.responses[503].content["application/json"].schema.oneOf).toEqual([
+      { $ref: "#/components/schemas/OperationalMigrationPending" },
+      { $ref: "#/components/schemas/OperationalMigrationUnavailable" },
+    ]);
   });
 
   test("keeps organization, idempotency, nullable, success, and error metadata", () => {

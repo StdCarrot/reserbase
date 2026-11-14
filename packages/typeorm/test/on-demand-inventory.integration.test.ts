@@ -25,6 +25,8 @@ import {
   createTypeOrmScheduleRepository,
   createTypeOrmTenancyRepositories,
   retryInventoryTransaction,
+  withTypeOrmDiagnostics,
+  type TypeOrmMetric,
 } from "../src/index.js";
 import { namespaceTableName } from "../src/namespace.js";
 
@@ -429,6 +431,80 @@ async function createFixture() {
 }
 
 describe("TypeORM on-demand inventory", () => {
+  test.each(["postgres", "mysql"] as const)(
+    "reports a queued acquisition when the %s primary pool is full",
+    async (dialect) => {
+      const fixture = await createDatabaseFixture(dialect);
+      const configured = fixture.createDataSource({
+        entities: [],
+        migrations: [],
+        synchronize: false,
+      });
+      const options = configured.options;
+      if (options.type !== "postgres" && options.type !== "mysql") {
+        throw new TypeError("The pool test requires PostgreSQL or MySQL.");
+      }
+      const dataSource = new DataSource({ ...options, poolSize: 1 });
+      try {
+        await dataSource.initialize();
+        const sharedPoolSource = new DataSource({ ...options, poolSize: 1 });
+        const poolKey = dialect === "postgres" ? "master" : "pool";
+        // Keep lifetime ownership with the initialized source while the second
+        // source represents another observer of the same native connection pool.
+        Object.assign(sharedPoolSource.driver, {
+          [poolKey]: Reflect.get(dataSource.driver, poolKey),
+        });
+        const first = dataSource.createQueryRunner("master");
+        const second = dataSource.createQueryRunner("master");
+        const metrics: TypeOrmMetric[] = [];
+        const outerMetrics: TypeOrmMetric[] = [];
+        const idleMetrics: TypeOrmMetric[] = [];
+        const idle = dataSource.createQueryRunner("master");
+        await withTypeOrmDiagnostics(dataSource, (metric) => {
+          idleMetrics.push(metric);
+        }, async () => {
+          try {
+            await idle.connect();
+          } finally {
+            await idle.release();
+          }
+        });
+        expect(idleMetrics).toEqual([]);
+        const firstAcquisition = first.connect();
+        await withTypeOrmDiagnostics(dataSource, (metric) => {
+          outerMetrics.push(metric);
+        }, async () => {
+          const acquired = withTypeOrmDiagnostics(sharedPoolSource, (metric) => {
+            metrics.push(metric);
+          }, async () => {
+            try {
+              await second.connect();
+            } finally {
+              await second.release();
+            }
+          });
+          await firstAcquisition;
+          await first.release();
+          await acquired;
+        });
+        expect(outerMetrics).toEqual([]);
+        expect(metrics).toEqual([{
+          name: "database.pool_saturation",
+          value: 1,
+          unit: "count",
+          attributes: { dialect },
+        }]);
+      } finally {
+        try {
+          if (dataSource.isInitialized) await dataSource.destroy();
+        } finally {
+          await fixture.dispose();
+        }
+      }
+    },
+    30_000,
+  );
+
   test.each(["postgres", "mysql"] as const)(
     "serializes complete schedule replacements on %s",
     async (dialect) => {

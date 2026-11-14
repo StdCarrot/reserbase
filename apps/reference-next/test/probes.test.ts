@@ -30,10 +30,43 @@ afterAll(async () => {
 
 const readiness = "/api/reserbase/readiness";
 const liveness = "/api/reserbase/liveness";
+const migrationStatus = "/api/reserbase/health/migrations";
 
 function probeRequest(path: string, method = "GET") {
   return new Request(`https://example.test${path}`, { method });
 }
+
+test("reports aggregate migrations and SQLite's single-node limit without initializing the primary", async () => {
+  const observer = new DataSource(dataSources.referenceDataSource.options);
+  await observer.initialize();
+  try {
+    const pending = await routes.GET(probeRequest(migrationStatus));
+    expect(pending.status).toBe(503);
+    await expect(pending.json()).resolves.toEqual({
+      status: "pending",
+      dialect: "sqlite",
+      applied: 0,
+      pending: observer.migrations.length,
+      warnings: ["SQLITE_SINGLE_NODE_ONLY"],
+    });
+    expect(await observer.query("SELECT name FROM sqlite_master")).toEqual([]);
+
+    await observer.runMigrations();
+    const current = await routes.GET(probeRequest("/api/reserbase/v1/migrations"));
+    expect(current.status).toBe(200);
+    expect(current.headers.get("cache-control")).toBe("no-store");
+    await expect(current.json()).resolves.toEqual({
+      status: "current",
+      dialect: "sqlite",
+      applied: observer.migrations.length,
+      pending: 0,
+      warnings: ["SQLITE_SINGLE_NODE_ONLY"],
+    });
+    expect(dataSources.referenceDataSource.isInitialized).toBe(false);
+  } finally {
+    await observer.destroy();
+  }
+});
 
 test("liveness reports process availability without opening the database", async () => {
   const response = await routes.GET(probeRequest(liveness));
@@ -78,6 +111,18 @@ test("readiness does not create a missing database or migration ledger", async (
   expect(head.status).toBe(503);
   expect(head.headers.get("cache-control")).toBe("no-store");
   await expect(head.text()).resolves.toBe("");
+  await expect(stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+  const failedMigrations = await routes.GET(probeRequest(migrationStatus));
+  expect(failedMigrations.status).toBe(503);
+  await expect(failedMigrations.json()).resolves.toEqual({
+    status: "unavailable",
+    dialect: "sqlite",
+    warnings: ["SQLITE_SINGLE_NODE_ONLY"],
+    errorCode: "MIGRATION_CHECK_FAILED",
+  });
+  const migrationHead = await routes.HEAD(probeRequest(migrationStatus, "HEAD"));
+  expect(migrationHead.status).toBe(503);
+  await expect(migrationHead.text()).resolves.toBe("");
   await expect(stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
 
   const unmigrated = new DataSource(dataSources.referenceDataSource.options);

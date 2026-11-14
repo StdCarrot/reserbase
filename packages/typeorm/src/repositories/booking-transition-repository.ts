@@ -30,6 +30,7 @@ import type {
   QueryDeepPartialEntity,
 } from "typeorm";
 
+import { measureInventoryLock } from "../diagnostics.js";
 import {
   bookingAllocationEntityName,
   type BookingAllocationRecord,
@@ -64,7 +65,7 @@ import {
 } from "./resource-allocation.js";
 import {
   requireActiveTransactionManager,
-  runInTransaction,
+  runInventoryInTransaction,
 } from "./transaction.js";
 
 export type BookingTransitionApplyOptions = Readonly<{
@@ -227,10 +228,13 @@ async function lockOccurrence(
   const query = manager.getRepository(occurrenceEntityName)
     .createQueryBuilder("occurrence")
     .where({ organizationId, occurrenceId });
-  if (locksRows(manager)) {
+  const rowLocks = locksRows(manager);
+  if (rowLocks) {
     query.setLock("pessimistic_write");
   }
-  const occurrence = await query.getOne() as OccurrenceRecord | null;
+  const occurrence = await (rowLocks
+    ? measureInventoryLock(manager.connection, () => query.getOne())
+    : query.getOne()) as OccurrenceRecord | null;
   if (occurrence === null) {
     throw tenantRecordNotFound();
   }
@@ -536,10 +540,13 @@ async function requireOffering(
       organizationId: booking.organizationId,
       serviceOfferingId: booking.serviceOfferingId,
     });
-  if (locksRows(manager)) {
+  const rowLocks = locksRows(manager);
+  if (rowLocks) {
     query.setLock("pessimistic_write");
   }
-  const offering = await query.getOne();
+  const offering = await (rowLocks
+    ? measureInventoryLock(manager.connection, () => query.getOne())
+    : query.getOne());
   const expectedMode = booking.occurrenceId === null
     ? "ON_DEMAND"
     : "FIXED_OCCURRENCE";
@@ -1289,5 +1296,5 @@ export function runTypeOrmBookingTransitionTransaction<T>(
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
   }
-  return runInTransaction(dataSource, operation);
+  return runInventoryInTransaction(dataSource, operation);
 }

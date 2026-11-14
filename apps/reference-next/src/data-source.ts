@@ -19,8 +19,8 @@ const dataSourceMigrationKey = Symbol.for(
 const dataSourceDestructionKey = Symbol.for(
   "@reserbase/reference-next/data-source-destruction/0.0.0",
 );
-const databaseReadinessKey = Symbol.for(
-  "@reserbase/reference-next/database-readiness/0.0.0",
+const databaseInspectionKey = Symbol.for(
+  "@reserbase/reference-next/database-inspection/0.0.0",
 );
 const globalDataSources = globalThis as typeof globalThis & {
   [key: symbol]: unknown;
@@ -151,10 +151,14 @@ function databaseLifecycleInProgress() {
     || globalDataSources[dataSourceDestructionKey] !== undefined;
 }
 
-async function runDatabaseReadinessCheck(signal?: AbortSignal): Promise<ProbeResult> {
+type DatabaseInspection =
+  | Readonly<{ applied: number; pending: number }>
+  | Readonly<{ errorCode: "DATABASE_NOT_INITIALIZED" | "DATABASE_UNREACHABLE" }>;
+
+async function runDatabaseInspection(signal?: AbortSignal): Promise<DatabaseInspection> {
   signal?.throwIfAborted();
   if (databaseLifecycleInProgress()) {
-    return databaseReadiness("DATABASE_NOT_INITIALIZED");
+    return { errorCode: "DATABASE_NOT_INITIALIZED" };
   }
 
   const primary = getReferenceDataSource();
@@ -163,10 +167,10 @@ async function runDatabaseReadinessCheck(signal?: AbortSignal): Promise<ProbeRes
     if (!primary.isInitialized) {
       const options = primary.options;
       if (options.type !== "better-sqlite3" || options.database === ":memory:") {
-        return databaseReadiness("DATABASE_NOT_INITIALIZED");
+        return { errorCode: "DATABASE_NOT_INITIALIZED" };
       }
       if (!(await stat(options.database)).isFile()) {
-        return databaseReadiness("DATABASE_UNREACHABLE");
+        return { errorCode: "DATABASE_UNREACHABLE" };
       }
       signal?.throwIfAborted();
 
@@ -187,27 +191,40 @@ async function runDatabaseReadinessCheck(signal?: AbortSignal): Promise<ProbeRes
     signal?.throwIfAborted();
     const pending = await new MigrationExecutor(connection).getPendingMigrations();
     if (databaseLifecycleInProgress()) {
-      return databaseReadiness("DATABASE_NOT_INITIALIZED");
+      return { errorCode: "DATABASE_NOT_INITIALIZED" };
     }
-    return databaseReadiness(
-      pending.length > 0 ? "DATABASE_MIGRATIONS_PENDING" : undefined,
-    );
+    return {
+      applied: connection.migrations.length - pending.length,
+      pending: pending.length,
+    };
   } finally {
     if (readOnly?.isInitialized) await readOnly.destroy();
   }
 }
 
-export function checkReferenceDatabaseReadiness(signal?: AbortSignal): Promise<ProbeResult> {
-  const inFlight = globalDataSources[databaseReadinessKey];
-  if (inFlight !== undefined) return inFlight as Promise<ProbeResult>;
+function inspectReferenceDatabase(signal?: AbortSignal): Promise<DatabaseInspection> {
+  const inFlight = globalDataSources[databaseInspectionKey];
+  if (inFlight !== undefined) return inFlight as Promise<DatabaseInspection>;
 
-  const check = runDatabaseReadinessCheck(signal)
-    .catch(() => databaseReadiness("DATABASE_UNREACHABLE"))
+  const check = runDatabaseInspection(signal)
+    .catch((): DatabaseInspection => ({ errorCode: "DATABASE_UNREACHABLE" }))
     .finally(() => {
-      delete globalDataSources[databaseReadinessKey];
+      delete globalDataSources[databaseInspectionKey];
     });
-  globalDataSources[databaseReadinessKey] = check;
+  globalDataSources[databaseInspectionKey] = check;
   return check;
+}
+
+export async function checkReferenceDatabaseReadiness(signal?: AbortSignal): Promise<ProbeResult> {
+  const result = await inspectReferenceDatabase(signal);
+  return databaseReadiness("errorCode" in result ? result.errorCode
+    : result.pending > 0 ? "DATABASE_MIGRATIONS_PENDING" : undefined);
+}
+
+export async function checkReferenceMigrationCounts(signal?: AbortSignal) {
+  const result = await inspectReferenceDatabase(signal);
+  if ("errorCode" in result) throw new Error(result.errorCode);
+  return result;
 }
 
 export const referenceDataSource = getReferenceDataSource();

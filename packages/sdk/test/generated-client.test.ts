@@ -14,6 +14,63 @@ import {
 } from "../src/generated/v1.js";
 
 describe("generated v1 client", () => {
+  test("reads mounted operational responses, including a typed unavailable result", async () => {
+    const probe = {
+      components: [{ name: "database", status: "unavailable" }],
+    };
+    const migrations = {
+      status: "pending",
+      dialect: "sqlite",
+      applied: 4,
+      pending: 1,
+      warnings: ["SQLITE_SINGLE_NODE_ONLY"],
+    };
+    const urls: string[] = [];
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      const request = input instanceof Request ? input : new Request(input);
+      urls.push(request.url);
+      expect(request.method).toBe("GET");
+      switch (new URL(request.url).pathname) {
+        case "/custom/v1/liveness":
+          return Response.json({ components: [{ name: "process", status: "available" }] });
+        case "/custom/v1/readiness":
+          return Response.json(probe, { status: 503 });
+        case "/custom/v1/migrations":
+          return Response.json(migrations, { status: 503 });
+        default:
+          return new Response(null, { status: 404 });
+      }
+    });
+    const client = createReserbaseClient({ baseUrl: "https://example.test/custom/v1/", fetch });
+    await expect(client.diagnosticsLiveness()).resolves.toMatchObject({ status: 200 });
+    await expect(client.diagnosticsReadiness()).resolves.toEqual({ status: 503, body: probe });
+    const result = await client.diagnosticsMigrations();
+    expect(result).toEqual({ status: 503, body: migrations });
+    if (result.status === 503 && result.body.status === "pending") {
+      expectTypeOf(result.body.pending).toEqualTypeOf<number>();
+    }
+    expect(urls).toEqual([
+      "https://example.test/custom/v1/liveness",
+      "https://example.test/custom/v1/readiness",
+      "https://example.test/custom/v1/migrations",
+    ]);
+  });
+
+  test("rejects malformed or unexpected diagnostic service failures", async () => {
+    const client = createReserbaseClient({
+      baseUrl: "https://example.test/custom/v1",
+      fetch: vi.fn(async () => Response.json({ components: [] }, { status: 503 })),
+    });
+    await expect(client.diagnosticsLiveness()).rejects.toMatchObject({
+      status: 503, code: "INVALID_API_ERROR",
+    });
+    await expect(client.diagnosticsMigrations()).rejects.toMatchObject({
+      status: 503, code: "INVALID_API_ERROR",
+    });
+    await expect(client.bookingList()).rejects.toMatchObject({
+      status: 503, code: "INVALID_API_ERROR",
+    });
+  });
   test("contains every core operation without a server runtime dependency", () => {
     const source = readFileSync(
       new URL("../src/generated/v1.ts", import.meta.url),

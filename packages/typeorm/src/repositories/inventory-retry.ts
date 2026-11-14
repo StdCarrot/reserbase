@@ -1,5 +1,7 @@
 import { inventoryContention } from "@reserbase/core";
 
+import { observeInventoryRetry } from "../diagnostics.js";
+
 export interface InventoryRetryOptions {
   readonly baseDelayMilliseconds?: number;
   readonly delay?: (milliseconds: number) => Promise<void>;
@@ -70,6 +72,7 @@ export async function retryInventoryTransaction<T>(
       }
       const exponentialDelay = baseDelayMilliseconds * 2 ** (attempt - 1);
       await delay(exponentialDelay + Math.floor(jitter * baseDelayMilliseconds));
+      observeInventoryRetry();
     }
   }
   throw inventoryContention(lastTransientFailure);

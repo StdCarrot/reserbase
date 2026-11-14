@@ -111,12 +111,17 @@ describe("Next.js public mount composition", () => {
       core: createCoreInstance(),
       dataSource: { isInitialized: false },
       initializeDataSource,
+      migrationDiagnostics: {
+        dialect: "postgres",
+        async check() { return { applied: 5, pending: 1 }; },
+      },
       publicMountPaths: createPublicMountPaths({ apiPath: "/host/bookings/v2" }),
     });
     const next = createNextReserbase({ server });
     const base = "https://example.test/host/bookings/v2";
     const live = await next.GET(new Request(`${base}/liveness`));
     const ready = await next.GET(new Request(`${base}/readiness`));
+    const migrations = await next.GET(new Request(`${base}/migrations`));
 
     expect(live.status).toBe(200);
     await expect(live.json()).resolves.toEqual({
@@ -125,6 +130,15 @@ describe("Next.js public mount composition", () => {
     expect(ready.status).toBe(200);
     await expect(ready.json()).resolves.toEqual({
       components: [{ name: "database", status: "available" }],
+    });
+    expect(migrations.status).toBe(503);
+    expect(migrations.headers.get("cache-control")).toBe("no-store");
+    await expect(migrations.json()).resolves.toEqual({
+      status: "pending",
+      dialect: "postgres",
+      applied: 5,
+      pending: 1,
+      warnings: [],
     });
     expect(initializeDataSource).not.toHaveBeenCalled();
   });

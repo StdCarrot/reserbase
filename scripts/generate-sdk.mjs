@@ -24,6 +24,8 @@ function operations(document) {
         method: method.toUpperCase(),
         path,
         resultPolicy: operation["x-reserbase-result-policy"],
+        operational: operation["x-reserbase-operational"] === true,
+        responses: operation.responses,
         successResponse: Object.entries(operation.responses ?? {})
           .find(([status]) => /^2\d\d$/u.test(status))?.[1],
       });
@@ -58,6 +60,8 @@ const issuanceTypes = new Map([
 ]);
 
 function schemaType(schema) {
+  if (typeof schema?.$ref === "string") return schema.$ref.split("/").at(-1);
+  if (Array.isArray(schema?.oneOf)) return schema.oneOf.map(schemaType).join(" | ");
   if (Array.isArray(schema?.type)) {
     return schema.type.map((type) => schemaType({ ...schema, type })).join(" | ");
   }
@@ -72,6 +76,19 @@ function schemaType(schema) {
   if (schema?.type === "boolean") return "boolean";
   if (schema?.type === "null") return "null";
   return "JsonValue";
+}
+
+function operationalTypes(document) {
+  const schemas = Object.fromEntries(Object.entries(document.components.schemas)
+    .filter(([name]) => name.startsWith("Operational")));
+  const interfaces = Object.entries(schemas).map(([name, schema]) => {
+    const required = new Set(schema.required);
+    const fields = Object.entries(schema.properties).map(([field, property]) => (
+      `  readonly ${field}${required.has(field) ? "" : "?"}: ${schemaType(property)};`
+    ));
+    return `export interface ${name} {\n${fields.join("\n")}\n}`;
+  }).join("\n\n");
+  return { schemas, interfaces };
 }
 
 function resourceInterfaces(entries) {
@@ -111,7 +128,23 @@ function methodName(operationId) {
 }
 
 function sdkSource(document) {
-  const entries = operations(document);
+  const allEntries = operations(document);
+  const entries = allEntries.filter(({ operational }) => !operational);
+  const diagnostics = allEntries.filter(({ operational }) => operational);
+  const diagnosticMethods = diagnostics.map(({ operationId, path, responses }) => {
+    const schemas = Object.fromEntries(Object.entries(responses).map(([status, value]) => [
+      status,
+      value.content["application/json"].schema,
+    ]));
+    const result = Object.entries(schemas).map(([status, schema]) => (
+      `{ readonly status: ${status}; readonly body: ${schemaType(schema)} }`
+    )).join(" | ");
+    const schemaArgument = JSON.stringify(schemas, null, 2).replaceAll("\n", "\n      ");
+    return `  ${methodName(operationId)}(input: DiagnosticInput = {}) {\n`
+      + `    return this.#diagnostic(\n      ${JSON.stringify(path)},\n      ${schemaArgument},\n`
+      + `      input,\n    ) as Promise<${result}>;\n  }`;
+  }).join("\n\n");
+  const operational = operationalTypes(document);
   const publicEntries = entries.map(({
     operationId,
     method,
@@ -157,6 +190,10 @@ export interface OneTimeSecretIssuance<
 }
 
 ${interfaces}
+
+${operational.interfaces}
+
+export type DiagnosticInput = Pick<OperationInput, "headers" | "signal">;
 
 export interface ApiErrorBody {
   readonly code: string;
@@ -218,6 +255,52 @@ const operationsById = new Map(CORE_OPERATIONS.map((operation) => (
   [operation.operationId as CoreOperationId, operation]
 )));
 
+type OperationalSchema = Readonly<{
+  $ref?: string;
+  type?: string;
+  required?: readonly string[];
+  additionalProperties?: false;
+  properties?: Readonly<Record<string, OperationalSchema>>;
+  oneOf?: readonly OperationalSchema[];
+  items?: OperationalSchema;
+  enum?: readonly string[];
+  minimum?: number;
+  maximum?: number;
+}>;
+
+const operationalSchemas: Readonly<Record<string, OperationalSchema>> =
+  ${JSON.stringify(operational.schemas, null, 2)};
+
+function validDiagnostic(schema: OperationalSchema, value: unknown): boolean {
+  if (schema.$ref !== undefined) {
+    const target = operationalSchemas[schema.$ref.split("/").at(-1) ?? ""];
+    return target !== undefined && validDiagnostic(target, value);
+  }
+  if (schema.oneOf !== undefined) {
+    return schema.oneOf.some((candidate) => validDiagnostic(candidate, value));
+  }
+  if (schema.type === "string") {
+    return typeof value === "string" && (schema.enum === undefined || schema.enum.includes(value));
+  }
+  if (schema.type === "integer") {
+    return typeof value === "number" && Number.isSafeInteger(value)
+      && (schema.minimum === undefined || value >= schema.minimum)
+      && (schema.maximum === undefined || value <= schema.maximum);
+  }
+  if (schema.type === "array") {
+    const items = schema.items;
+    return items !== undefined && Array.isArray(value)
+      && value.every((item) => validDiagnostic(items, item));
+  }
+  if (schema.type !== "object" || schema.properties === undefined
+    || typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const fields = schema.properties;
+  return (schema.required ?? []).every((name) => Object.hasOwn(value, name))
+    && Object.entries(value).every(([name, field]) => (
+      Object.hasOwn(fields, name) && validDiagnostic(fields[name]!, field)
+    ));
+}
+
 function apiErrorBody(value: unknown): ApiErrorBody | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return;
   const body = value as Record<string, unknown>;
@@ -258,6 +341,27 @@ export class ReserbaseClient {
     this.#baseUrl = baseUrl(config.baseUrl);
     this.#fetch = config.fetch ?? globalThis.fetch.bind(globalThis);
     this.#headers = Object.freeze({ ...(config.headers ?? {}) });
+  }
+
+  async #diagnostic(
+    path: string,
+    schemas: Readonly<Record<string, OperationalSchema>>,
+    input: DiagnosticInput,
+  ): Promise<{ readonly status: number; readonly body: unknown }> {
+    const response = await this.#fetch(new Request(new URL(\`\${this.#baseUrl}\${path}\`), {
+      headers: new Headers({ accept: "application/json", ...this.#headers, ...input.headers }),
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    }));
+    const body: unknown = await response.json().catch(() => undefined);
+    const schema = schemas[response.status];
+    if (schema !== undefined && validDiagnostic(schema, body)) {
+      return { status: response.status, body };
+    }
+    throw new ReserbaseApiError(response.status, apiErrorBody(body) ?? {
+      code: "INVALID_API_ERROR",
+      message: "The server returned an invalid diagnostic response.",
+      requestId: response.headers.get("x-request-id") ?? "unknown",
+    });
   }
 
   async invoke(
@@ -318,6 +422,8 @@ export class ReserbaseClient {
   }
 
 ${methods}
+
+${diagnosticMethods}
 }
 
 export function createReserbaseClient(config: ReserbaseClientConfig) {

@@ -11,6 +11,7 @@ import {
   createWaitlistPromotionJob,
   createWaitlistPromotionService,
 } from "../src/index.js";
+import { withDiagnosticMetrics } from "../src/diagnostics/metrics.js";
 
 const openDataSources = new Set<DataSource>();
 
@@ -671,6 +672,30 @@ describe("waitlist promotion", () => {
     })).resolves.toEqual(promoted);
     await expect(current.dataSource.getRepository("ReserbaseBooking").count())
       .resolves.toBe(1);
+  });
+
+  test("observes committed waitlist outcomes once across idempotent replays", async () => {
+    const current = await fixture({ policies: ["FIFO_HOLD"] });
+    const observations: unknown[] = [];
+    const command = { target: current.target, idempotencyKey: "observed-promotion" };
+    await withDiagnosticMetrics((metric) => {
+      observations.push(metric);
+    }, async () => {
+      const promoted = await current.service.promote(current.manager, command);
+      expect(promoted).toMatchObject({ payload: { state: "OFFERED" } });
+      await expect(current.service.promote(current.manager, command))
+        .resolves.toEqual(promoted);
+      await expect(current.service.promote(current.manager, {
+        ...command,
+        idempotencyKey: "no-candidate-after-hold",
+      })).resolves.toMatchObject({ payload: { state: "NO_CANDIDATE" } });
+    });
+    expect(observations.filter((metric) => (
+      (metric as { name: string }).name === "waitlist.promotion_outcome"
+    ))).toEqual([
+      { name: "waitlist.promotion_outcome", value: 1, unit: "count", attributes: { outcome: "OFFERED" } },
+      { name: "waitlist.promotion_outcome", value: 1, unit: "count", attributes: { outcome: "NO_CANDIDATE" } },
+    ]);
   });
 
   test("auto-confirms only when approval and payment do not block it", async () => {

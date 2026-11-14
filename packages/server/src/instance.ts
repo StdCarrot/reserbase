@@ -1,10 +1,17 @@
 import {
+  correlateDiagnosticRequest,
+  markDiagnosticOperation,
+  observeDiagnosticRequest,
+  withDiagnostics,
+} from "./diagnostics/request.js";
+import {
   resolveReserbaseServerConfig,
   type ReserbaseDataSource,
   type ReserbaseServerConfig,
   type ResolvedReserbaseServerConfig,
 } from "./config.js";
-import type { ProbeResult } from "@reserbase/core";
+import { createReadinessCheck } from "./diagnostics/health.js";
+import { createMigrationDiagnosticsCheck } from "./diagnostics/migrations.js";
 import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
 import type { PublicMountPaths } from "./public-mount-paths.js";
 import type { ExtensionRegistry } from "./extensions/extension-registry.js";
@@ -68,7 +75,6 @@ const DAV_METHODS = new Set([
 ]);
 const HEALTH_ALLOW = "GET, HEAD, OPTIONS";
 const PROBE_HEADERS = { "cache-control": "no-store" };
-const READINESS_DEADLINE_MILLISECONDS = 2_000;
 const INVALID_INITIALIZER_RESULT =
   "The Reserbase DataSource initializer must resolve the configured initialized DataSource";
 const EMPTY_DAV_MULTISTATUS = '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -81,48 +87,10 @@ function jsonResponse(value: unknown, init?: ResponseInit) {
   return new Response(JSON.stringify(value), { ...init, headers });
 }
 
-function failedReadiness(errorCode: string): ProbeResult {
-  return {
-    components: [{
-      name: "readiness",
-      status: "unavailable",
-      errorCode,
-    }],
-  };
-}
-
-function createReadinessCheck(
-  core: ResolvedReserbaseServerConfig<ReserbaseDataSource>["core"],
-) {
-  let inFlight: Promise<ProbeResult> | undefined;
-  return () => {
-    if (inFlight !== undefined) return inFlight;
-
-    const controller = new AbortController();
-    let resolve!: (result: ProbeResult) => void;
-    const promise = new Promise<ProbeResult>((complete) => { resolve = complete; });
-    inFlight = promise;
-    const timer = setTimeout(() => {
-      resolve(failedReadiness("READINESS_CHECK_TIMEOUT"));
-      controller.abort();
-    }, READINESS_DEADLINE_MILLISECONDS);
-
-    // Keep sharing the timeout result while an uncooperative probe is active.
-    void core.readiness(controller.signal).then(
-      resolve,
-      () => resolve(failedReadiness("READINESS_CHECK_FAILED")),
-    ).finally(() => {
-      clearTimeout(timer);
-      inFlight = undefined;
-    });
-
-    return promise;
-  };
-}
-
 async function operationalProbeResponse(
   request: Request,
-  checkReadiness?: () => Promise<ProbeResult>,
+  probe: () => { body: unknown; status: number }
+    | Promise<{ body: unknown; status: number }>,
 ) {
   if (request.method === "OPTIONS") {
     return new Response(null, {
@@ -137,12 +105,7 @@ async function operationalProbeResponse(
     });
   }
 
-  const result = checkReadiness !== undefined
-    ? await checkReadiness()
-    : { components: [{ name: "process", status: "available" }] };
-  const status = result.components.some((component) => (
-    component.status === "unavailable"
-  )) ? 503 : 200;
+  const { body, status } = await probe();
   if (request.method === "HEAD") {
     return new Response(null, {
       status,
@@ -152,7 +115,7 @@ async function operationalProbeResponse(
       },
     });
   }
-  return jsonResponse(result, { status, headers: PROBE_HEADERS });
+  return jsonResponse(body, { status, headers: PROBE_HEADERS });
 }
 
 function isDavPath(pathname: string, caldavPath: string) {
@@ -173,7 +136,8 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
   suppliedConfig: ReserbaseServerConfig<TDataSource>,
 ): ReserbaseServerInstance<TDataSource> {
   const config = resolveReserbaseServerConfig(suppliedConfig);
-  const checkReadiness = createReadinessCheck(config.core);
+  const checkReadiness = createReadinessCheck(config.core, config.extensionRegistry);
+  const checkMigrations = createMigrationDiagnosticsCheck(config.migrationDiagnostics);
   const { apiPath } = config.publicMountPaths;
   const livenessPaths = new Set([
     "/api/reserbase/health/live",
@@ -184,6 +148,10 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     "/api/reserbase/health/ready",
     "/api/reserbase/readiness",
     `${apiPath}/readiness`,
+  ]);
+  const migrationPaths = new Set([
+    "/api/reserbase/health/migrations",
+    `${apiPath}/migrations`,
   ]);
   const decorate = config.decorateResponse ?? ((response: Response) => response);
   const initializeDataSource = async () => {
@@ -211,47 +179,54 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     ? undefined
       : Object.freeze({
         async runOnce(input: BoundedJobRunInput): Promise<BoundedJobRunResult> {
-          const validatedInput = validateBoundedJobRunInput(input);
-          const deadlineAtMilliseconds = createAbsoluteJobDeadline(
-            validatedInput.deadlineMilliseconds,
-          );
-          await raceWithAbsoluteJobDeadline(
-            () => initializeDataSource(),
-            deadlineAtMilliseconds,
-          );
-          if (validatedInput.kind === "MAINTENANCE") {
-            const factory = config.jobExecution!.maintenanceStore;
-            if (factory === undefined) {
-              throw new TypeError("Maintenance job execution is not configured.");
+          return withDiagnostics(config.diagnostics, config.dataSource, async () => {
+            const validatedInput = validateBoundedJobRunInput(input);
+            const deadlineAtMilliseconds = createAbsoluteJobDeadline(
+              validatedInput.deadlineMilliseconds,
+            );
+            await raceWithAbsoluteJobDeadline(
+              () => initializeDataSource(),
+              deadlineAtMilliseconds,
+            );
+            if (validatedInput.kind === "MAINTENANCE") {
+              const factory = config.jobExecution!.maintenanceStore;
+              if (factory === undefined) {
+                throw new TypeError("Maintenance job execution is not configured.");
+              }
+              const maintenanceStore = await raceWithAbsoluteJobDeadline(
+                () => factory(config.dataSource),
+                deadlineAtMilliseconds,
+              );
+              return createBoundedJobExecution({
+                [absoluteJobDeadline]: deadlineAtMilliseconds,
+                maintenanceStore,
+              }).runOnce(validatedInput);
             }
-            const maintenanceStore = await raceWithAbsoluteJobDeadline(
-              () => factory(config.dataSource),
+            const delivery = config.jobExecution!.delivery;
+            if (delivery === undefined) {
+              throw new TypeError("Delivery outbox execution is not configured.");
+            }
+            const outboxStore = await raceWithAbsoluteJobDeadline(
+              () => delivery.outboxStore(config.dataSource),
               deadlineAtMilliseconds,
             );
             return createBoundedJobExecution({
               [absoluteJobDeadline]: deadlineAtMilliseconds,
-              maintenanceStore,
+              delivery: { outboxStore, registry: delivery.registry },
             }).runOnce(validatedInput);
-          }
-          const delivery = config.jobExecution!.delivery;
-          if (delivery === undefined) {
-            throw new TypeError("Delivery outbox execution is not configured.");
-          }
-          const outboxStore = await raceWithAbsoluteJobDeadline(
-            () => delivery.outboxStore(config.dataSource),
-            deadlineAtMilliseconds,
-          );
-          return createBoundedJobExecution({
-            [absoluteJobDeadline]: deadlineAtMilliseconds,
-            delivery: { outboxStore, registry: delivery.registry },
-          }).runOnce(validatedInput);
+          });
         },
       });
+  async function resolveRequestContext(request: Request) {
+    const context = await config.core.resolveRequestContext(request);
+    correlateDiagnosticRequest(context);
+    return context;
+  }
   const restRouter = config.operations === undefined
       && config.extensionRegistry === undefined
     ? undefined
     : createRestRouter({
-        core: config.core,
+        core: { resolveRequestContext },
         ...(config.operations === undefined ? {} : { operations: config.operations }),
         ...(config.extensionRegistry === undefined
           ? {}
@@ -267,7 +242,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         config: config.auth,
         initializeDataSource,
         rateLimit,
-        resolveRequestContext: config.core.resolveRequestContext,
+        resolveRequestContext,
       });
   const credentialExchangeRoutes = config.credentialExchange === undefined
     ? undefined
@@ -275,7 +250,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         config: config.credentialExchange,
         initializeDataSource,
         rateLimit,
-        resolveRequestContext: config.core.resolveRequestContext,
+        resolveRequestContext,
       });
   const authInteractionRoutes = config.authInteractions === undefined
     ? undefined
@@ -283,7 +258,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         config: config.authInteractions,
         initializeDataSource,
         rateLimit,
-        resolveRequestContext: config.core.resolveRequestContext,
+        resolveRequestContext,
       });
   const caldavContexts = new WeakMap<
     DavAuthenticationContext,
@@ -296,9 +271,11 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     : (auth: DavAuthenticationContext, request: Request) => {
         const existing = caldavContexts.get(auth);
         if (existing !== undefined) return existing;
-        const resolved = Promise.resolve(
-          config.caldav!.requestContext(auth, request),
-        );
+        const resolved = Promise.resolve(config.caldav!.requestContext(auth, request))
+          .then((context) => {
+            correlateDiagnosticRequest(context);
+            return context;
+          });
         caldavContexts.set(auth, resolved);
         return resolved;
       };
@@ -324,6 +301,143 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         store: config.caldav.store,
       });
 
+  async function handleRequest(request: Request) {
+    const pathname = new URL(request.url).pathname;
+    if (livenessPaths.has(pathname)) {
+      markDiagnosticOperation("liveness");
+      return decorate(await operationalProbeResponse(request, () => ({
+        body: { components: [{ name: "process", status: "available" }] },
+        status: 200,
+      })));
+    }
+    if (readinessPaths.has(pathname)) {
+      markDiagnosticOperation("readiness");
+      return decorate(await operationalProbeResponse(request, async () => {
+        const body = await checkReadiness();
+        const unavailable = body.components.some(({ status }) => status === "unavailable");
+        return { body, status: unavailable ? 503 : 200 };
+      }));
+    }
+
+    if (migrationPaths.has(pathname)) {
+      markDiagnosticOperation("migrationDiagnostics");
+      return decorate(await operationalProbeResponse(request, async () => {
+        const body = await checkMigrations();
+        return { body, status: body.status === "current" ? 200 : 503 };
+      }));
+    }
+
+    const isDavRequest = isDavPath(
+      pathname,
+      config.publicMountPaths.caldavPath,
+    )
+      && DAV_METHODS.has(request.method);
+    const isHealthRequest = pathname === "/api/reserbase/health";
+
+    if (
+      caldavRoutes !== undefined
+      && isDavPath(pathname, config.publicMountPaths.caldavPath)
+    ) {
+      await initializeDataSource();
+      const response = await caldavRoutes.handle(request);
+      if (response !== null) {
+        markDiagnosticOperation("caldav");
+        return decorate(response);
+      }
+    }
+
+    if (credentialExchangeRoutes !== undefined) {
+      const response = await credentialExchangeRoutes.handle(request);
+      if (response !== null) {
+        markDiagnosticOperation("credentialExchange");
+        return decorate(response);
+      }
+    }
+
+    if (authInteractionRoutes !== undefined) {
+      const response = await authInteractionRoutes.handle(request);
+      if (response !== null) {
+        markDiagnosticOperation("authInteraction");
+        return decorate(response);
+      }
+    }
+
+    if (authRoutes !== undefined) {
+      const response = await authRoutes.handle(request);
+      if (response !== null) {
+        markDiagnosticOperation("oauth");
+        return decorate(response);
+      }
+    }
+
+    if (restRouter !== undefined) {
+      const response = await restRouter.handle(request);
+      if (response !== null) return decorate(response);
+    }
+
+    if (isDavRequest) {
+      markDiagnosticOperation("caldav");
+      if (request.method === "PROPFIND") {
+        await initializeDataSource();
+        return decorate(davResponse());
+      }
+
+      return decorate(jsonResponse(
+        { code: "DAV_METHOD_NOT_IMPLEMENTED" },
+        {
+          status: 501,
+          headers: { "cache-control": "no-store" },
+        },
+      ));
+    }
+
+    if (isHealthRequest) {
+      markDiagnosticOperation("legacyHealth");
+      if (request.method === "GET") {
+        await initializeDataSource();
+        return decorate(jsonResponse(
+          await config.core.health(),
+          { headers: { "cache-control": "no-store" } },
+        ));
+      }
+
+      if (request.method === "HEAD") {
+        await initializeDataSource();
+        await config.core.health();
+        return decorate(new Response(null, {
+          status: 200,
+          headers: {
+            "cache-control": "no-store",
+            "content-type": "application/json; charset=utf-8",
+          },
+        }));
+      }
+
+      if (request.method === "OPTIONS") {
+        return decorate(new Response(null, {
+          status: 204,
+          headers: {
+            allow: HEALTH_ALLOW,
+            "cache-control": "no-store",
+          },
+        }));
+      }
+
+      return decorate(jsonResponse(
+        { code: "METHOD_NOT_ALLOWED" },
+        {
+          status: 405,
+          headers: {
+            allow: HEALTH_ALLOW,
+            "cache-control": "no-store",
+          },
+        },
+      ));
+    }
+
+    return decorate(jsonResponse({ code: "NOT_FOUND" }, { status: 404 }));
+  }
+
   return Object.freeze({
     config,
     core: config.core,
@@ -344,110 +458,8 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       : { authInteractionRoutes }),
     ...(caldavRoutes === undefined ? {} : { caldavRoutes }),
     ...(jobExecution === undefined ? {} : { jobExecution }),
-    async handle(request: Request) {
-      const pathname = new URL(request.url).pathname;
-      if (livenessPaths.has(pathname)) {
-        return decorate(await operationalProbeResponse(request));
-      }
-      if (readinessPaths.has(pathname)) {
-        return decorate(await operationalProbeResponse(request, checkReadiness));
-      }
-
-      const isDavRequest = isDavPath(
-        pathname,
-        config.publicMountPaths.caldavPath,
-      )
-        && DAV_METHODS.has(request.method);
-      const isHealthRequest = pathname === "/api/reserbase/health";
-
-      if (
-        caldavRoutes !== undefined
-        && isDavPath(pathname, config.publicMountPaths.caldavPath)
-      ) {
-        await initializeDataSource();
-        const response = await caldavRoutes.handle(request);
-        if (response !== null) return decorate(response);
-      }
-
-      if (credentialExchangeRoutes !== undefined) {
-        const response = await credentialExchangeRoutes.handle(request);
-        if (response !== null) return decorate(response);
-      }
-
-      if (authInteractionRoutes !== undefined) {
-        const response = await authInteractionRoutes.handle(request);
-        if (response !== null) return decorate(response);
-      }
-
-      if (authRoutes !== undefined) {
-        const response = await authRoutes.handle(request);
-        if (response !== null) return decorate(response);
-      }
-
-      if (restRouter !== undefined) {
-        const response = await restRouter.handle(request);
-        if (response !== null) return decorate(response);
-      }
-
-      if (isDavRequest) {
-        if (request.method === "PROPFIND") {
-          await initializeDataSource();
-          return decorate(davResponse());
-        }
-
-        return decorate(jsonResponse(
-          { code: "DAV_METHOD_NOT_IMPLEMENTED" },
-          {
-            status: 501,
-            headers: { "cache-control": "no-store" },
-          },
-        ));
-      }
-
-      if (isHealthRequest) {
-        if (request.method === "GET") {
-          await initializeDataSource();
-          return decorate(jsonResponse(
-            await config.core.health(),
-            { headers: { "cache-control": "no-store" } },
-          ));
-        }
-
-        if (request.method === "HEAD") {
-          await initializeDataSource();
-          await config.core.health();
-          return decorate(new Response(null, {
-            status: 200,
-            headers: {
-              "cache-control": "no-store",
-              "content-type": "application/json; charset=utf-8",
-            },
-          }));
-        }
-
-        if (request.method === "OPTIONS") {
-          return decorate(new Response(null, {
-            status: 204,
-            headers: {
-              allow: HEALTH_ALLOW,
-              "cache-control": "no-store",
-            },
-          }));
-        }
-
-        return decorate(jsonResponse(
-          { code: "METHOD_NOT_ALLOWED" },
-          {
-            status: 405,
-            headers: {
-              allow: HEALTH_ALLOW,
-              "cache-control": "no-store",
-            },
-          },
-        ));
-      }
-
-      return decorate(jsonResponse({ code: "NOT_FOUND" }, { status: 404 }));
+    handle(request: Request) {
+      return observeDiagnosticRequest(config.diagnostics, config.dataSource, request, () => handleRequest(request));
     },
   });
 }

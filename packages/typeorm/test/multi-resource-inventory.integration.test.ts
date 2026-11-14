@@ -2371,6 +2371,43 @@ describe("atomic multi-resource inventory", () => {
       })).resolves.toBe(1);
   });
 
+  test("reports a real inventory retry and its SQLite lock boundaries", async () => {
+    const fixture = await createFixture();
+    await fixture.requirements.replace(
+      fixture.contextA,
+      createPolicy("offering-on-demand"),
+      [createRequirement("offering-on-demand", "bay", "RESOURCE", "bay")],
+    );
+    const observations: unknown[] = [];
+    const configuredReads = failFirstEligibilityRead(fixture.dataSource);
+    const inventory = typeormAdapter.createTypeOrmOnDemandInventoryRepository(
+      fixture.dataSource,
+      { baseDelayMilliseconds: 0 },
+    );
+    await expect(typeormAdapter.withTypeOrmDiagnostics(fixture.dataSource, (metric) => {
+      observations.push(metric);
+      throw new Error("telemetry sink failure is isolated");
+    }, () => inventory.reserve(fixture.contextA, onDemandInput(
+      "diagnostic-retry",
+      [allocation("diagnostic-retry", "bay", "RESOURCE", "bay")],
+    )))).resolves.toMatchObject({ bookingId: "diagnostic-retry" });
+    expect(configuredReads()).toBeGreaterThanOrEqual(2);
+    expect(observations.filter((metric) => (
+      (metric as { name: string }).name === "inventory.retry"
+    ))).toEqual([{
+      name: "inventory.retry",
+      value: 1,
+      unit: "count",
+      attributes: { dialect: "sqlite" },
+    }]);
+    expect(observations).toContainEqual(expect.objectContaining({
+      name: "inventory.lock_wait",
+      value: expect.any(Number),
+      unit: "ms",
+      attributes: { dialect: "sqlite" },
+    }));
+  });
+
   test("preflights persisted automatic-candidate timezones before retry", async () => {
     const fixture = await createFixture();
     await fixture.requirements.replace(
