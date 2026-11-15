@@ -2,6 +2,7 @@ import {
   runAgentBrowserSmoke,
   withProductionHost,
 } from "@reserbase/testing";
+import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const packageDirectory = fileURLToPath(new URL("../..", import.meta.url));
@@ -9,12 +10,18 @@ const packageDirectory = fileURLToPath(new URL("../..", import.meta.url));
 await withProductionHost({
   packageDirectory,
   scenario: "museum",
+  readinessPath: "/api/reserbase/liveness",
+  environment: {
+    ...process.env,
+    NODE_ENV: "production",
+    RESERBASE_CREDENTIAL_PROTECTION_KEY: randomBytes(32).toString("base64url"),
+  },
 }, async (host) => {
-  const health = await fetch(`${host.origin}/api/reserbase/health`).then(
+  const health = await fetch(`${host.origin}/api/reserbase/liveness`).then(
     (response) => response.json(),
   );
   if (JSON.stringify(health) !== JSON.stringify({
-    components: [{ name: "museum-database", status: "available" }],
+    components: [{ name: "process", status: "available" }],
   })) {
     throw new Error(`Unexpected museum health response: ${JSON.stringify(health)}`);
   }

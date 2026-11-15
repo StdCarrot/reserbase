@@ -9,20 +9,24 @@
     "prebuild": "pnpm --filter @reserbase/example-salon^... build",
     "start": "next start",
     "test": "pnpm run build-dependencies && vitest run --root . --config package.json test/reservation.test.ts",
-    "test:browser": "pnpm --filter @reserbase/testing build && node --experimental-strip-types test/browser/representative-flows.browser.ts",
+    "test:browser": "node ../../scripts/verify-representative-scenarios.mjs --implementation salon --target postgres --surface browser",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
   },
   "dependencies": {
+    "@reserbase/admin": "workspace:*",
     "@reserbase/core": "workspace:*",
+    "@reserbase/example-shared": "workspace:*",
     "@reserbase/next": "workspace:*",
     "@reserbase/sdk": "workspace:*",
     "@reserbase/server": "workspace:*",
     "@reserbase/typeorm": "workspace:*",
     "better-sqlite3": "catalog:",
+    "mysql2": "catalog:",
     "next": "catalog:",
+    "pg": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "typeorm": "catalog:"

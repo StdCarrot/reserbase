@@ -6,20 +6,36 @@
   "scripts": {
     "build-dependencies": "pnpm --filter @reserbase/core build && pnpm --filter @reserbase/typeorm build && pnpm --filter @reserbase/server build",
     "test": "pnpm run build-dependencies && vitest run --root . --config package.json test/reservation.test.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "next build",
+    "start": "next start",
+    "prebuild": "pnpm --filter @reserbase/example-meeting-room^... build"
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
   },
   "dependencies": {
+    "@reserbase/admin": "workspace:*",
     "@reserbase/core": "workspace:*",
+    "@reserbase/example-shared": "workspace:*",
+    "@reserbase/next": "workspace:*",
     "@reserbase/server": "workspace:*",
-    "@reserbase/typeorm": "workspace:*"
+    "@reserbase/typeorm": "workspace:*",
+    "better-sqlite3": "catalog:",
+    "mysql2": "catalog:",
+    "next": "catalog:",
+    "pg": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "typeorm": "catalog:"
   },
   "devDependencies": {
+    "@reserbase/auth": "workspace:*",
+    "@reserbase/caldav": "workspace:*",
+    "@reserbase/testing": "workspace:*",
     "@types/node": "catalog:",
-    "better-sqlite3": "catalog:",
-    "typeorm": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const packagePrefix = "@reserbase/";
 const examplePackagePrefix = "@reserbase/example-";
+const exampleCompositionPackage = "@reserbase/example-shared";
 const runtimeManifestDependencyFields = [
   "dependencies",
   "optionalDependencies",
@@ -63,6 +64,7 @@ export const allowedWorkspaceDependencies = new Map([
     "@reserbase/reference-next",
     [
       "@reserbase/core",
+      exampleCompositionPackage,
       "@reserbase/admin",
       "@reserbase/auth",
       "@reserbase/caldav",
@@ -343,6 +345,9 @@ export async function readWorkspacePackages(
       continue;
     }
     const expectedPackageName = `${examplePackagePrefix}${entry.name}`;
+    if (expectedPackageName === exampleCompositionPackage && manifest.private !== true) {
+      throw new Error(`${exampleCompositionPackage} must remain a private workspace package`);
+    }
     if (manifest.name !== expectedPackageName) {
       throw new Error(
         `Expected ${expectedPackageName} at ${relativePath}, found ${String(manifest.name)}`,
@@ -385,7 +390,10 @@ export function validatePackageGraph(workspacePackages) {
       examplePackagePrefix,
     );
     const allowedDependencies = examplePackage
-      ? [...publicReserbasePackageNames]
+      ? [
+        ...publicReserbasePackageNames,
+        ...(workspacePackage.name === exampleCompositionPackage ? [] : [exampleCompositionPackage]),
+      ]
       : allowedWorkspaceDependencies.get(workspacePackage.name);
     const allowedDevDependencies = examplePackage
       ? [...publicReserbasePackageNames]

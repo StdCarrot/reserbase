@@ -1,192 +1,204 @@
 "use client";
 
 import { ReserbaseApiError, createReserbaseClient } from "@reserbase/sdk";
-import { useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
-const organizationId = "organization-a";
+import { academyCatalog } from "./catalog.js";
 
-function client(role: "customer" | "manager" = "customer") {
-  return createReserbaseClient({
-    baseUrl: `${window.location.origin}/api/reserbase/v1`,
-    headers: { "x-example-role": role },
-  });
+import { academyMessages } from "./locale.js";
+
+function csrfHeader(): Readonly<Record<string, string>> {
+  const cookie = document.cookie.split("; ").find((entry) => (
+    entry.startsWith("__Host-reserbase.csrf=")
+  ));
+  return cookie === undefined ? {} : { "x-csrf-token": cookie.slice(cookie.indexOf("=") + 1) };
 }
 
-function enrollmentBody(serviceOfferingId: string, occurrenceId: string) {
-  return {
-    serviceOfferingId,
-    requestedTime: { kind: "FIXED_OCCURRENCE" as const, occurrenceId },
-    partySize: 1,
-    participantIds: ["customer"],
-    resourceSelections: [],
-  };
-}
+export function AcademyBrowserApp({ language }: { readonly language: string }) {
+  const { locale, labels } = academyMessages(language);
+  const [result, setResult] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [ready, setReady] = useState(false);
+  useEffect(() => { setReady(true); }, []);
 
-function seriesBody() {
-  return {
-    serviceOfferingId: "math-offering",
-    firstLocalDate: "2030-01-01",
-    localStartTime: "10:00",
-    durationMinutes: 60,
-    timeZone: "UTC",
-    recurrence: {
-      frequency: "WEEKLY" as const,
-      intervalWeeks: 1,
-      byWeekday: [2],
-      boundary: { kind: "COUNT" as const, count: 3 },
-    },
-    exclusionRecurrenceIds: [],
-    occurrenceIds: [
-      "math-occurrence-1",
-      "math-occurrence-2",
-      "math-occurrence-3",
-    ],
-    partySize: 1,
-    participantIds: ["customer"],
-    resourceSelections: [],
-  };
-}
-
-export function AcademyBrowserApp() {
-  const [results, setResults] = useState<Readonly<Record<string, string>>>({});
-  const [busy, setBusy] = useState<string | null>(null);
-
-  async function run(id: string, action: () => Promise<string>) {
-    setBusy(id);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const input = new FormData(event.currentTarget);
+    const field = (fieldName: string) => String(input.get(fieldName) ?? "");
+    const operation = field("operation");
+    const serviceOfferingId = field("offering");
+    const occurrenceId = field("occurrence");
+    const bookingSeriesId = field("series");
+    const date = field("date");
+    const quantity = Number(field("quantity"));
+    const occurrenceIds = occurrenceId.split(",").map((value) => value.trim());
+    const request = {
+      organizationId: academyCatalog.organizationId,
+      idempotencyKey: crypto.randomUUID(),
+    };
+    const client = createReserbaseClient({
+      baseUrl: `${window.location.origin}/api/reserbase/v1`,
+      headers: { ...csrfHeader(), "accept-language": locale },
+    });
+    const resources = { participantIds: [], resourceSelections: [] };
+    setResult("");
+    setBusy(true);
     try {
-      const value = await action();
-      setResults((current) => ({ ...current, [id]: value }));
-    } catch (error) {
-      const message = error instanceof ReserbaseApiError
-        ? `${id} ${error.code}`
-        : `${id} UNEXPECTED_ERROR`;
-      setResults((current) => ({ ...current, [id]: message }));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  const button = (id: string, label: string, action: () => Promise<string>) => (
-    <div>
-      <button
-        data-action={id}
-        disabled={busy !== null}
-        onClick={() => void run(id, action)}
-        type="button"
-      >
-        {label}
-      </button>
-      {results[id] === undefined ? null : <p data-result={id}>{results[id]}</p>}
-    </div>
-  );
-
-  return (
-    <main style={{ fontFamily: "system-ui", margin: "2rem auto", maxWidth: 780 }}>
-      <h1>Academy enrollment host</h1>
-      <p>Recurring class and enrollment scenario.</p>
-
-      <section aria-labelledby="enrollment">
-        <h2 id="enrollment">Class enrollment</h2>
-        <h3>AC-01 subject enrollment</h3>
-        {button("ac-01-valid", "Enroll in math occurrence 1", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "ac-01-valid",
-            body: enrollmentBody("math-offering", "math-occurrence-1"),
-          });
-          return "AC-01 math enrollment confirmed";
-        })}
-        {button("ac-01-subject", "Try science against a math class", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "ac-01-subject",
-            body: enrollmentBody("science-offering", "math-occurrence-2"),
-          });
-          return "AC-01 mismatched subject unexpectedly confirmed";
-        })}
-        {button("ac-01-tenant", "Try another organization class", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "ac-01-tenant",
-            body: enrollmentBody("other-offering", "other-occurrence"),
-          });
-          return "AC-01 cross-organization enrollment unexpectedly confirmed";
-        })}
-      </section>
-
-      <section aria-labelledby="weekly-series">
-        <h2 id="weekly-series">Weekly enrollment</h2>
-        <h3>AC-02 finite weekly series</h3>
-        {button("ac-02-create", "Create a three-class series", async () => {
-          await client().bookingSeriesCreate({
-            organizationId,
-            idempotencyKey: "ac-02-weekly",
-            body: seriesBody(),
-          });
-          return "AC-02 all three recurring classes committed";
-        })}
-        {button("ac-02-conflict", "Try a conflicting series", async () => {
-          await client().bookingSeriesCreate({
-            organizationId,
-            idempotencyKey: "ac-02-conflict",
-            body: seriesBody(),
-          });
-          return "AC-02 conflicting series unexpectedly committed";
-        })}
-      </section>
-
-      <section aria-labelledby="administration">
-        <h2 id="administration">Administration</h2>
-        <h3>AC-03 schedule exceptions</h3>
-        {button("ac-03", "Close and move future classes", async () => {
-          await client("manager").scheduleReplace({
-            organizationId,
-            idempotencyKey: "ac-03-schedule",
-            path: { ownerKind: "offerings", ownerId: "math-offering" },
-            body: { schedule: { timeZone: "UTC" } },
-          });
-          return "AC-03 exceptions changed availability without rewriting bookings";
-        })}
-      </section>
-
-      <section aria-labelledby="series-edits">
-        <h2 id="series-edits">Series changes</h2>
-        <h3>AC-05 occurrence, forward, and whole edits</h3>
-        {button("ac-05-occurrence", "Edit one occurrence", async () => {
-          await client().bookingSeriesEditOccurrence({
-            organizationId,
-            idempotencyKey: "ac-05-occurrence",
-            path: { bookingSeriesId: "ac-05-series" },
+      let value: unknown;
+      switch (operation) {
+        case "book":
+          value = await client.bookingCreate({
+            ...request,
             body: {
-              selectedRecurrenceId: "20300108T100000[UTC]",
-              replacement: {
-                kind: "FIXED_OCCURRENCE",
-                occurrenceId: "math-occurrence-4",
+              serviceOfferingId,
+              requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId },
+              partySize: quantity,
+              ...resources,
+            },
+          });
+          break;
+        case "series":
+          value = await client.bookingSeriesCreate({
+            ...request,
+            body: {
+              serviceOfferingId,
+              firstLocalDate: date,
+              localStartTime: "10:00",
+              timeZone: "UTC",
+              durationMinutes: 60,
+              recurrence: {
+                frequency: "WEEKLY", intervalWeeks: 1, byWeekday: [1],
+                boundary: { kind: "COUNT", count: occurrenceIds.length },
               },
+              exclusionRecurrenceIds: [],
+              occurrenceIds,
+              partySize: quantity,
+              ...resources,
+            },
+          });
+          break;
+        case "close":
+          await client.occurrenceDeactivate({ ...request, path: { occurrenceId } });
+          setResult(labels.closed);
+          return;
+          break;
+        case "move":
+          value = await client.occurrenceUpdate({
+            ...request,
+            path: { occurrenceId },
+            body: {
+              serviceOfferingId,
+              scopeNodeId: academyCatalog.scopeNodeId,
+              startInstant: `${date}T10:00:00.000Z`,
+              endInstant: `${date}T11:00:00.000Z`,
+              timeZone: "UTC",
+              capacityState: "FINITE",
+              capacity: 2,
+            },
+          });
+          break;
+        case "reschedule":
+          value = await client.bookingReschedule({
+            ...request,
+            path: { bookingId: field("booking") },
+            body: { requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId }, resourceSelections: [] },
+          });
+          break;
+        case "join":
+          value = await client.waitlistJoin({
+            ...request,
+            body: {
+              target: {
+                kind: "FIXED_OCCURRENCE", occurrenceId, serviceOfferingId,
+                scopeNodeId: academyCatalog.scopeNodeId,
+                bookingSeriesId: null, recurrenceId: null, capacityState: "FINITE",
+              },
+              quantity,
+              promotionPolicy: "FIFO_HOLD",
+            },
+          });
+          break;
+        case "cancel":
+          value = await client.bookingCancel({
+            ...request,
+            path: { bookingId: field("booking") },
+            body: { reason: null },
+          });
+          break;
+        case "edit":
+          value = await client.bookingSeriesEditOccurrence({
+            ...request,
+            path: { bookingSeriesId },
+            body: {
+              selectedRecurrenceId: field("recurrence"),
+              replacement: { kind: "FIXED_OCCURRENCE", occurrenceId },
               resourceSelections: [],
             },
           });
-          return "AC-05 occurrence override persisted";
-        })}
-        {button("ac-05-forward", "Split this and following classes", async () => {
-          await client().bookingSeriesSplitForward({
-            organizationId,
-            idempotencyKey: "ac-05-forward",
-            path: { bookingSeriesId: "ac-05-series" },
-            body: { selectedRecurrenceId: "20300108T100000[UTC]" },
+          break;
+        case "forward":
+          value = await client.bookingSeriesSplitForward({
+            ...request,
+            path: { bookingSeriesId },
+            body: { selectedRecurrenceId: field("recurrence") },
           });
-          return "AC-05 forward split retained stable recurrence identifiers";
-        })}
-        {button("ac-05-whole", "Edit the whole remaining series", async () => {
-          await client().bookingSeriesEditWhole({
-            organizationId,
-            idempotencyKey: "ac-05-whole",
-            path: { bookingSeriesId: "ac-05-series" },
-            body: { durationMinutes: 45, resourceSelections: [] },
+          break;
+        case "whole":
+          value = await client.bookingSeriesEditWhole({
+            ...request,
+            path: { bookingSeriesId },
+            body: {
+              durationMinutes: quantity,
+              resourceSelections: field("resource") === "" ? [] : [{
+                requirementId: academyCatalog.labRoomRequirementId,
+                targetKind: "RESOURCE",
+                targetId: field("resource"),
+              }],
+            },
           });
-          return "AC-05 whole-series duration changed to 45 minutes";
-        })}
-      </section>
+          break;
+        default:
+          throw new Error("Unknown Academy action");
+      }
+      setResult(JSON.stringify(value));
+    } catch (error) {
+      setResult(error instanceof ReserbaseApiError ? error.code : "UNEXPECTED_ERROR");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main lang={locale} style={{ maxWidth: "42rem", margin: "2rem auto", fontFamily: "system-ui" }}>
+      <h1>{labels.title}</h1>
+      <h2>{labels.schedule}</h2>
+      <form onSubmit={(event) => void submit(event)}>
+        <label>
+          {labels.action}
+          <select name="operation">
+            <option value="book">{labels.book}</option>
+            <option value="series">{labels.series}</option>
+            <option value="close">{labels.close}</option>
+            <option value="move">{labels.move}</option>
+            <option value="reschedule">{labels.reschedule}</option>
+            <option value="join">{labels.join}</option>
+            <option value="cancel">{labels.cancel}</option>
+            <option value="edit">{labels.edit}</option>
+            <option value="forward">{labels.forward}</option>
+            <option value="whole">{labels.whole}</option>
+          </select>
+        </label>
+        <label>{labels.subject} <input name="offering" defaultValue={academyCatalog.offeringId} /></label>
+        <label>{labels.occurrence} <input name="occurrence" /></label>
+        <label>{labels.date} <input name="date" type="date" /></label>
+        <label>{labels.quantity} <input name="quantity" type="number" min={1} defaultValue={1} /></label>
+        <label>{labels.booking} <input name="booking" /></label>
+        <label>{labels.seriesId} <input name="series" /></label>
+        <label>{labels.recurrence} <input name="recurrence" /></label>
+        <label>{labels.room} <input name="resource" /></label>
+        <button disabled={busy || !ready} type="submit">{labels.apply}</button>
+      </form>
+      <output data-result="academy" aria-live="polite">{result}</output>
     </main>
   );
 }

@@ -4,4 +4,4 @@ export {
   createReferencePaymentWebhookSecret,
   type ReferenceDeliveryComposition,
   type ReferenceDeliveryRuntime,
-} from "@reserbase/server";
+} from "@reserbase/example-shared/reference";

@@ -3,14 +3,17 @@
   "compilerOptions": {
     "jsx": "preserve",
     "noEmit": true,
-    "rootDir": ".",
-    "types": ["node", "vitest/globals"]
+    "types": [
+      "node",
+      "vitest/globals"
+    ]
   },
   "include": [
     "app/**/*.ts",
     "app/**/*.tsx",
     "src/**/*.ts",
     "test/**/*.ts",
-    "next.config.ts"
+    "next.config.ts",
+    "proxy.ts"
   ]
 }

@@ -135,18 +135,20 @@ export function validateAutoServiceVehicleCompatibility(
     || value.vehicle === null
     || !autoServiceKinds.has(value.serviceKind)
     || typeof value.vehicle.vehicleId !== "string"
-    || value.vehicle.vehicleId.length < 1
+    || value.vehicle.vehicleId.trim().length < 1
+    || value.vehicle.vehicleId.length > 64
+    || Object.keys(value.vehicle).some((key) => !["vehicleId", "category", "manufacturer", "model"].includes(key))
     || (
       value.vehicle.category !== undefined
-      && typeof value.vehicle.category !== "string"
+      && (typeof value.vehicle.category !== "string" || value.vehicle.category.length > 64)
     )
     || (
       value.vehicle.manufacturer !== undefined
-      && typeof value.vehicle.manufacturer !== "string"
+      && (typeof value.vehicle.manufacturer !== "string" || value.vehicle.manufacturer.length > 64)
     )
     || (
       value.vehicle.model !== undefined
-      && typeof value.vehicle.model !== "string"
+      && (typeof value.vehicle.model !== "string" || value.vehicle.model.length > 128)
     )
   ) {
     throw new TypeError("Auto-service vehicle validation input is invalid.");
@@ -187,11 +189,12 @@ export const autoServiceExtension = defineReserbaseExtension({
       type: "object",
       properties: {
         vehicleId: { type: "string" },
+        bookingId: { type: "string" },
         category: { type: ["string", "null"] },
         manufacturer: { type: ["string", "null"] },
         model: { type: ["string", "null"] },
       },
-      required: ["vehicleId", "category", "manufacturer", "model"],
+      required: ["vehicleId", "bookingId", "category", "manufacturer", "model"],
     },
   }],
   entities: [{

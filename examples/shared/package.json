@@ -1,0 +1,49 @@
+{
+  "name": "@reserbase/example-shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/production-host.d.ts",
+      "import": "./dist/production-host.js"
+    },
+    "./payment-callback": {
+      "types": "./dist/payment-callback.d.ts",
+      "import": "./dist/payment-callback.js"
+    },
+    "./public-origin": {
+      "types": "./dist/public-origin.d.ts",
+      "import": "./dist/public-origin.js"
+    },
+    "./reference": {
+      "types": "./dist/reference.d.ts",
+      "import": "./dist/reference.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "engines": {
+    "node": "^22.13.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@reserbase/auth": "workspace:*",
+    "@reserbase/caldav": "workspace:*",
+    "@reserbase/core": "workspace:*",
+    "@reserbase/next": "workspace:*",
+    "@reserbase/server": "workspace:*",
+    "@reserbase/typeorm": "workspace:*",
+    "better-sqlite3": "catalog:",
+    "mysql2": "catalog:",
+    "pg": "catalog:",
+    "typeorm": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

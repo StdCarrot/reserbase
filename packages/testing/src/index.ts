@@ -175,3 +175,41 @@ export {
 } from "./stage-5/delivery-contracts.js";
 
 export const packageName = "@reserbase/testing" as const;
+
+export {
+  assertReleaseScenarioExecutions,
+  assertReleaseScenarioRegistry,
+  createObservedReleaseEvidence,
+  releaseScenarioCaseKey,
+  releaseScenarioKey,
+  RELEASE_IMPLEMENTATIONS,
+  RELEASE_SCENARIO_DEFERRALS,
+  RELEASE_SCENARIO_TARGETS,
+  REQUIRED_RELEASE_SCENARIOS,
+  type ReleaseImplementation,
+  type ReleaseScenarioCase,
+  type ReleaseScenarioContext,
+  type ReleaseScenarioKey,
+  type ReleaseScenarioModule,
+  type ReleaseScenarioObservation,
+  type ReleaseScenarioSurface,
+  type ReleaseScenarioTarget,
+} from "./release/scenario-manifest.js";
+export {
+  runReleaseScenario,
+  type ReleaseScenarioExecution,
+  type RunReleaseScenarioOptions,
+} from "./release/scenario-runner.js";
+export {
+  commonContentionIds,
+  executeContentionCommand,
+  runContentionCase,
+  type CommonContentionId,
+  type ContentionBookingCommand,
+  type ContentionCaseContext,
+  type ContentionCommand,
+  type ContentionFixture,
+  type ContentionSnapshot,
+} from "./release/contention.js";
+export { commonContentionCases } from "./release/contention-cases.js";
+export { inspectContentionDatabase } from "./release/contention-database.js";

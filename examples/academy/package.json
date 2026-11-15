@@ -17,12 +17,15 @@
   },
   "dependencies": {
     "@reserbase/core": "workspace:*",
+    "@reserbase/example-shared": "workspace:*",
     "@reserbase/next": "workspace:*",
     "@reserbase/sdk": "workspace:*",
     "@reserbase/server": "workspace:*",
     "@reserbase/typeorm": "workspace:*",
     "better-sqlite3": "catalog:",
+    "mysql2": "catalog:",
     "next": "catalog:",
+    "pg": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "typeorm": "catalog:"

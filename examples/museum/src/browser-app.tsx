@@ -1,195 +1,186 @@
 "use client";
 
-import { ReserbaseApiError, createReserbaseClient } from "@reserbase/sdk";
-import { useState } from "react";
+import {
+  ReserbaseApiError,
+  createReserbaseBookingClient,
+  createReserbaseClient,
+  type BookingAvailabilitySlot,
+  type ReserbaseClientConfig,
+} from "@reserbase/sdk";
+import { useRef, useState } from "react";
 
-const organizationId = "organization-a";
+import { admissionProducts, museumOrganizationId } from "./admission.js";
 
-function client() {
-  return createReserbaseClient({
-    baseUrl: `${window.location.origin}/api/reserbase/v1`,
-  });
-}
-
-function fixedBody(serviceOfferingId: string, partySize: number) {
+function clientConfig(): ReserbaseClientConfig {
+  const csrf = document.cookie.split("; ").find((cookie) => (
+    cookie.startsWith("__Host-reserbase.csrf=")
+  ))?.slice("__Host-reserbase.csrf=".length);
   return {
-    serviceOfferingId,
-    requestedTime: {
-      kind: "FIXED_OCCURRENCE" as const,
-      occurrenceId: serviceOfferingId.startsWith("fixed-finite")
-        ? "fixed-finite"
-        : "fixed-unlimited",
-    },
-    partySize,
-    participantIds: [],
-    resourceSelections: [],
+    baseUrl: window.location.origin + "/api/reserbase/v1",
+    headers: csrf === undefined ? {} : { "x-csrf-token": decodeURIComponent(csrf) },
   };
 }
 
-function flexibleBody(serviceOfferingId: string, partySize: number, hour: number) {
-  const start = String(hour).padStart(2, "0");
-  const end = String(hour + 1).padStart(2, "0");
-  return {
-    serviceOfferingId,
-    requestedTime: {
-      kind: "ON_DEMAND" as const,
-      startInstant: `2030-01-01T${start}:00:00.000Z`,
-      endInstant: `2030-01-01T${end}:00:00.000Z`,
-      timeZone: "UTC",
-    },
-    partySize,
-    participantIds: [],
-    resourceSelections: [],
-  };
-}
+type CreatedAdmission = Readonly<{ bookingId: string; status: string }>;
 
 export function MuseumBrowserApp() {
-  const [results, setResults] = useState<Readonly<Record<string, string>>>({});
-  const [busy, setBusy] = useState<string | null>(null);
+  const [serviceOfferingId, setServiceOfferingId] = useState<string>(admissionProducts[0].id);
+  const dateInput = useRef<HTMLInputElement>(null);
+  const [slots, setSlots] = useState<readonly BookingAvailabilitySlot[]>([]);
+  const [selection, setSelection] = useState(0);
+  const partyInput = useRef<HTMLInputElement>(null);
+  const newPartyInput = useRef<HTMLInputElement>(null);
+  const [booking, setBooking] = useState<CreatedAdmission>();
+  const [newPartySize, setNewPartySize] = useState(1);
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  async function run(id: string, action: () => Promise<string>) {
-    setBusy(id);
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setStatus("");
     try {
-      const value = await action();
-      setResults((current) => ({ ...current, [id]: value }));
+      await action();
     } catch (error) {
-      const message = error instanceof ReserbaseApiError
-        ? `${id} ${error.code}`
-        : `${id} UNEXPECTED_ERROR`;
-      setResults((current) => ({ ...current, [id]: message }));
+      setStatus(error instanceof ReserbaseApiError ? error.code : "Reservation request failed");
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }
 
-  const button = (id: string, label: string, action: () => Promise<string>) => (
-    <div>
-      <button
-        data-action={id}
-        disabled={busy !== null}
-        onClick={() => void run(id, action)}
-        type="button"
-      >
-        {label}
-      </button>
-      {results[id] === undefined ? null : <p data-result={id}>{results[id]}</p>}
-    </div>
-  );
+  function clearSlots() {
+    setSlots([]);
+    setSelection(0);
+  }
+
+  async function search() {
+    clearSlots();
+    const date = dateInput.current?.value;
+    if (!date) {
+      setStatus("Choose a visit date");
+      return;
+    }
+    const found = await createReserbaseBookingClient(clientConfig()).availabilityRead({
+      organizationId: museumOrganizationId,
+      query: {
+        serviceOfferingId,
+        startLocalDate: date,
+        endLocalDate: date,
+        durationMinutes: 60,
+      },
+    });
+    setSlots(found);
+    setStatus(found.length === 0 ? "No admission times available" : "Admission times available");
+  }
+
+  async function reserve() {
+    const slot = slots[selection];
+    if (slot === undefined) return;
+    const partySize = partyInput.current?.valueAsNumber;
+    if (partySize === undefined || !Number.isSafeInteger(partySize) || !partyInput.current?.validity.valid) {
+      setStatus("Enter a valid party size");
+      return;
+    }
+    const reserved = await createReserbaseBookingClient(clientConfig()).bookingCreate({
+      organizationId: museumOrganizationId,
+      idempotencyKey: crypto.randomUUID(),
+      body: {
+        serviceOfferingId,
+        requestedTime: slot.occurrenceId === undefined
+          ? {
+              kind: "ON_DEMAND",
+              startInstant: slot.startInstant,
+              endInstant: slot.endInstant,
+              timeZone: slot.displayTimeZone,
+            }
+          : { kind: "FIXED_OCCURRENCE", occurrenceId: slot.occurrenceId },
+        partySize,
+        participantIds: [],
+        resourceSelections: [],
+      },
+    }) as CreatedAdmission;
+    setBooking(reserved);
+    setNewPartySize(partySize);
+    setStatus(reserved.status);
+  }
+
+  async function changeParty() {
+    if (booking === undefined) return;
+    const partySize = newPartyInput.current?.valueAsNumber;
+    if (partySize === undefined || !Number.isSafeInteger(partySize) || !newPartyInput.current?.validity.valid) {
+      setStatus("Enter a valid party size");
+      return;
+    }
+    await createReserbaseClient(clientConfig()).bookingChangePartySize({
+      organizationId: museumOrganizationId,
+      idempotencyKey: crypto.randomUUID(),
+      path: { bookingId: booking.bookingId },
+      body: { partySize, resourceSelections: [] },
+    });
+    setStatus("Party size updated to " + partySize);
+  }
 
   return (
     <main style={{ fontFamily: "system-ui", margin: "2rem auto", maxWidth: 760 }}>
       <h1>Museum admission host</h1>
-      <p>Fixed and flexible admission capacity scenario.</p>
-
-      <section aria-labelledby="fixed-admission">
-        <h2 id="fixed-admission">Scheduled admission</h2>
-        <h3>MU-01 fixed finite admission</h3>
-        {button("mu-01", "Run finite-capacity contenders", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "mu-01-competition",
-            body: fixedBody("fixed-finite-offering", 1),
-          });
-          return "MU-01 one party committed within finite capacity";
-        })}
-
-        <h3>MU-02 fixed unlimited admission</h3>
-        {button("mu-02", "Book two unlimited parties", async () => {
-          const api = client();
-          await api.bookingCreate({
-            organizationId,
-            idempotencyKey: "mu-02-first",
-            body: fixedBody("fixed-unlimited-offering", 20),
-          });
-          await api.bookingCreate({
-            organizationId,
-            idempotencyKey: "mu-02-second",
-            body: fixedBody("fixed-unlimited-offering", 40),
-          });
-          return "MU-02 unlimited admission kept no finite counter";
-        })}
+      <section aria-label="Book admission">
+        <p>
+          <label>
+            Admission product{" "}
+            <select value={serviceOfferingId} onChange={(event) => {
+              setServiceOfferingId(event.target.value);
+              clearSlots();
+            }}>
+              {admissionProducts.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          </label>
+        </p>
+        <p>
+          <label>
+            Visit date{" "}
+            <input type="date" ref={dateInput} onChange={clearSlots} />
+          </label>
+        </p>
+        <button type="button" disabled={busy} onClick={() => void run(search)}>
+          Find admission times
+        </button>
+        {slots.length === 0 ? null : <>
+          <p>
+            <label>
+              Admission time{" "}
+              <select value={selection} onChange={(event) => setSelection(Number(event.target.value))}>
+                {slots.map((slot, index) => (
+                  <option key={slot.occurrenceId ?? slot.startInstant} value={index}>
+                    {slot.startInstant.slice(11, 16)} UTC
+                  </option>
+                ))}
+              </select>
+            </label>
+          </p>
+          <p>
+            <label>
+              Party size{" "}
+              <input type="number" ref={partyInput} min={1} max={100} defaultValue={1} />
+            </label>
+          </p>
+          <button type="button" disabled={busy} onClick={() => void run(reserve)}>
+            Book admission
+          </button>
+        </>}
       </section>
-
-      <section aria-labelledby="flexible-admission">
-        <h2 id="flexible-admission">Flexible admission</h2>
-        <h3>MU-03 finite flexible admission</h3>
-        {button("mu-03-first", "Book party at 10:00", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "mu-03-first",
-            body: flexibleBody("flexible-finite-offering", 2, 10),
-          });
-          return "MU-03 first overlapping party confirmed";
-        })}
-        {button("mu-03-overflow", "Try overlapping overflow", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "mu-03-overflow",
-            body: flexibleBody("flexible-finite-offering", 2, 10),
-          });
-          return "MU-03 overflow unexpectedly confirmed";
-        })}
-        {button("mu-03-later", "Book non-overlapping party", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "mu-03-later",
-            body: flexibleBody("flexible-finite-offering", 3, 11),
-          });
-          return "MU-03 later party reused finite capacity";
-        })}
-
-        <h3>MU-04 unlimited flexible admission</h3>
-        {button("mu-04-valid", "Book unlimited window", async () => {
-          const api = client();
-          await api.bookingCreate({
-            organizationId,
-            idempotencyKey: "mu-04-first",
-            body: flexibleBody("flexible-unlimited-offering", 50, 10),
-          });
-          await api.bookingCreate({
-            organizationId,
-            idempotencyKey: "mu-04-second",
-            body: flexibleBody("flexible-unlimited-offering", 75, 10),
-          });
-          return "MU-04 capacity stayed unlimited";
-        })}
-        {button("mu-04-invalid", "Try time outside the schedule", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "mu-04-invalid",
-            body: flexibleBody("flexible-unlimited-offering", 1, 8),
-          });
-          return "MU-04 invalid schedule unexpectedly confirmed";
-        })}
-      </section>
-
-      <section aria-labelledby="party-size">
-        <h2 id="party-size">Reservation changes</h2>
-        <h3>MU-06 atomic party-size change</h3>
-        {button("mu-06-book", "Fill the finite occurrence", async () => {
-          const api = client();
-          await api.bookingCreate({
-            organizationId,
-            idempotencyKey: "mu-06-book",
-            body: fixedBody("fixed-finite-offering", 2),
-          });
-          await api.bookingCreate({
-            organizationId,
-            idempotencyKey: "mu-06-competitor",
-            body: fixedBody("fixed-finite-offering", 2),
-          });
-          return "MU-06 original party size is 2";
-        })}
-        {button("mu-06-grow", "Try increasing the party", async () => {
-          await client().bookingChangePartySize({
-            organizationId,
-            idempotencyKey: "mu-06-grow",
-            path: { bookingId: "mu-06-book" },
-            body: { partySize: 3, resourceSelections: [] },
-          });
-          return "MU-06 party-size increase unexpectedly committed";
-        })}
-      </section>
+      <p role="status" aria-live="polite">{status}</p>
+      {booking === undefined ? null : <section key={booking.bookingId} aria-label="Change admission" data-booking-id={booking.bookingId}>
+        <h2>Reservation</h2>
+        <p>{booking.bookingId}</p>
+        <p>
+          <label>
+            New party size{" "}
+            <input type="number" ref={newPartyInput} min={1} max={100} defaultValue={newPartySize} />
+          </label>
+        </p>
+        <button type="button" disabled={busy} onClick={() => void run(changeParty)}>
+          Change party size
+        </button>
+      </section>}
     </main>
   );
 }

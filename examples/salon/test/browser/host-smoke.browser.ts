@@ -14,7 +14,7 @@ await withProductionHost({
     (response) => response.json(),
   );
   if (JSON.stringify(health) !== JSON.stringify({
-    components: [{ name: "salon-database", status: "available" }],
+    components: [{ name: "reference-database", status: "available" }],
   })) {
     throw new Error(`Unexpected salon health response: ${JSON.stringify(health)}`);
   }

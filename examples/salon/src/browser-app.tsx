@@ -1,174 +1,252 @@
 "use client";
 
+import { createAdminTranslator } from "@reserbase/admin";
 import { ReserbaseApiError, createReserbaseClient } from "@reserbase/sdk";
 import { useState } from "react";
 
-const organizationId = "organization-a";
-const fixedTime = Object.freeze({
-  kind: "FIXED_OCCURRENCE" as const,
-  occurrenceId: "salon-browser-occurrence",
-});
+import {
+  eligibleStylistId, offeringId, organizationId, requirementId, salonDate, type SalonMode,
+} from "./catalog.js";
 
-function client(role: "customer" | "employee" | "manager" = "customer") {
+type CustomerMode = SalonMode;
+type BookingState = {
+  bookingId: string;
+  status: string;
+  allocations: readonly { targetId: string }[];
+};
+
+function client() {
+  const csrf = document.cookie
+    .split("; ")
+    .find((cookie) => cookie.startsWith("__Host-reserbase.csrf="))
+    ?.split("=")[1];
   return createReserbaseClient({
     baseUrl: `${window.location.origin}/api/reserbase/v1`,
-    headers: { "x-example-role": role },
+    ...(csrf === undefined ? {} : { headers: { "x-csrf-token": csrf } }),
   });
 }
 
-function bookingBody(
-  serviceOfferingId: string,
-  resourceSelections: readonly Readonly<{
-    requirementId: string;
-    targetKind: "RESOURCE";
-    targetId: string;
-  }>[] = [],
-) {
-  return {
-    serviceOfferingId,
-    requestedTime: fixedTime,
-    partySize: 1,
-    participantIds: [],
-    resourceSelections,
-  };
+function selection(mode: CustomerMode) {
+  return [{ requirementId: requirementId(mode), targetKind: "RESOURCE", targetId: eligibleStylistId }];
 }
 
-export function SalonBrowserApp() {
-  const [results, setResults] = useState<Readonly<Record<string, string>>>({});
-  const [busy, setBusy] = useState<string | null>(null);
+export function SalonBrowserApp({
+  organizationDefaultLocale,
+}: Readonly<{ organizationDefaultLocale?: string }>) {
+  const [mode, setMode] = useState<CustomerMode>("selected");
+  const [localDate, setLocalDate] = useState(salonDate);
+  const [starts, setStarts] = useState<readonly string[]>([]);
+  const [start, setStart] = useState("");
+  const [booking, setBooking] = useState<BookingState | null>(null);
+  const [lookupId, setLookupId] = useState("");
+  const [errorCode, setErrorCode] = useState("");
+  const [userLocale, setUserLocale] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [paymentIntentId, setPaymentIntentId] = useState("");
+  const [managementStatus, setManagementStatus] = useState("");
+  const translator = createAdminTranslator({
+    userLocale,
+    ...(organizationDefaultLocale === undefined ? {} : { organizationDefaultLocale }),
+  });
 
-  async function run(id: string, action: () => Promise<string>) {
-    setBusy(id);
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setErrorCode("");
     try {
-      const value = await action();
-      setResults((current) => ({ ...current, [id]: value }));
+      await action();
     } catch (error) {
-      const message = error instanceof ReserbaseApiError
-        ? `${id} ${error.code}`
-        : `${id} UNEXPECTED_ERROR`;
-      setResults((current) => ({ ...current, [id]: message }));
+      setErrorCode(error instanceof ReserbaseApiError ? error.code : "UNEXPECTED_ERROR");
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }
 
-  const button = (id: string, label: string, action: () => Promise<string>) => (
-    <div>
-      <button
-        data-action={id}
-        disabled={busy !== null}
-        onClick={() => void run(id, action)}
-        type="button"
-      >
-        {label}
-      </button>
-      {results[id] === undefined ? null : <p data-result={id}>{results[id]}</p>}
-    </div>
-  );
+  async function readAvailability() {
+    const result = await client().availabilityRead({
+      organizationId,
+      query: {
+        serviceOfferingId: offeringId(mode),
+        startLocalDate: localDate,
+        endLocalDate: localDate,
+        durationMinutes: 60,
+        displayTimeZone: "UTC",
+      },
+    }) as unknown as readonly { startInstant: string }[];
+    const values = result.map(({ startInstant }) => startInstant);
+    setStarts(values);
+    setStart(values[0] ?? "");
+  }
+
+  async function readBooking(bookingId: string) {
+    const state = await client().bookingRead({
+      organizationId,
+      path: { bookingId },
+    }) as unknown as BookingState;
+    setBooking(state);
+  }
+
+  async function book() {
+    const result = await client().bookingCreate({
+      organizationId,
+      idempotencyKey: crypto.randomUUID(),
+      body: {
+        serviceOfferingId: offeringId(mode),
+        requestedTime: {
+          kind: "ON_DEMAND",
+          startInstant: start,
+          endInstant: new Date(Date.parse(start) + 60 * 60 * 1_000).toISOString(),
+          timeZone: "UTC",
+        },
+        participantIds: [],
+        partySize: 1,
+        resourceSelections: mode === "selected" ? selection(mode) : [],
+      },
+    }) as { bookingId: string };
+    await readBooking(result.bookingId);
+  }
+
+  async function manage(action: "approve" | "assign") {
+    if (booking === null) return;
+    const api = client();
+    const parameters = {
+      organizationId,
+      idempotencyKey: crypto.randomUUID(),
+      path: { bookingId: booking.bookingId },
+      body: {
+        requirementId: action === "approve" ? "approval" : requirementId("manual"),
+        resourceSelections: selection(mode),
+      },
+    };
+    const result = (action === "approve"
+      ? await api.bookingApprove(parameters)
+      : await api.bookingAssign(parameters)) as { status: string };
+    setManagementStatus(result.status);
+  }
+
+  async function startPayment() {
+    if (booking === null) return;
+    const result = await client().paymentIntentCreate({
+      organizationId,
+      path: { bookingId: booking.bookingId },
+      idempotencyKey: crypto.randomUUID(),
+    }) as { paymentIntentId: string };
+    setPaymentIntentId(result.paymentIntentId);
+  }
 
   return (
     <main style={{ fontFamily: "system-ui", margin: "2rem auto", maxWidth: 760 }}>
       <h1>Salon reservation host</h1>
-      <p>Stylist selection and assignment scenario.</p>
-
-      <section aria-labelledby="customer-flows">
-        <h2 id="customer-flows">Customer reservations</h2>
-        <h3>SA-01 selected stylist</h3>
-        {button("sa-01", "Book stylist-eligible", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "sa-01",
-            body: bookingBody("salon-selected", [{
-              requirementId: "selected-stylist",
-              targetKind: "RESOURCE",
-              targetId: "stylist-eligible",
-            }]),
-          });
-          return "SA-01 confirmed with stylist-eligible";
-        })}
-
-        <h3>SA-02 automatic assignment</h3>
-        {button("sa-02", "Book any eligible stylist", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "sa-02",
-            body: bookingBody("salon-automatic"),
-          });
-          return "SA-02 confirmed with an eligible stylist";
-        })}
-
-        <h3>SA-03 approval assignment</h3>
-        {button("sa-03-submit", "Submit approval request", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "sa-03",
-            body: bookingBody("salon-deferred"),
-          });
-          return "SA-03 pending in the stylist pool";
-        })}
+      <section aria-labelledby="bookings-heading" lang={translator.locale}>
+        <h2 id="bookings-heading">{translator.translate("page.bookings.label")}</h2>
+        <label>
+          Language
+          <select
+            data-control="locale"
+            value={userLocale}
+            onChange={(event) => setUserLocale(event.target.value)}
+          >
+            <option value="">Organization default</option>
+            <option value="en">English</option>
+            <option value="ko">한국어</option>
+            <option value="ja">日本語</option>
+            <option value="de">Deutsch</option>
+            <option value="fr">Français</option>
+            <option value="es">Español</option>
+          </select>
+        </label>
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          void run(book);
+        }}>
+          <label>
+            Stylist preference
+            <select data-control="mode" value={mode} onChange={(event) => {
+              setMode(event.target.value as CustomerMode);
+              setStarts([]);
+              setStart("");
+              setBooking(null);
+              setManagementStatus("");
+              setPaymentIntentId("");
+            }}>
+              <option value="selected">stylist-eligible</option>
+              <option value="automatic">Any eligible stylist</option>
+              <option value="deferred">Request approval</option>
+              <option value="manual">Request manual assignment</option>
+              <option value="payment">Paid appointment</option>
+            </select>
+          </label>
+          <label>
+            Date
+            <input
+              data-control="date" type="date" value={localDate}
+              onChange={(event) => {
+                setLocalDate(event.target.value);
+                setStarts([]);
+                setStart("");
+              }}
+            />
+          </label>
+          <button data-action="check" disabled={busy} type="button" onClick={() => void run(readAvailability)}>
+            Check availability
+          </button>
+          <label>
+            Available start (UTC)
+            <select data-control="start" value={start} onChange={(event) => setStart(event.target.value)}>
+              <option value="">Choose a time</option>
+              {starts.map((instant) => <option key={instant} value={instant}>{instant.slice(11, 16)}</option>)}
+            </select>
+          </label>
+          <button data-action="book" disabled={busy || start === ""} type="submit">Book appointment</button>
+        </form>
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          void run(() => readBooking(lookupId));
+        }}>
+          <label>
+            Booking identifier
+            <input
+              data-control="lookup" value={lookupId}
+              onChange={(event) => setLookupId(event.target.value)}
+            />
+          </label>
+          <button data-action="lookup" disabled={busy || lookupId === ""} type="submit">
+            Find booking
+          </button>
+        </form>
       </section>
-
-      <section aria-labelledby="staff-flows">
-        <h2 id="staff-flows">Administration</h2>
-        {button("sa-03-approve", "Manager approves SA-03", async () => {
-          await client("manager").bookingApprove({
-            organizationId,
-            idempotencyKey: "sa-03-approve",
-            path: { bookingId: "sa-03" },
-            body: {
-              requirementId: "approval",
-              resourceSelections: [{
-                requirementId: "deferred-stylist",
-                targetKind: "RESOURCE",
-                targetId: "stylist-eligible",
-              }],
-            },
-          });
-          return "SA-03 manager confirmed stylist-eligible";
-        })}
-
-        <h3>SA-04 manual assignment</h3>
-        {button("sa-04-submit", "Submit manual assignment request", async () => {
-          await client().bookingCreate({
-            organizationId,
-            idempotencyKey: "sa-04",
-            body: bookingBody("salon-manual"),
-          });
-          return "SA-04 pending without an assignment";
-        })}
-        {button("sa-04-employee", "Employee attempts assignment", async () => {
-          await client("employee").bookingAssign({
-            organizationId,
-            idempotencyKey: "sa-04-employee",
-            path: { bookingId: "sa-04" },
-            body: {
-              requirementId: "manual-stylist",
-              resourceSelections: [{
-                requirementId: "manual-stylist",
-                targetKind: "RESOURCE",
-                targetId: "stylist-eligible",
-              }],
-            },
-          });
-          return "SA-04 employee assignment unexpectedly succeeded";
-        })}
-        {button("sa-04-manager", "Manager assigns stylist", async () => {
-          await client("manager").bookingAssign({
-            organizationId,
-            idempotencyKey: "sa-04-manager",
-            path: { bookingId: "sa-04" },
-            body: {
-              requirementId: "manual-stylist",
-              resourceSelections: [{
-                requirementId: "manual-stylist",
-                targetKind: "RESOURCE",
-                targetId: "stylist-eligible",
-              }],
-            },
-          });
-          return "SA-04 manager confirmed stylist-eligible";
-        })}
-      </section>
+      {booking === null ? null : (
+        <section aria-label="Committed booking">
+          <h2>Booking</h2>
+          <p data-result="booking" data-booking-id={booking.bookingId}>
+            {booking.status} · {booking.allocations.map(({ targetId }) => targetId).join(", ") || "Unassigned"}
+          </p>
+          {managementStatus === "" ? null : (
+            <p role="status">Booking action recorded: {managementStatus}</p>
+          )}
+          <button data-action="refresh" disabled={busy} type="button"
+            onClick={() => void run(() => readBooking(booking.bookingId))}
+          >
+            Refresh booking
+          </button>
+          {mode === "deferred" ? (
+            <button data-action="approve" disabled={busy} type="button" onClick={() => void run(() => manage("approve"))}>
+              Approve appointment
+            </button>
+          ) : null}
+          {mode === "manual" ? (
+            <button data-action="assign" disabled={busy} type="button" onClick={() => void run(() => manage("assign"))}>
+              Assign stylist
+            </button>
+          ) : null}
+          {mode === "payment" && paymentIntentId === "" ? (
+            <button data-action="pay" disabled={busy} type="button" onClick={() => void run(startPayment)}>
+              Start payment
+            </button>
+          ) : null}
+          {paymentIntentId === "" ? null : <p role="status">Payment requested</p>}
+        </section>
+      )}
+      {errorCode === "" ? null : <p role="alert">{errorCode}</p>}
     </main>
   );
 }

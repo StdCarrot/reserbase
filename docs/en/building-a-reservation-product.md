@@ -103,7 +103,7 @@ The public operation families cover:
 - resolved policies, schedules, availability, and occurrences.
 - bookings, booking series, waitlists, and audit queries.
 
-The [reference application](../../apps/reference-next/src/reserbase.ts) shows the process-level composition boundary. The [salon public-operation adapter](../../examples/salon/src/public-operations.ts) shows the complete registry shape, but its fixture-backed handlers are scenario code. A product must connect the exported server service factories and TypeORM repositories instead of returning fixture outcomes.
+The reference application and salon example show how to compose persistence-backed operations in the host process. [Reference application](../../apps/reference-next/src/reserbase.ts) and [Salon host](../../examples/salon/src/reserbase.ts).
 
 ## 6. Create the server and Next.js adapter
 
