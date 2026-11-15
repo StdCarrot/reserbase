@@ -325,10 +325,11 @@ export async function expireFixedOccurrenceHoldsInTransaction(
 ): Promise<number> {
   const manager = requireActiveTransactionManager(dataSource, suppliedManager);
   const bookings = manager.getRepository<BookingRecord>(bookingEntityName);
-  const rows: BookingRecord[] = [];
-  let after: BookingRecord | undefined;
+  const rows: Pick<BookingRecord, "organizationId" | "bookingId">[] = [];
+  let after: Pick<BookingRecord, "bookingId" | "holdExpiresAt"> | undefined;
   for (;;) {
     const query = bookings.createQueryBuilder("booking")
+      .select(["booking.organizationId", "booking.bookingId", "booking.holdExpiresAt"])
       .where({
         organizationId: input.organizationId,
         serviceOfferingId: input.serviceOfferingId,
@@ -345,12 +346,33 @@ export async function expireFixedOccurrenceHoldsInTransaction(
         { expiry: after.holdExpiresAt, bookingId: after.bookingId },
       );
     }
-    if (dataSource.options.type === "postgres" || dataSource.options.type === "mysql") {
+    if (dataSource.options.type === "postgres") {
       // Lock expired bookings before the first transition can lock the occurrence.
       query.setLock("pessimistic_write");
     }
     const batch = await query.getMany();
-    rows.push(...batch);
+    if (dataSource.options.type === "mysql") {
+      // InnoDB can wait on unrelated booking rows during a locking scan.
+      // Discover candidates without locks and recheck them under exact PK locks.
+      for (const candidate of batch) {
+        const current = await bookings.createQueryBuilder("booking")
+          .where({ organizationId: input.organizationId, bookingId: candidate.bookingId })
+          .setLock("pessimistic_write")
+          .getOne();
+        if (
+          current !== null
+          && current.serviceOfferingId === input.serviceOfferingId
+          && current.occurrenceId === input.occurrenceId
+          && current.status === "HOLD"
+          && current.holdExpiresAt !== null
+          && current.holdExpiresAt.getTime() <= input.now.getTime()
+        ) {
+          rows.push(current);
+        }
+      }
+    } else {
+      rows.push(...batch);
+    }
     if (batch.length < MAX_BATCH) {
       break;
     }

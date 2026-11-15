@@ -699,7 +699,7 @@ describe("TypeORM on-demand inventory", () => {
         const pause = pauseAfterQuery(fixture.dataSource, (query) => (
           query.startsWith("SELECT")
           && query.includes(offeringTable)
-          && query.includes("FOR UPDATE")
+          && /FOR SHARE|LOCK IN SHARE MODE/.test(query)
         ));
         const reservation = fixture.inventory.reserve(
           fixture.activeContext,

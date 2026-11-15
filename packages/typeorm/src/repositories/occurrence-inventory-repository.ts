@@ -121,7 +121,7 @@ async function requireFixedOffering(
     });
   const rowLocks = locksRows(manager);
   if (rowLocks) {
-    query.setLock("pessimistic_write");
+    query.setLock("pessimistic_read");
   }
   const offering = await (rowLocks
     ? measureInventoryLock(manager.connection, () => query.getOne())
@@ -149,7 +149,7 @@ async function requireOfferingSchedule(
       ownerId: input.serviceOfferingId,
     });
   if (locksRows(manager)) {
-    query.setLock("pessimistic_write");
+    query.setLock("pessimistic_read");
   }
   const schedule = await query.getOne();
   if (schedule === null) {

@@ -142,7 +142,7 @@ async function requireOffering(
   const rowLocks = manager.connection.options.type === "postgres"
     || manager.connection.options.type === "mysql";
   if (rowLocks) {
-    query.setLock("pessimistic_write");
+    query.setLock("pessimistic_read");
   }
   const offering = await (rowLocks
     ? measureInventoryLock(manager.connection, () => query.getOne())
@@ -220,7 +220,7 @@ async function lockAndRecheckResourceTarget(
     .createQueryBuilder("resource")
     .where({ organizationId, resourceId: target.targetId });
   if (lockRows) {
-    resourceQuery.setLock("pessimistic_write");
+    resourceQuery.setLock("pessimistic_read");
   }
   const resource = await resourceQuery.getOne();
   if (resource === null || resource.state !== "ACTIVE") {
@@ -234,7 +234,7 @@ async function lockAndRecheckResourceTarget(
       ownerId: target.targetId,
     });
   if (lockRows) {
-    scheduleQuery.setLock("pessimistic_write");
+    scheduleQuery.setLock("pessimistic_read");
   }
   const schedule = await scheduleQuery.getOne();
   if (schedule === null) {

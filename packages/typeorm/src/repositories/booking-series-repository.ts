@@ -207,7 +207,7 @@ async function lockOffering(
     .createQueryBuilder("offering")
     .where({ organizationId, serviceOfferingId });
   if (locksRows(manager)) {
-    query.setLock("pessimistic_write");
+    query.setLock("pessimistic_read");
   }
   const offering = await query.getOne();
   if (offering === null || offering.state !== "ACTIVE") {
@@ -297,7 +297,7 @@ async function lockQueryRows(
     }
   }
   if (locksRows(manager)) {
-    query.setLock("pessimistic_write");
+    query.setLock("pessimistic_read");
   }
   await query.getMany();
 }

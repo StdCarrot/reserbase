@@ -368,8 +368,8 @@ async function lockedConfiguration(
     .where({ organizationId, serviceOfferingId, state: "ACTIVE" })
     .orderBy("requirement.resourceRequirementId", "ASC");
   if (lock && locksRows(manager)) {
-    policyQuery.setLock("pessimistic_write");
-    requirementQuery.setLock("pessimistic_write");
+    policyQuery.setLock("pessimistic_read");
+    requirementQuery.setLock("pessimistic_read");
   }
   const policyRecord = await policyQuery.getOne() as
     OfferingAssignmentPolicyRecord | null;
@@ -390,7 +390,7 @@ async function lockedConfiguration(
       .orderBy("eligibility.resourceRequirementId", "ASC")
       .addOrderBy("eligibility.resourceId", "ASC");
     if (lock && locksRows(manager)) {
-      eligibilityQuery.setLock("pessimistic_write");
+      eligibilityQuery.setLock("pessimistic_read");
     }
     eligibilityRecords = await eligibilityQuery.getMany() as
       ResourceRequirementEligibilityRecord[];
@@ -469,13 +469,14 @@ async function loadAllocationCatalog(
     .orderBy("scheduleException.ownerId", "ASC")
     .addOrderBy("scheduleException.localDate", "ASC");
   if (lock && locksRows(manager)) {
-    offeringQuery.setLock("pessimistic_write");
-    poolQuery.setLock("pessimistic_write");
-    resourceQuery.setLock("pessimistic_write");
-    scopeQuery.setLock("pessimistic_write");
-    membershipQuery.setLock("pessimistic_write");
-    scheduleQuery.setLock("pessimistic_write");
-    scheduleExceptionQuery.setLock("pessimistic_write");
+    // Catalog edits lock the parent rows. Capacity writes serialize on inventory guards.
+    offeringQuery.setLock("pessimistic_read");
+    poolQuery.setLock("pessimistic_read");
+    resourceQuery.setLock("pessimistic_read");
+    scopeQuery.setLock("pessimistic_read");
+    membershipQuery.setLock("pessimistic_read");
+    scheduleQuery.setLock("pessimistic_read");
+    scheduleExceptionQuery.setLock("pessimistic_read");
   }
   const offering = await offeringQuery.getOne() as AllocationCatalog["offering"];
   const pools = poolIds.length === 0 ? [] : await poolQuery.getMany() as unknown as
@@ -1757,8 +1758,8 @@ async function targetCapacities(
         .createQueryBuilder("schedule")
         .where({ organizationId, ownerKind: "RESOURCE", ownerId: targetId });
       if (locksRows(manager)) {
-        resourceQuery.setLock("pessimistic_write");
-        scheduleQuery.setLock("pessimistic_write");
+        resourceQuery.setLock("pessimistic_read");
+        scheduleQuery.setLock("pessimistic_read");
       }
       const resource = await resourceQuery.getOne() as ResourceRecord | null;
       const schedule = await scheduleQuery.getOne() as ScheduleRuleRecord | null;
@@ -1785,7 +1786,7 @@ async function targetCapacities(
       .createQueryBuilder("pool")
       .where({ organizationId, resourcePoolId: targetId });
     if (locksRows(manager)) {
-      poolQuery.setLock("pessimistic_write");
+      poolQuery.setLock("pessimistic_read");
     }
     const pool = await poolQuery.getOne();
     if (

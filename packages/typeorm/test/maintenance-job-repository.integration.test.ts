@@ -1,13 +1,17 @@
 import * as core from "@reserbase/core";
+import { createDatabaseFixture, type DatabaseFixture } from "@reserbase/testing";
 import { DataSource } from "typeorm";
 import { afterEach, describe, expect, test } from "vitest";
 
 import * as adapter from "../src/index.js";
 
 const open = new Set<DataSource>();
+const networkFixtures = new Set<DatabaseFixture>();
 afterEach(async () => {
   for (const dataSource of open) if (dataSource.isInitialized) await dataSource.destroy();
   open.clear();
+  for (const database of networkFixtures) await database.dispose();
+  networkFixtures.clear();
 });
 
 function context(organizationId: string) {
@@ -21,10 +25,17 @@ function context(organizationId: string) {
   });
 }
 
-async function fixture() {
-  const namespace = adapter.createDatabaseNamespace({ dialect: "sqlite", tablePrefix: "maintenance_" });
+async function fixture(dialect: "sqlite" | "mysql" = "sqlite") {
+  const namespace = adapter.createDatabaseNamespace({ dialect, tablePrefix: "maintenance_" });
   const configuration = adapter.createReserbaseDataSourceConfiguration(namespace);
-  const dataSource = new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [...configuration.entities], migrations: [...configuration.migrations] });
+  let dataSource: DataSource;
+  if (dialect === "mysql") {
+    const database = await createDatabaseFixture(dialect);
+    networkFixtures.add(database);
+    dataSource = database.createDataSource(configuration);
+  } else {
+    dataSource = new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [...configuration.entities], migrations: [...configuration.migrations] });
+  }
   open.add(dataSource);
   await dataSource.initialize();
   await dataSource.runMigrations();
@@ -119,6 +130,77 @@ function booking(
 const maintenanceOptions = Object.freeze({ actorPrincipalId: "maintenance-principal" });
 
 describe("TypeORM maintenance repository", () => {
+  test.runIf(process.env.RESERBASE_MYSQL_PORT !== undefined)(
+    "expires multiple MySQL pages of targeted fixed holds exactly once using the database clock",
+    async () => {
+      const dataSource = await fixture("mysql");
+      const target = {
+        organizationId: "organization-a",
+        serviceOfferingId: "fixed-offering",
+        occurrenceId: "target-occurrence",
+      };
+      const now = await adapter.readDatabaseTime(dataSource.manager);
+      const occurrence = {
+        ...target,
+        scopeNodeId: "location",
+        startAt: new Date(now.getTime() + 7 * 86_400_000),
+        endAt: new Date(now.getTime() + 7 * 86_400_000 + 3_600_000),
+        timeZone: "UTC",
+        state: "PUBLISHED",
+        capacityState: "FINITE",
+        capacity: 120,
+      };
+      const occurrences = dataSource.getRepository("ReserbaseOccurrence");
+      await occurrences.insert([
+        { ...occurrence, reservedQuantity: 102 },
+        { ...occurrence, occurrenceId: "other-occurrence", reservedQuantity: 1 },
+      ]);
+      const expiredAt = new Date(now.getTime() - 60_000);
+      const activeAt = new Date(now.getTime() + 86_400_000);
+      const bookingTarget = {
+        serviceOfferingId: target.serviceOfferingId,
+        occurrenceId: target.occurrenceId,
+        startAt: occurrence.startAt,
+        endAt: occurrence.endAt,
+      };
+      const bookings = dataSource.getRepository("ReserbaseBooking");
+      await bookings.insert([
+        ...Array.from({ length: 101 }, (_, index) => booking(
+          target.organizationId, `expired-${String(index).padStart(3, "0")}`, expiredAt, bookingTarget,
+        )),
+        booking(target.organizationId, "future", activeAt, bookingTarget),
+        booking(target.organizationId, "other", expiredAt, {
+          ...bookingTarget, occurrenceId: "other-occurrence",
+        }),
+      ]);
+      const sweep = () => adapter.runTypeOrmBookingTransitionTransaction(dataSource, async (manager) => (
+        adapter.expireFixedOccurrenceHoldsInTransaction(dataSource, manager, {
+          ...target,
+          ...maintenanceOptions,
+          now: await adapter.readDatabaseTime(manager),
+          requestId: "scoped-expiry",
+        })
+      ));
+      const affected = await Promise.all([sweep(), sweep()]);
+      expect(affected.sort((left, right) => left - right)).toEqual([0, 101]);
+      await expect(sweep()).resolves.toBe(0);
+      expect(await bookings.countBy({ ...target, status: "EXPIRED" })).toBe(101);
+      expect(await bookings.findOneByOrFail({
+        organizationId: target.organizationId, bookingId: "future",
+      })).toMatchObject({ status: "HOLD" });
+      expect(await bookings.findOneByOrFail({
+        organizationId: target.organizationId, bookingId: "other",
+      })).toMatchObject({ status: "HOLD" });
+      expect(await occurrences.findOneByOrFail(target)).toMatchObject({ reservedQuantity: 1 });
+      expect(await dataSource.getRepository("ReserbaseAuditEntry").countBy({
+        ...maintenanceOptions, organizationId: target.organizationId, action: "booking.hold.expired",
+      })).toBe(101);
+      expect(await dataSource.getRepository("ReserbaseOutboxRecord").countBy({
+        organizationId: target.organizationId, eventType: "booking.hold.expired",
+      })).toBe(101);
+    },
+    60_000,
+  );
   test("expires holds with DB time, a global batch ceiling, exact org predicates, and idempotency", async () => {
     const dataSource = await fixture();
     await dataSource.getRepository("ReserbaseBooking").insert([

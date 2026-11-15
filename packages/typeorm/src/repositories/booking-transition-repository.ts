@@ -259,7 +259,7 @@ async function lockOfferingSchedule(
       ownerId: serviceOfferingId,
     });
   if (locksRows(manager)) {
-    query.setLock("pessimistic_write");
+    query.setLock("pessimistic_read");
   }
   return query.getOne() as Promise<ScheduleRuleRecord | null>;
 }
@@ -308,7 +308,7 @@ async function lockCurrentInventory(
     const query = manager.getRepository(entityName).createQueryBuilder("target")
       .where({ organizationId: booking.organizationId, ...identifier });
     if (locksRows(manager)) {
-      query.setLock("pessimistic_write");
+      query.setLock("pessimistic_read");
     }
     if (await query.getOne() === null) {
       throw tenantRecordNotFound();
@@ -325,7 +325,7 @@ async function lockCurrentInventory(
           resourceRequirementId: allocation.resourceRequirementId,
         });
       if (locksRows(manager)) {
-        requirementQuery.setLock("pessimistic_write");
+        requirementQuery.setLock("pessimistic_read");
       }
       if (await requirementQuery.getOne() === null) {
         throw tenantRecordNotFound();
@@ -553,7 +553,7 @@ async function requireOffering(
     });
   const rowLocks = locksRows(manager);
   if (rowLocks) {
-    query.setLock("pessimistic_write");
+    query.setLock("pessimistic_read");
   }
   const offering = await (rowLocks
     ? measureInventoryLock(manager.connection, () => query.getOne())
