@@ -1,4 +1,4 @@
-import type { ResourceRequirementTargetKind } from "@reserbase/core";
+import type { ResourceCapacityUnitBasis, ResourceRequirementTargetKind } from "@reserbase/core";
 import { EntitySchema } from "typeorm";
 
 import {
@@ -26,6 +26,7 @@ export type ResourceRequirementRecord = Readonly<{
   targetResourcePoolId: string | null;
   resourceCount: number;
   capacityUnitsPerResource: number;
+  capacityUnitBasis: ResourceCapacityUnitBasis;
   customerSelectionAllowed: boolean;
   deferredPoolCapacity: number | null;
   state: "ACTIVE" | "RETIRED";
@@ -111,6 +112,12 @@ export function createResourceRequirementEntity(namespace: DatabaseNamespace) {
         precision: 46,
         scale: 30,
         transformer: safeIntegerDecimalTransformer,
+      },
+      capacityUnitBasis: {
+        name: "capacity_unit_basis",
+        type: String,
+        length: 16,
+        default: "PER_BOOKING",
       },
       customerSelectionAllowed: {
         name: "customer_selection_allowed",

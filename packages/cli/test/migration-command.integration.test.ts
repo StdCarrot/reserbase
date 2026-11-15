@@ -2,6 +2,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+import { createDatabaseNamespace, createReserbaseMigrations } from "@reserbase/typeorm";
 
 import { migrate } from "../src/commands/migrate.js";
 import { createInstallationDataSource } from "../src/config/data-source.js";
@@ -10,6 +11,9 @@ import { loadConfig } from "../src/config/load-config.js";
 
 const roots: string[] = [];
 const env = { BOOKING_DB_FILE: "booking.sqlite" };
+const packageMigrations = createReserbaseMigrations(createDatabaseNamespace({
+  dialect: "sqlite", tablePrefix: "booking_",
+})).length;
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true })));
@@ -39,7 +43,7 @@ test("previews without importing adapters or creating a database", async () => {
   const root = await fixture('throw new Error("private-runtime-must-not-execute");');
   await expect(migrate(root, { env })).resolves.toMatchObject({
     mode: "preview", dialect: "sqlite", namespaceStrategy: "prefix",
-    packageMigrationCount: 21,
+    packageMigrationCount: packageMigrations,
   });
   await expect(access(join(root, env.BOOKING_DB_FILE))).rejects.toMatchObject({ code: "ENOENT" });
   await expect(migrate(root, { apply: true, env }))
@@ -48,14 +52,14 @@ test("previews without importing adapters or creating a database", async () => {
 
 test("applies shipped, extension, and host migrations in one ledger and reruns idempotently", async () => {
   const root = await fixture(`
-    class Extension0000000000022 {
+    class Extension1900000000000 {
       async up(runner) {
         await runner.query("CREATE TABLE extensions (id INTEGER PRIMARY KEY)");
         await runner.query("INSERT INTO extensions (id) SELECT 1 FROM booking_outbox_record LIMIT 0");
       }
       async down() { throw new Error("forward only"); }
     }
-    class Host0000000000023 {
+    class Host1900000000001 {
       async up(runner) {
         await runner.query("CREATE TABLE host_record (id INTEGER PRIMARY KEY)");
         await runner.query("INSERT INTO extensions (id) VALUES (1)");
@@ -63,24 +67,24 @@ test("applies shipped, extension, and host migrations in one ledger and reruns i
       async down() { throw new Error("forward only"); }
     }
     export const databaseOptions = {
-      migrations: [Host0000000000023],
-      extensionMigrations: [Extension0000000000022],
+      migrations: [Host1900000000001],
+      extensionMigrations: [Extension1900000000000],
       migrationsTableName: "host_history",
     };
   `);
   await expect(migrate(root, { apply: true, env })).resolves.toMatchObject({
-    mode: "apply", packageMigrationCount: 21, appliedMigrationCount: 23,
+    mode: "apply", packageMigrationCount: packageMigrations, appliedMigrationCount: packageMigrations + 2,
   });
   await expect(migrate(root, { apply: true, env })).resolves.toMatchObject({
-    mode: "apply", packageMigrationCount: 21, appliedMigrationCount: 0,
+    mode: "apply", packageMigrationCount: packageMigrations, appliedMigrationCount: 0,
   });
   const dataSource = createInstallationDataSource(await loadConfig(root), {}, { root, env });
   await dataSource.initialize();
   try {
     const ledger = await dataSource.query("SELECT name FROM host_history ORDER BY id");
     expect(ledger.map(({ name }: { name: string }) => name).slice(-2)).toEqual([
-      "Extension0000000000022",
-      "Host0000000000023",
+      "Extension1900000000000",
+      "Host1900000000001",
     ]);
     await expect(dataSource.query("SELECT id FROM extensions")).resolves.toEqual([{ id: 1 }]);
   } finally {
@@ -99,23 +103,23 @@ test("resolves host migration files relative to the selected application", async
   const root = await fixture('export const databaseOptions = { migrations: ["./migrations/*.mjs"] };');
   await mkdir(join(root, "migrations"));
   await writeFile(join(root, "migrations", "host-record.mjs"), `
-    export class Host0000000000022 {
+    export class Host1900000000000 {
       async up(runner) { await runner.query("CREATE TABLE host_record (id INTEGER PRIMARY KEY)"); }
       async down() { throw new Error("forward only"); }
     }
   `);
   await expect(migrate(root, { apply: true, env })).resolves.toMatchObject({
-    appliedMigrationCount: 22,
+    appliedMigrationCount: packageMigrations + 1,
   });
 });
 
 test("omits migration failure details from both the error and TypeORM logs", async () => {
   const root = await fixture(`
-    class Host0000000000022 {
+    class Host1900000000000 {
       async up() { throw new Error("private-migration-detail"); }
       async down() { throw new Error("forward only"); }
     }
-    export const databaseOptions = { migrations: [Host0000000000022] };
+    export const databaseOptions = { migrations: [Host1900000000000] };
   `);
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -145,7 +149,7 @@ test("refuses namespace drift in the existing migration ledger", async () => {
       "SELECT name FROM sqlite_master WHERE name LIKE 'replacement_%'",
     )).resolves.toEqual([]);
     await expect(dataSource.query("SELECT COUNT(*) AS count FROM migrations"))
-      .resolves.toEqual([{ count: 21 }]);
+      .resolves.toEqual([{ count: packageMigrations }]);
   } finally {
     await dataSource.destroy();
   }
@@ -163,7 +167,7 @@ test("readiness and migration diagnostics check a cold SQLite database without c
 
   await writeFile(path, "");
   await expect(migrationDiagnostics.check(new AbortController().signal)).resolves
-    .toEqual({ applied: 0, pending: 21 });
+    .toEqual({ applied: 0, pending: packageMigrations });
   await expect(readinessProbe.check()).resolves.toEqual({
     components: [{ name: "database", status: "unavailable", errorCode: "DATABASE_MIGRATIONS_PENDING" }],
   });
@@ -172,7 +176,7 @@ test("readiness and migration diagnostics check a cold SQLite database without c
 
   await migrate(root, { apply: true, env });
   await expect(migrationDiagnostics.check(new AbortController().signal)).resolves
-    .toEqual({ applied: 21, pending: 0 });
+    .toEqual({ applied: packageMigrations, pending: 0 });
   await expect(readinessProbe.check()).resolves.toEqual({
     components: [{ name: "database", status: "available" }],
   });

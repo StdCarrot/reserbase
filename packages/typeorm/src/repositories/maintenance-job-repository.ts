@@ -28,7 +28,7 @@ import { createTypeOrmBookingTransitionRepository } from "./booking-transition-r
 import { createTypeOrmOccurrenceTemplateRepository } from "./occurrence-template-repository.js";
 import { createTypeOrmOutboxRepository } from "./outbox-repository.js";
 import { createTypeOrmWaitlistRepository } from "./waitlist-repository.js";
-import { runInTransaction } from "./transaction.js";
+import { requireActiveTransactionManager, runInTransaction } from "./transaction.js";
 
 const MAX_BATCH = 100;
 const MAX_RETENTION = 10 * 366 * 24 * 3_600;
@@ -207,6 +207,192 @@ function promotedWaitlistEntryId(booking: Booking) {
   }
 }
 
+async function expireBookingHoldRow(
+  dataSource: DataSource,
+  manager: EntityManager,
+  row: Pick<BookingRecord, "bookingId" | "organizationId">,
+  now: Date,
+  actorPrincipalId: string,
+  requestId?: string,
+): Promise<boolean> {
+  const context = requireOrganizationContext({
+    principal: { kind: "anonymous" },
+    organizationId: row.organizationId,
+    locale: "en",
+    timeZone: "UTC",
+    permissions: [],
+    requestId: `maintenance-expire-${row.organizationId}-${row.bookingId}`,
+  });
+  const repository = createTypeOrmBookingTransitionRepository(
+    dataSource,
+    manager,
+  );
+  const current = await repository.findById(context, row.bookingId);
+  if (
+    current === null
+    || current.status !== "HOLD"
+    || current.holdExpiresInstant === null
+    || new Date(current.holdExpiresInstant).getTime() > now.getTime()
+  ) {
+    return false;
+  }
+  const holdExpiresInstant = current.holdExpiresInstant;
+  const eventId = expiredHoldEventId(
+    row.organizationId,
+    row.bookingId,
+    holdExpiresInstant,
+  );
+  await repository.apply(
+    context,
+    expireBookingHold(current, now.toISOString()),
+  );
+  const actorContext = requireOrganizationContext({
+    principal: { kind: "principal", principalId: actorPrincipalId },
+    organizationId: row.organizationId,
+    locale: "en",
+    timeZone: "UTC",
+    permissions: [],
+    requestId: requestId ?? `maintenance-expire-${eventId}`,
+  });
+  const waitlistEntryId = promotedWaitlistEntryId(current);
+  if (waitlistEntryId !== null) {
+    const waitlist = createTypeOrmWaitlistRepository(dataSource, manager);
+    const entry = await waitlist.findById(actorContext, waitlistEntryId);
+    if (
+      entry?.state === "OFFERED"
+      && entry.offerExpiresAt !== null
+      && new Date(entry.offerExpiresAt).getTime() <= now.getTime()
+    ) {
+      await waitlist.expirePromotion(
+        actorContext,
+        createWaitlistPromotionExpireInput({
+          expectedOfferExpiresAt: entry.offerExpiresAt,
+          expiredEntry: expireWaitlistOffer(entry, {
+            expiredAt: now.toISOString(),
+          }),
+        }),
+      );
+    }
+  }
+  await createTypeOrmAuditRepository(dataSource, manager).append(
+    actorContext,
+    createAuditAppendInput({
+      auditEntryId: eventId,
+      action: EXPIRED_HOLD_EVENT_TYPE,
+      target: { type: "booking", id: row.bookingId },
+      changeSummary: {
+        previousStatus: "HOLD",
+        status: "EXPIRED",
+        holdExpiresInstant,
+        ...(requestId === undefined ? {} : { trigger: "INVENTORY_CHECK" }),
+      },
+    }),
+  );
+  await createTypeOrmOutboxRepository(dataSource, manager).append({
+    schemaVersion: 1,
+    eventId,
+    eventType: EXPIRED_HOLD_EVENT_TYPE,
+    scope: { kind: "ORGANIZATION", organizationId: row.organizationId },
+    aggregate: { type: "booking", id: row.bookingId },
+    payload: {
+      previousStatus: "HOLD",
+      status: "EXPIRED",
+      holdExpiresInstant,
+    },
+    jobId: "delivery.booking-domain-event",
+    attemptLimit: 8,
+  });
+  await appendWaitlistPromotionForExpiredHold(
+    dataSource,
+    manager,
+    current,
+    eventId,
+  );
+  return true;
+}
+
+export async function expireFixedOccurrenceHoldsInTransaction(
+  dataSource: DataSource,
+  suppliedManager: EntityManager,
+  input: Readonly<{
+    organizationId: string;
+    serviceOfferingId: string;
+    occurrenceId: string;
+    actorPrincipalId: string;
+    now: Date;
+    requestId: string;
+  }>,
+): Promise<number> {
+  const manager = requireActiveTransactionManager(dataSource, suppliedManager);
+  const bookings = manager.getRepository<BookingRecord>(bookingEntityName);
+  const rows: BookingRecord[] = [];
+  let after: BookingRecord | undefined;
+  for (;;) {
+    const query = bookings.createQueryBuilder("booking")
+      .where({
+        organizationId: input.organizationId,
+        serviceOfferingId: input.serviceOfferingId,
+        occurrenceId: input.occurrenceId,
+        status: "HOLD",
+      })
+      .andWhere("booking.holdExpiresAt <= :now", { now: input.now })
+      .orderBy("booking.holdExpiresAt", "ASC")
+      .addOrderBy("booking.bookingId", "ASC")
+      .take(MAX_BATCH);
+    if (after !== undefined) {
+      query.andWhere(
+        "(booking.holdExpiresAt > :expiry OR (booking.holdExpiresAt = :expiry AND booking.bookingId > :bookingId))",
+        { expiry: after.holdExpiresAt, bookingId: after.bookingId },
+      );
+    }
+    if (dataSource.options.type === "postgres" || dataSource.options.type === "mysql") {
+      // Lock expired bookings before the first transition can lock the occurrence.
+      query.setLock("pessimistic_write");
+    }
+    const batch = await query.getMany();
+    rows.push(...batch);
+    if (batch.length < MAX_BATCH) {
+      break;
+    }
+    after = batch.at(-1);
+  }
+  let affected = 0;
+  for (const row of rows) {
+    if (await expireBookingHoldRow(dataSource, manager, row, input.now, input.actorPrincipalId, input.requestId)) {
+      affected += 1;
+    }
+  }
+  return affected;
+}
+
+export async function expireFixedPartyGrowthHoldsInTransaction(
+  dataSource: DataSource,
+  suppliedManager: EntityManager,
+  input: Readonly<{
+    organizationId: string;
+    bookingId: string;
+    partySize: number;
+    actorPrincipalId: string;
+    requestId: string;
+  }>,
+): Promise<void> {
+  const manager = requireActiveTransactionManager(dataSource, suppliedManager);
+  const booking = await manager.getRepository<BookingRecord>(bookingEntityName).findOneBy({
+    organizationId: input.organizationId, bookingId: input.bookingId,
+  });
+  if (booking?.occurrenceId === undefined || booking.occurrenceId === null || input.partySize <= booking.partySize) {
+    return;
+  }
+  await expireFixedOccurrenceHoldsInTransaction(dataSource, manager, {
+    organizationId: input.organizationId,
+    serviceOfferingId: booking.serviceOfferingId,
+    occurrenceId: booking.occurrenceId,
+    actorPrincipalId: input.actorPrincipalId,
+    now: await readDatabaseTime(manager),
+    requestId: input.requestId,
+  });
+}
+
 export function createTypeOrmMaintenanceJobRepository(
   dataSource: DataSource,
   options: TypeOrmMaintenanceJobRepositoryOptions,
@@ -236,99 +422,9 @@ export function createTypeOrmMaintenanceJobRepository(
           .getMany();
         let affected = 0;
         for (const row of rows) {
-          const context = requireOrganizationContext({
-            principal: { kind: "anonymous" },
-            organizationId: row.organizationId,
-            locale: "en",
-            timeZone: "UTC",
-            permissions: [],
-            requestId: `maintenance-expire-${row.organizationId}-${row.bookingId}`,
-          });
-          const repository = createTypeOrmBookingTransitionRepository(
-            dataSource,
-            manager,
-          );
-          const current = await repository.findById(context, row.bookingId);
-          if (
-            current === null
-            || current.status !== "HOLD"
-            || current.holdExpiresInstant === null
-            || new Date(current.holdExpiresInstant).getTime() > now.getTime()
-          ) {
-            continue;
+          if (await expireBookingHoldRow(dataSource, manager, row, now, actorPrincipalId)) {
+            affected += 1;
           }
-          const holdExpiresInstant = current.holdExpiresInstant;
-          const eventId = expiredHoldEventId(
-            row.organizationId,
-            row.bookingId,
-            holdExpiresInstant,
-          );
-          await repository.apply(
-            context,
-            expireBookingHold(current, now.toISOString()),
-          );
-          const actorContext = requireOrganizationContext({
-            principal: { kind: "principal", principalId: actorPrincipalId },
-            organizationId: row.organizationId,
-            locale: "en",
-            timeZone: "UTC",
-            permissions: [],
-            requestId: `maintenance-expire-${eventId}`,
-          });
-          const waitlistEntryId = promotedWaitlistEntryId(current);
-          if (waitlistEntryId !== null) {
-            const waitlist = createTypeOrmWaitlistRepository(dataSource, manager);
-            const entry = await waitlist.findById(actorContext, waitlistEntryId);
-            if (
-              entry?.state === "OFFERED"
-              && entry.offerExpiresAt !== null
-              && new Date(entry.offerExpiresAt).getTime() <= now.getTime()
-            ) {
-              await waitlist.expirePromotion(
-                actorContext,
-                createWaitlistPromotionExpireInput({
-                  expectedOfferExpiresAt: entry.offerExpiresAt,
-                  expiredEntry: expireWaitlistOffer(entry, {
-                    expiredAt: now.toISOString(),
-                  }),
-                }),
-              );
-            }
-          }
-          await createTypeOrmAuditRepository(dataSource, manager).append(
-            actorContext,
-            createAuditAppendInput({
-              auditEntryId: eventId,
-              action: EXPIRED_HOLD_EVENT_TYPE,
-              target: { type: "booking", id: row.bookingId },
-              changeSummary: {
-                previousStatus: "HOLD",
-                status: "EXPIRED",
-                holdExpiresInstant,
-              },
-            }),
-          );
-          await createTypeOrmOutboxRepository(dataSource, manager).append({
-            schemaVersion: 1,
-            eventId,
-            eventType: EXPIRED_HOLD_EVENT_TYPE,
-            scope: { kind: "ORGANIZATION", organizationId: row.organizationId },
-            aggregate: { type: "booking", id: row.bookingId },
-            payload: {
-              previousStatus: "HOLD",
-              status: "EXPIRED",
-              holdExpiresInstant,
-            },
-            jobId: "delivery.booking-domain-event",
-            attemptLimit: 8,
-          });
-          await appendWaitlistPromotionForExpiredHold(
-            dataSource,
-            manager,
-            current,
-            eventId,
-          );
-          affected += 1;
         }
         await transactionProbe?.({
           jobId: EXPIRED_HOLD_JOB_ID,

@@ -3,11 +3,13 @@ import { fileURLToPath } from "node:url";
 
 import {
   StableError,
+  createBookingLifecyclePolicySnapshot,
   createInventoryGuardKeys,
   createOnDemandReservationInput,
   createSchedule,
   createScheduleOwnerReference,
   requireOrganizationContext,
+  startBooking,
   type ReserbaseRequestContext,
   type TrustedOrganizationContext,
 } from "@reserbase/core";
@@ -22,9 +24,12 @@ import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
   createTypeOrmOnDemandInventoryRepository,
+  createTypeOrmBookingTransitionRepository,
   createTypeOrmScheduleRepository,
   createTypeOrmTenancyRepositories,
   retryInventoryTransaction,
+  readDatabaseTime,
+  runTypeOrmBookingTransitionTransaction,
   withTypeOrmDiagnostics,
   type TypeOrmMetric,
 } from "../src/index.js";
@@ -229,11 +234,14 @@ function pauseAfterQuery(
 async function createExternalReservationFixture(
   dialect: "postgres" | "mysql",
   namespaceName: string,
+  mysqlNamespaceMode: "prefix" | "database" = "prefix",
 ) {
   const databaseFixture = await createDatabaseFixture(dialect);
   const namespace = dialect === "postgres"
     ? createDatabaseNamespace({ dialect, schema: namespaceName })
-    : createDatabaseNamespace({ dialect, tablePrefix: `${namespaceName}_` });
+    : mysqlNamespaceMode === "database"
+      ? createDatabaseNamespace({ dialect, database: databaseFixture.namespaceDatabaseName })
+      : createDatabaseNamespace({ dialect, tablePrefix: `${namespaceName}_` });
   const configuration = createReserbaseDataSourceConfiguration(namespace);
   const queries: string[] = [];
   const logger: Logger = {
@@ -431,6 +439,77 @@ async function createFixture() {
 }
 
 describe("TypeORM on-demand inventory", () => {
+  test.each(["prefix", "database"] as const)("rechecks current MySQL capacity after a writer's pre-lock source read (%s)", async (mode) => {
+    const fixture = await createExternalReservationFixture("mysql", "inventory_current", mode);
+    const { dataSource, activeContext } = fixture;
+    let ready!: () => void;
+    let release!: () => void;
+    const snapshotRead = new Promise<void>((resolve) => { ready = resolve; });
+    const winnerCommitted = new Promise<void>((resolve) => { release = resolve; });
+    let contender: Promise<unknown> | undefined;
+    try {
+      const now = await readDatabaseTime(dataSource.manager);
+      const start = new Date(now);
+      start.setUTCDate(start.getUTCDate() + 7);
+      start.setUTCHours(10, 0, 0, 0);
+      const end = new Date(start.getTime() + 3_600_000);
+      const reservation = (bookingId: string) => reservationInput(bookingId, "resource-concurrency", {
+        serviceOfferingId: "offering-concurrency",
+        startInstant: start.toISOString(),
+        endInstant: end.toISOString(),
+        allocationStartInstant: start.toISOString(),
+        allocationEndInstant: end.toISOString(),
+      });
+      contender = runTypeOrmBookingTransitionTransaction(dataSource, async (manager) => {
+        await expect(manager.getRepository("ReserbaseBookingAllocation").count()).resolves.toBe(0);
+        ready();
+        await winnerCommitted;
+        const input = reservation("contender");
+        const transition = startBooking({
+          bookingId: input.bookingId,
+          organizationId: activeContext.organizationId,
+          serviceOfferingId: input.serviceOfferingId,
+          scopeNodeId: input.scopeNodeId,
+          createdByPrincipalId: "principal-shared",
+          occurrenceId: null,
+          bookingSeriesId: null,
+          recurrenceId: null,
+          startInstant: input.startInstant,
+          endInstant: input.endInstant,
+          timeZone: input.timeZone,
+          partySize: 1,
+          participantIds: [],
+          policySnapshot: createBookingLifecyclePolicySnapshot({
+            approvalRequirementId: null, paymentRequirementId: null, paymentTiming: null,
+            assignmentRequirementIds: [], cancellationCutoffMinutes: 0, reschedulingCutoffMinutes: 0,
+          }),
+          priceSnapshot: null,
+          unmetRequirements: [],
+          holdExpiresInstant: null,
+          externalIdentifiers: {},
+          metadata: {},
+          createdInstant: now.toISOString(),
+          allocations: input.allocations,
+        });
+        return createTypeOrmBookingTransitionRepository(dataSource, manager).apply(activeContext, transition);
+      });
+      await Promise.race([
+        snapshotRead,
+        contender.then(() => { throw new Error("Contender finished before reading source state"); }),
+      ]);
+      await expect(fixture.inventory.reserve(activeContext, reservation("winner")))
+        .resolves.toMatchObject({ bookingId: "winner" });
+      release();
+      await expect(contender).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+      const allocations = await dataSource.getRepository("ReserbaseBookingAllocation").find();
+      expect(allocations.map(({ bookingId }) => bookingId)).toEqual(["winner"]);
+    } finally {
+      release();
+      await contender?.catch(() => undefined);
+      await fixture.dispose();
+    }
+  }, 30_000);
+
   test.each(["postgres", "mysql"] as const)(
     "reports a queued acquisition when the %s primary pool is full",
     async (dialect) => {

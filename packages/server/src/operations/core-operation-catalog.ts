@@ -57,6 +57,7 @@ export interface PublicOperationCatalogInput {
 }
 
 const OPERATION_ID = /^[a-z][A-Za-z0-9]{0,63}(?:\.[a-z][A-Za-z0-9]{0,63}){1,3}$/;
+const EXTENSION_OPERATION_ID = /^extension\.[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,63}\.[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]*$/;
 const SCENARIO_ID = /^(?:MR|VS|SA|CL|MU|AC|CX|CC)-\d{2}$/;
 const MAX_OPERATION_COUNT = 512;
@@ -242,7 +243,9 @@ export function createPublicOperationDefinition(
   if (
     typeof definition.operationId !== "string"
     || definition.operationId.length > MAX_OPERATION_ID_LENGTH
-    || !OPERATION_ID.test(definition.operationId)
+    || !(definition.operationId.startsWith("extension.")
+      ? EXTENSION_OPERATION_ID.test(definition.operationId)
+      : OPERATION_ID.test(definition.operationId))
   ) {
     invalidOperation("identifier is invalid");
   }
@@ -1139,9 +1142,12 @@ const CORE_OPERATION_ERROR_CODES = {
   "booking.read": TENANT_TARGET_ERRORS,
   "booking.create": [
     ...TENANT_TARGET_MUTATION_ERRORS,
+    "BOOKING_EXTENSION_UNSUPPORTED",
+    "EXTENSION_VALIDATION_TIMEOUT",
     ...RESERVATION_ERRORS,
     ...ASSIGNMENT_ERROR,
     ...OCCURRENCE_RESERVATION_ERROR,
+    "OCCURRENCE_INTERVAL_CONFLICT",
   ],
   "booking.approve": [
     ...TENANT_TARGET_MUTATION_ERRORS,
@@ -1174,6 +1180,7 @@ const CORE_OPERATION_ERROR_CODES = {
     ...RESERVATION_ERRORS,
     ...ASSIGNMENT_ERROR,
     ...OCCURRENCE_RESERVATION_ERROR,
+    "OCCURRENCE_INTERVAL_CONFLICT",
     ...OCCURRENCE_RELEASE_ERRORS,
   ],
   "booking.changePartySize": [
@@ -1471,7 +1478,11 @@ const CORE_OPERATION_DEFINITIONS = [
     authorization: catalogManage, mutation: true, success: "EMPTY",
   }),
   defineCoreOperation("serviceOffering.list", {
-    authorization: catalogRead, anonymous: true,
+    authorization: authorization(alternative(
+      "reserbase.catalog.read",
+      { kind: "ORGANIZATION", roles: ALL_ORGANIZATION_ROLES },
+    )),
+    anonymous: true,
   }),
   defineCoreOperation("serviceOffering.read", {
     authorization: catalogRead, anonymous: true,
@@ -1531,7 +1542,11 @@ const CORE_OPERATION_DEFINITIONS = [
     authorization: bookingApprove, mutation: true,
   }),
   defineCoreOperation("booking.reject", {
-    authorization: bookingApprove, mutation: true,
+    authorization: authorization(alternative(
+      "reserbase.booking.approve",
+      { kind: "RESOURCE", roles: MANAGER_ROLES, target: "EVERY_AFFECTED_RESOURCE" },
+    )),
+    mutation: true,
   }),
   defineCoreOperation("booking.assign", {
     authorization: bookingAssign, mutation: true,

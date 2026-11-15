@@ -37,6 +37,7 @@ import type { CredentialExchangeRouteConfig } from "./auth/exchange-routes.js";
 import type { AuthInteractionRouteConfig } from "./auth/interaction-routes.js";
 import type {
   CalDavBookingOperations,
+  CalDavOccurrenceResolver,
 } from "./caldav/caldav-booking-adapter.js";
 import type { MaintenanceJobStore, OutboxStore } from "@reserbase/core";
 import type { JobRegistry } from "./jobs/job-registry.js";
@@ -62,6 +63,7 @@ export interface CalDavServerConfig {
     request: Request,
   ): ReserbaseRequestContext | Promise<ReserbaseRequestContext>;
   readonly bookingOperations?: CalDavBookingOperations;
+  readonly resolveOccurrence?: CalDavOccurrenceResolver;
   readonly store: DavCalendarStore;
 }
 
@@ -196,6 +198,10 @@ export function resolveReserbaseServerConfig<
         !isObject(config.caldav)
         || typeof config.caldav.authenticate !== "function"
         || typeof config.caldav.requestContext !== "function"
+        || (
+          config.caldav.resolveOccurrence !== undefined
+          && typeof config.caldav.resolveOccurrence !== "function"
+        )
         || !isObject(config.caldav.store)
         || typeof config.caldav.store.get !== "function"
         || typeof config.caldav.store.list !== "function"

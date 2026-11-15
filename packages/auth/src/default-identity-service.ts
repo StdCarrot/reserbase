@@ -416,40 +416,41 @@ export function createDefaultIdentityService(
         ? undefined
         : requirePermissionVersion(input.currentPermissionVersion);
       const organizationId = optionalOrganizationId(input.organizationId);
-      return options.dataSource.transaction(async (manager) => {
-        const now = await databaseTime(manager);
-        const row = await manager.getRepository<AuthSessionRow>(
-          authSessionEntityName,
-        ).findOne({
-          where: {
-            sessionKey: credentialDigest(protection, "session", input.token),
-          },
+      const where = {
+        sessionKey: credentialDigest(protection, "session", input.token),
+        revokedAt: IsNull(),
+        ...(currentPermissionVersion === undefined
+          ? {}
+          : { permissionVersion: currentPermissionVersion }),
+        ...(organizationId === undefined ? {} : { organizationId }),
+      };
+      // Read the SQLite database clock and row together without starting
+      // overlapping transactions on its single physical connection.
+      const row = options.dataSource.options.type === "better-sqlite3"
+        ? await options.dataSource.getRepository<AuthSessionRow>(authSessionEntityName)
+          .createQueryBuilder("session")
+          .where(where)
+          .andWhere("julianday(session.expiresAt) > julianday('now')")
+          .getOne()
+        : await options.dataSource.transaction(async (manager) => {
+          const now = await databaseTime(manager);
+          const session = await manager.getRepository<AuthSessionRow>(
+            authSessionEntityName,
+          ).findOne({ where });
+          return session !== null && new Date(session.expiresAt).getTime() > now.getTime()
+            ? session
+            : null;
         });
-        if (
-          row === null
-          || row.revokedAt !== null
-          || new Date(row.expiresAt).getTime() <= now.getTime()
-          || (
-            currentPermissionVersion !== undefined
-            && row.permissionVersion !== currentPermissionVersion
-          )
-          || (
-            organizationId !== undefined
-            && row.organizationId !== organizationId
-          )
-        ) {
-          return undefined;
-        }
-        return Object.freeze({
-          expiresAt: new Date(row.expiresAt).toISOString(),
-          ...(row.organizationId === null
-            ? {}
-            : { organizationId: row.organizationId }),
-          permissionVersion: row.permissionVersion,
-          principalId: row.principalId,
-          sessionId: row.sessionId,
-          source: row.source,
-        });
+      if (row === null) return undefined;
+      return Object.freeze({
+        expiresAt: new Date(row.expiresAt).toISOString(),
+        ...(row.organizationId === null
+          ? {}
+          : { organizationId: row.organizationId }),
+        permissionVersion: row.permissionVersion,
+        principalId: row.principalId,
+        sessionId: row.sessionId,
+        source: row.source,
       });
     },
 

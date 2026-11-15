@@ -11,6 +11,7 @@ import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
   createTypeOrmPublicOccurrenceRepository,
+  createTypeOrmPublicBookingQueryRepository,
   createTypeOrmResourceRequirementRepository,
   createTypeOrmScheduleRepository,
   createTypeOrmTenancyRepositories,
@@ -19,6 +20,7 @@ import {
 import { DataSource } from "typeorm";
 import { expect, test } from "vitest";
 
+import { createBookingService } from "../src/bookings/booking-service.js";
 import { createReserbaseBookingHost } from "../src/booking-host.js";
 
 const organizationId = "host-org";
@@ -364,6 +366,64 @@ test("the booking host discovers and books co-timed fixed occurrences by ID", as
     expect(response.status, JSON.stringify(booking)).toBe(201);
     expect(booking).toMatchObject({ status: "CONFIRMED" });
     expect(await readAvailability()).toMatchObject([{ occurrenceId: "tour-b" }]);
+
+    const bookings = createBookingService({ dataSource });
+    const other = await bookings.createPublic(context, {
+      serviceOfferingId: offeringId,
+      requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "tour-b" },
+      partySize: 1, participantIds: [], resourceSelections: [],
+      idempotencyKey: "fill-tour-b",
+    });
+    const transfer = {
+      bookingId: booking.bookingId,
+      requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "tour-b" },
+      resourceSelections: [],
+      idempotencyKey: "move-tour-a-to-b",
+    } as const;
+    await expect(bookings.reschedulePublic(context, transfer)).rejects.toMatchObject({
+      code: "INVENTORY_CAPACITY_CONFLICT",
+    });
+    expect((await occurrenceRepository.findById(scope, "tour-a"))?.reservedQuantity).toBe(1);
+    expect((await occurrenceRepository.findById(scope, "tour-b"))?.reservedQuantity).toBe(1);
+    await bookings.cancelPublic(context, {
+      bookingId: (other.payload as { bookingId: string }).bookingId,
+      reason: null,
+      idempotencyKey: "release-tour-b",
+    });
+    await bookings.reschedulePublic(context, { ...transfer, idempotencyKey: "retry-tour-transfer" });
+    await expect(createTypeOrmPublicBookingQueryRepository(dataSource).findById(
+      scope, booking.bookingId,
+    )).resolves.toMatchObject({ bookingId: booking.bookingId, occurrenceId: "tour-b", startInstant });
+    expect((await occurrenceRepository.findById(scope, "tour-a"))?.reservedQuantity).toBe(0);
+    expect((await occurrenceRepository.findById(scope, "tour-b"))?.reservedQuantity).toBe(1);
+    expect(await readAvailability()).toMatchObject([{ occurrenceId: "tour-a" }]);
+
+    // The second move starts at the lexically later occurrence. Verify the
+    // initial ordered occurrence lookups before either capacity update.
+    const originalRunner = dataSource.createQueryRunner.bind(dataSource);
+    const occurrenceOrder: unknown[] = [];
+    dataSource.createQueryRunner = (mode) => {
+      const runner = originalRunner(mode);
+      const query = runner.query.bind(runner);
+      runner.query = (async (...arguments_: Parameters<typeof query>) => {
+        const [statement, parameters] = arguments_;
+        if (/^SELECT .* FROM "host_fixed_booking_occurrence" "occurrence"/u.test(statement)) {
+          occurrenceOrder.push(parameters?.at(-1));
+        }
+        return query(...arguments_);
+      }) as typeof runner.query;
+      return runner;
+    };
+    try {
+      await bookings.reschedulePublic(context, {
+        ...transfer,
+        idempotencyKey: "move-tour-b-to-a",
+        requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "tour-a" },
+      });
+    } finally {
+      dataSource.createQueryRunner = originalRunner;
+    }
+    expect(occurrenceOrder.slice(0, 2)).toEqual(["tour-a", "tour-b"]);
   } finally {
     await dataSource.destroy();
   }

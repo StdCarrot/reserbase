@@ -1,3 +1,4 @@
+import { createOfferingInvitationEntity } from "./offering-invitation.js";
 import type { EntitySchema } from "typeorm";
 
 import { createApiCredentialEntity } from "./api-credential.js";
@@ -154,6 +155,7 @@ export function createReserbaseEntities(
     createResourcePoolMembershipEntity(namespace),
     createServiceEntity(namespace),
     createServiceOfferingEntity(namespace),
+    createOfferingInvitationEntity(namespace),
     createPolicyAssignmentEntity(namespace),
     createAuditEntryEntity(namespace),
     createIdempotencyRecordEntity(namespace),

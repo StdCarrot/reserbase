@@ -133,6 +133,58 @@ function publicRefund(intent: RefundIntent): JsonCompatibleValue {
   });
 }
 
+type FullRefundRequest = Readonly<{
+  readonly paymentIntentId: string;
+  readonly mode: "FULL";
+  readonly idempotencyKey: string;
+  readonly operationId: "refundIntent.createFull";
+}>;
+
+async function fullRefundRequestValue(
+  manager: EntityManager,
+  context: TrustedOrganizationContext,
+  request: FullRefundRequest,
+) {
+  if (context.principal.kind !== "principal") return request;
+  const previous = await manager.getRepository<{
+    organizationId: string;
+    principalId: string;
+    operation: string;
+    route: string;
+    keyDigest: string;
+    status: string;
+    expiresAt: Date;
+    requestFingerprint: string;
+    outcome: string | null;
+  }>("ReserbaseIdempotencyRecord").findOneBy({
+    organizationId: context.organizationId,
+    principalId: context.principal.principalId,
+    operation: request.operationId,
+    route: request.operationId,
+    keyDigest: createHash("sha256").update(request.idempotencyKey).digest("hex"),
+    status: "COMPLETED",
+  });
+  if (
+    previous?.outcome == null
+    || previous.expiresAt <= await readDatabaseTime(manager)
+  ) return request;
+
+  // Retained records created before replay moved ahead of the balance read
+  // included the derived amount in the request fingerprint.
+  const stored = JSON.parse(previous.outcome) as { payload?: { amountMinor?: unknown } };
+  const amount = stored.payload?.amountMinor;
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0) return request;
+  const legacyRequest = {
+    amountMinor: amount,
+    idempotencyKey: request.idempotencyKey,
+    mode: request.mode,
+    operationId: request.operationId,
+    paymentIntentId: request.paymentIntentId,
+  };
+  const fingerprint = createHash("sha256").update(JSON.stringify(legacyRequest)).digest("hex");
+  return previous.requestFingerprint === fingerprint ? legacyRequest : request;
+}
+
 function priceSnapshot(value: JsonCompatibleValue) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new StableError("PAYMENT_NOT_REQUIRED", "The booking has no payable price snapshot.");
@@ -383,7 +435,7 @@ export function createPaymentSagaService(config: Readonly<{
     input: Readonly<{
       operationId: string;
       idempotencyKey: string;
-      requestValue: unknown;
+      requestValue: JsonCompatibleValue | ((manager: EntityManager) => Promise<JsonCompatibleValue>);
       run(repository: TypeOrmPaymentRepository, manager: EntityManager): Promise<JsonCompatibleValue>;
     }>,
   ) => runTypeOrmBookingTransitionTransaction(dataSource, async (manager) => (
@@ -394,7 +446,9 @@ export function createPaymentSagaService(config: Readonly<{
     }).execute(createOrganizationOperationScope(context), {
       operationId: input.operationId,
       idempotencyKey: input.idempotencyKey,
-      requestValue: input.requestValue,
+      requestValue: typeof input.requestValue === "function"
+        ? await input.requestValue(manager)
+        : input.requestValue,
       run: async () => ({
         category: "ACCEPTED",
         payload: await input.run(
@@ -407,33 +461,38 @@ export function createPaymentSagaService(config: Readonly<{
 
   const enqueueRefund = (
     context: TrustedOrganizationContext,
-    input: Readonly<{
+    input: FullRefundRequest | Readonly<{
       paymentIntentId: string;
       amountMinor: number;
-      mode: "FULL" | "PARTIAL";
+      mode: "PARTIAL";
       idempotencyKey: string;
-      operationId: "refundIntent.createFull" | "refundIntent.createPartial";
+      operationId: "refundIntent.createPartial";
     }>,
   ) => {
-    const refundIntentId = stableId(
-      "refund-intent",
-      context.organizationId,
-      input.paymentIntentId,
-      input.mode,
-      String(input.amountMinor),
-      input.idempotencyKey,
-    );
     return execute(context, {
       operationId: input.operationId,
       idempotencyKey: input.idempotencyKey,
-      requestValue: input,
+      requestValue: input.mode === "FULL" ? (manager) => fullRefundRequestValue(manager, context, input) : input,
       async run(repository, manager) {
+        const scope = createOrganizationOperationScope(context);
+        const amountMinor = input.mode === "FULL"
+          ? await repository.remainingRefundableAmount(scope, input.paymentIntentId)
+          : input.amountMinor;
+        if (amountMinor <= 0) throw new StableError("REFUND_AMOUNT_EXCEEDED", "No captured amount remains refundable.");
+        const refundIntentId = stableId(
+          "refund-intent",
+          context.organizationId,
+          input.paymentIntentId,
+          input.mode,
+          String(amountMinor),
+          input.idempotencyKey,
+        );
         const refund = await repository.createRefund(
-          createOrganizationOperationScope(context),
+          scope,
           {
             refundIntentId,
             paymentIntentId: input.paymentIntentId,
-            amountMinor: input.amountMinor,
+            amountMinor,
             mode: input.mode,
           },
         );
@@ -593,15 +652,8 @@ export function createPaymentSagaService(config: Readonly<{
         const input = record(supplied, ["paymentIntentId", "idempotencyKey"]);
         const paymentIntentId = requireIdentifier(input.paymentIntentId);
         const idempotencyKey = key(input.idempotencyKey);
-        const amountMinor = await createTypeOrmPaymentRepository(dataSource)
-          .remainingRefundableAmount(
-            createOrganizationOperationScope(context),
-            paymentIntentId,
-          );
-        if (amountMinor <= 0) throw new StableError("REFUND_AMOUNT_EXCEEDED", "No captured amount remains refundable.");
         return enqueueRefund(context, {
           paymentIntentId,
-          amountMinor,
           mode: "FULL",
           idempotencyKey,
           operationId: "refundIntent.createFull",
@@ -660,7 +712,7 @@ export function createPaymentSagaService(config: Readonly<{
           ? "paymentIntent.reconcile"
           : "refundIntent.reconcile",
         idempotencyKey,
-        requestValue: event,
+        requestValue: { ...event },
         async run(repository, manager) {
           if (event.intentKind === "PAYMENT") {
             if (!["PENDING", "CAPTURED", "DECLINED", "CANCELLED", "FAILED"].includes(event.kind)) {
@@ -721,7 +773,6 @@ export function createPaymentSagaService(config: Readonly<{
       if (amountMinor <= 0) return null;
       return enqueueRefund(context, {
         paymentIntentId: payment.paymentIntentId,
-        amountMinor,
         mode: "FULL",
         idempotencyKey,
         operationId: "refundIntent.createFull",

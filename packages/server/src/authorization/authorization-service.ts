@@ -36,6 +36,7 @@ export interface PublicAuthorizationTarget {
   readonly resourceIds?: readonly string[];
   readonly catalogTarget?: PublicCatalogAuthorizationTarget;
   readonly bookingId?: string;
+  readonly occurrenceId?: string;
   readonly bookingSeriesId?: string;
   readonly waitlistEntryId?: string;
   readonly visibleServiceOfferingId?: string;
@@ -257,6 +258,7 @@ function snapshotTarget(value: unknown): PublicAuthorizationTarget {
     "resourceIds",
     "catalogTarget",
     "bookingId",
+    "occurrenceId",
     "bookingSeriesId",
     "waitlistEntryId",
     "visibleServiceOfferingId",
@@ -272,6 +274,7 @@ function snapshotTarget(value: unknown): PublicAuthorizationTarget {
     ),
     catalogTarget: snapshotCatalogTarget(target.catalogTarget),
     bookingId: optionalIdentifier(target.bookingId, "Booking identifier"),
+    occurrenceId: optionalIdentifier(target.occurrenceId, "Occurrence identifier"),
     bookingSeriesId: optionalIdentifier(
       target.bookingSeriesId,
       "Booking series identifier",
@@ -364,10 +367,24 @@ async function scopeAuthorityMatches(
   authority: Extract<PublicAuthorityRequirement, { kind: "SCOPE" }>,
   target: PublicAuthorizationTarget,
 ): Promise<boolean> {
-  const scopeNodeIds = target.scopeNodeIds ?? [];
+  const scopeNodeIds = [...(target.scopeNodeIds ?? [])];
+  if (target.occurrenceId !== undefined) {
+    const storedScope = await state.findOccurrenceScope?.(scope, target.occurrenceId);
+    if (storedScope === null || storedScope === undefined) return false;
+    if (!scopeNodeIds.includes(storedScope)) scopeNodeIds.push(storedScope);
+  }
+  if (target.catalogTarget?.kind === "SERVICE_OFFERING") {
+    const storedScope = await state.findOfferingScope?.(scope, target.catalogTarget.targetId);
+    if (storedScope === null || storedScope === undefined) return false;
+    if (!scopeNodeIds.includes(storedScope)) scopeNodeIds.push(storedScope);
+  }
+  const resourceId = target.catalogTarget?.kind === "RESOURCE"
+    ? target.catalogTarget.targetId
+    : undefined;
   if (
-    scopeNodeIds.length === 0
-    || await state.containsEveryScope(scope, scopeNodeIds) !== true
+    (resourceId === undefined && scopeNodeIds.length === 0)
+    || (resourceId !== undefined && await state.containsEveryResource(scope, [resourceId]) !== true)
+    || (scopeNodeIds.length > 0 && await state.containsEveryScope(scope, scopeNodeIds) !== true)
   ) {
     return false;
   }
@@ -376,12 +393,10 @@ async function scopeAuthorityMatches(
     return true;
   }
   if (allowedRoles.has("MANAGER") && membership.roles.includes("MANAGER")) {
-    return membership.assignedScopeNodeIds.length > 0
-      && await state.isEveryScopeWithin(
-        scope,
-        membership.assignedScopeNodeIds,
-        scopeNodeIds,
-      ) === true;
+    const ancestors = membership.assignedScopeNodeIds;
+    return ancestors.length > 0
+      && (resourceId === undefined || await state.isEveryResourceWithin(scope, ancestors, [resourceId]) === true)
+      && (scopeNodeIds.length === 0 || await state.isEveryScopeWithin(scope, ancestors, scopeNodeIds) === true);
   }
   return membership.roles.some((role) => allowedRoles.has(role));
 }
@@ -501,6 +516,20 @@ async function organizationAlternativeMatches(
         target,
       );
     case "RESOURCE":
+      if (operationId === "booking.reject" && state.findBookingAuthorityTarget !== undefined) {
+        if (target.bookingId === undefined) return false;
+        const booking = await state.findBookingAuthorityTarget(scope, target.bookingId);
+        if (booking === null) return false;
+        const inScope = await scopeAuthorityMatches(state, scope, membership, {
+          kind: "SCOPE",
+          roles: alternative.authority.roles,
+          target: "TARGET_SCOPE",
+        }, { scopeNodeIds: [booking.scopeNodeId] });
+        return inScope && (booking.resourceIds.length === 0 || await resourceAuthorityMatches(
+          state, scope, principalId, membership, alternative.authority,
+          { resourceIds: booking.resourceIds },
+        ));
+      }
       return resourceAuthorityMatches(
         state,
         scope,

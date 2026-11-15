@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { BOOKING_EXTENSION_NAMESPACE_PATTERN } from "../operations/commands/booking-command.js";
 import { HttpBoundaryError } from "./api-error.js";
 
 export const MAX_PUBLIC_REQUEST_BODY_BYTES = 1_048_576;
@@ -71,8 +72,15 @@ const NULLABLE_STRING_SCHEMA = Object.freeze({
   type: Object.freeze(["string", "null"]),
 });
 const UNCONSTRAINED_SCHEMA = Object.freeze({});
+const BOOKING_EXTENSION_SCHEMA = Object.freeze({
+  type: "object",
+  description: "Bounded host-defined booking data keyed by registered extension names.",
+  maxProperties: 64,
+  propertyNames: Object.freeze({ pattern: BOOKING_EXTENSION_NAMESPACE_PATTERN.source }),
+});
 
 export function publicFieldSchema(field: string): PublicJsonSchema {
+  if (field === "extensionData") return BOOKING_EXTENSION_SCHEMA;
   if (UNCONSTRAINED_JSON_FIELDS.has(field)) return UNCONSTRAINED_SCHEMA;
   if (INTEGER_FIELDS.has(field)) return INTEGER_SCHEMA;
   if (ARRAY_FIELDS.has(field)) return ARRAY_SCHEMA;

@@ -5,6 +5,8 @@ import {
   type RateLimitBucketRow,
 } from "../entities/rate-limit-bucket.js";
 import { readDatabaseTime } from "./database-time.js";
+import { isTransientInventoryError } from "./inventory-retry.js";
+import { runInTransaction } from "./transaction.js";
 
 const DIGEST = /^[a-f0-9]{64}$/;
 
@@ -131,16 +133,20 @@ export function createTypeOrmRateLimitRepository(
       if (!dataSource.isInitialized) {
         throw new TypeError("The supplied DataSource must be initialized.");
       }
-      let collision: unknown;
+      const mysql = dataSource.options.type === "mysql";
+      // InnoDB's default isolation can gap-lock a missing key when callers
+      // initialize the same bucket. Existing buckets still use a write lock.
+      const isolation = mysql ? "READ COMMITTED" : undefined;
+      let retriedError: unknown;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
-          return await dataSource.transaction((manager) => consume(manager, input));
+          return await runInTransaction(dataSource, (manager) => consume(manager, input), isolation);
         } catch (error) {
-          if (!uniqueFailure(error)) throw error;
-          collision = error;
+          if (!uniqueFailure(error) && !(mysql && isTransientInventoryError(error))) throw error;
+          retriedError = error;
         }
       }
-      throw collision;
+      throw retriedError;
     },
   });
 }

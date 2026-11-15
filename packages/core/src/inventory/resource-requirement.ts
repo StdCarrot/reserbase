@@ -10,6 +10,7 @@ export type AssignmentPolicy = "ASSIGN_AT_HOLD"
   | "MANUAL_ASSIGNMENT";
 
 export type ResourceRequirementTargetKind = "RESOURCE" | "RESOURCE_POOL";
+export type ResourceCapacityUnitBasis = "PER_BOOKING" | "PER_PARTICIPANT";
 
 export interface ResourceRequirement {
   readonly organizationId: string;
@@ -19,6 +20,7 @@ export interface ResourceRequirement {
   readonly targetId: string;
   readonly resourceCount: number;
   readonly capacityUnitsPerResource: number;
+  readonly capacityUnitBasis?: ResourceCapacityUnitBasis;
   readonly customerSelectionAllowed: boolean;
   readonly deferredPoolCapacity: number | null;
   readonly eligibleResourceIds: readonly string[];
@@ -171,6 +173,14 @@ export function createResourceRequirement(
     snapshot.eligibleResourceIds,
     "Eligible resource identifiers",
   );
+  const capacityUnitBasis = snapshot.capacityUnitBasis;
+  if (
+    capacityUnitBasis !== undefined
+    && capacityUnitBasis !== "PER_BOOKING"
+    && (capacityUnitBasis !== "PER_PARTICIPANT" || targetKind !== "RESOURCE")
+  ) {
+    throw new TypeError("Participant capacity units require an exact resource.");
+  }
   if (targetKind === "RESOURCE" && eligibleResourceIds.length !== 0) {
     throw new TypeError(
       "An exact-resource requirement cannot list eligible resources.",
@@ -195,6 +205,7 @@ export function createResourceRequirement(
       snapshot.capacityUnitsPerResource,
       "Resource capacity units",
     ),
+    ...(capacityUnitBasis === "PER_PARTICIPANT" ? { capacityUnitBasis } : {}),
     customerSelectionAllowed: booleanValue(
       snapshot.customerSelectionAllowed,
       "Customer selection allowance",

@@ -1,3 +1,4 @@
+export { createTypeOrmOfferingInvitationRepository } from "./repositories/offering-invitations.js";
 export { createReserbaseDataSourceConfiguration } from "./data-source.js";
 export {
   withTypeOrmDiagnostics,
@@ -64,11 +65,14 @@ export {
 } from "./repositories/payment-repository.js";
 export {
   createTypeOrmMaintenanceJobRepository,
+  expireFixedOccurrenceHoldsInTransaction,
+  expireFixedPartyGrowthHoldsInTransaction,
   type TypeOrmMaintenanceJobRepositoryOptions,
 } from "./repositories/maintenance-job-repository.js";
 export { createTypeOrmOccurrenceTemplateRepository } from "./repositories/occurrence-template-repository.js";
 export {
   createTypeOrmCalendarRepository,
+  readTypeOrmCalendarSeriesProjection,
   type CalendarRepositoryObject,
   type CalendarRepositorySyncChange,
 } from "./repositories/calendar-repository.js";

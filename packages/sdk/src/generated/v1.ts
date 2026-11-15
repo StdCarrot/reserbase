@@ -933,6 +933,10 @@ export type OneTimeSecretOperationInput =
   Omit<OperationInput, "idempotencyKey">
   & { readonly idempotencyKey?: never };
 
+export interface BookingCreateInput extends OperationInput {
+  readonly body?: JsonObject & { readonly extensionData?: JsonObject };
+}
+
 export interface ReserbaseClientConfig {
   readonly baseUrl: string;
   readonly fetch?: typeof globalThis.fetch;
@@ -1360,7 +1364,7 @@ export class ReserbaseClient {
     return this.invoke("booking.complete", input);
   }
 
-  bookingCreate(input: OperationInput = {}) {
+  bookingCreate(input: BookingCreateInput = {}) {
     return this.invoke("booking.create", input);
   }
 

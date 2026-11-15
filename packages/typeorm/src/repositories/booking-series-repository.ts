@@ -817,7 +817,7 @@ export function createTypeOrmBookingSeriesRepository(
           booking.occurrenceId !== null,
           databaseTime,
           preflights[index] as ConfiguredAllocationPreflight,
-          { priorProposedAllocations },
+          { partySize: booking.partySize, priorProposedAllocations },
         );
         priorProposedAllocations.push(...planned.allocations.filter(
           ({ targetKind }) => targetKind === "RESOURCE",

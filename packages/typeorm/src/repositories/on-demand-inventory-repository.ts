@@ -45,7 +45,7 @@ import {
   normalizeForeignKeyFailure,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runSqliteImmediateTransaction } from "./transaction.js";
+import { runInventoryInTransaction, runSqliteImmediateTransaction } from "./transaction.js";
 import {
   lockAndCheckAllocationCapacity,
   planConfiguredResourceAllocations,
@@ -97,7 +97,7 @@ function runInventoryTransaction<T>(
 ) {
   return dataSource.options.type === "better-sqlite3"
     ? runSqliteImmediateTransaction(dataSource, operation)
-    : dataSource.transaction(operation);
+    : runInventoryInTransaction(dataSource, operation);
 }
 
 async function ensureAndLockGuards(
@@ -400,6 +400,7 @@ async function reserveInManager(
     false,
     databaseTime,
     preflight,
+    { partySize: input.partySize },
   );
   if (!configuredPlan.configured && input.allocations.length === 0) {
     throw resourceAssignmentConflict();

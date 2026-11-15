@@ -217,6 +217,21 @@ export interface PublicAuthorizationStateRepository {
     ancestorScopeNodeIds: readonly string[],
     scopeNodeIds: readonly string[],
   ): Promise<boolean>;
+  findOccurrenceScope?(
+    scope: OrganizationOperationScope,
+    occurrenceId: string,
+  ): Promise<string | null>;
+  findOfferingScope?(
+    scope: OrganizationOperationScope,
+    serviceOfferingId: string,
+  ): Promise<string | null>;
+  findBookingAuthorityTarget?(
+    scope: OrganizationOperationScope,
+    bookingId: string,
+  ): Promise<Readonly<{
+    scopeNodeId: string;
+    resourceIds: readonly string[];
+  }> | null>;
   containsEveryResource(
     scope: OrganizationOperationScope,
     resourceIds: readonly string[],
@@ -480,6 +495,7 @@ export interface BookingCommandSourceRepository {
   load(
     scope: OrganizationOperationScope,
     input: BookingCommandSourceInput,
+    access?: "existing-booking",
   ): Promise<BookingCommandSourceSnapshot>;
 }
 

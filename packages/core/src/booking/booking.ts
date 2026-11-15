@@ -594,8 +594,10 @@ export function rescheduleBookingInternal(
   timeZone: TimeZone,
   allocations: readonly InventoryAllocationInput[],
   updatedInstant: UtcInstant,
+  occurrenceId: string | null = booking.occurrenceId,
 ): Booking {
   return evolveBookingInternal(booking, {
+    occurrenceId,
     startInstant,
     endInstant,
     timeZone,

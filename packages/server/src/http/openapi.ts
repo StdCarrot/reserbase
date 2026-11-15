@@ -57,7 +57,7 @@ function requestSchema(route: CoreRouteDefinition) {
       key,
       publicFieldSchema(key),
     ])),
-    required: [...route.bodyKeys],
+    required: route.bodyKeys.filter((key) => !route.optionalBodyKeys?.includes(key)),
   };
 }
 

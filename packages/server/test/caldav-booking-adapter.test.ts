@@ -1,5 +1,6 @@
 import {
   createOrganizationOperationScope,
+  requireUtcInstant,
   requireOrganizationContext,
 } from "@reserbase/core";
 import { describe, expect, test, vi } from "vitest";
@@ -248,4 +249,50 @@ describe("CalDAV booking operation adapter", () => {
       }],
     });
   });
+});
+
+test("maps explicit fixed occurrences through the tenant and exact calendar interval", async () => {
+  const handlers = operations();
+  const resolveOccurrence = vi.fn(async () => ({
+    organizationId: "organization-1",
+    occurrenceId: "occurrence-1",
+    serviceOfferingId: "offering-1",
+    startInstant: requireUtcInstant(mutation.startInstant),
+    endInstant: requireUtcInstant(mutation.endInstant),
+    state: "PUBLISHED" as const,
+  }));
+  const adapter = createCalDavBookingAdapter({
+    operations: handlers,
+    requestContext: () => context,
+    resolveOccurrence,
+  });
+  await adapter.create({
+    auth,
+    request: davRequest,
+    command: { ...mutation, occurrenceId: "occurrence-1" },
+  });
+  expect(resolveOccurrence).toHaveBeenCalledWith(
+    expect.objectContaining({ organizationId: "organization-1" }),
+    "occurrence-1",
+  );
+  expect(handlers["booking.create"]).toHaveBeenCalledWith(expect.objectContaining({
+    arguments: [expect.objectContaining({
+      requestedTime: {
+        kind: "FIXED_OCCURRENCE",
+        occurrenceId: "occurrence-1",
+        expectedInterval: { startInstant: mutation.startInstant, endInstant: mutation.endInstant },
+      },
+    })],
+  }));
+  await expect(adapter.reschedule({
+    auth,
+    request: davRequest,
+    command: {
+      ...mutation,
+      bookingId: "booking-1",
+      occurrenceId: "occurrence-1",
+      startInstant: "2026-08-01T09:01:00.000Z",
+    },
+  })).rejects.toThrow("CalDAV occurrence does not match the requested booking");
+  expect(handlers["booking.reschedule"]).not.toHaveBeenCalled();
 });

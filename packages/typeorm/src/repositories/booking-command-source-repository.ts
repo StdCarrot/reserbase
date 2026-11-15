@@ -60,6 +60,7 @@ import {
   type ServiceOfferingRecord,
 } from "../entities/service-offering.js";
 import { readDatabaseTime } from "./database-time.js";
+import { applyInviteOnlyOfferingAudience } from "./offering-invitations.js";
 import { tenantRecordNotFound } from "./repository-errors.js";
 import { requireActiveTransactionManager } from "./transaction.js";
 
@@ -275,17 +276,25 @@ export function createTypeOrmBookingCommandSourceRepository(
     async load(
       scope: Parameters<BookingCommandSourceRepository["load"]>[0],
       suppliedInput: BookingCommandSourceInput,
+      access,
     ) {
       const ownerOrganizationId = organizationId(scope);
       const input = validateInput(suppliedInput);
       const activeManager = requireActiveTransactionManager(dataSource, manager);
-      const offeringRecord = await activeManager.getRepository(
-        serviceOfferingEntityName,
-      ).findOneBy({
-        organizationId: ownerOrganizationId,
-        serviceOfferingId: input.serviceOfferingId,
-        state: "ACTIVE",
-      }) as ServiceOfferingRecord | null;
+      const offeringQuery = activeManager.getRepository<ServiceOfferingRecord>(serviceOfferingEntityName)
+        .createQueryBuilder("offering").where({
+          organizationId: ownerOrganizationId,
+          serviceOfferingId: input.serviceOfferingId,
+          state: "ACTIVE",
+        });
+      if (access !== "existing-booking") {
+        applyInviteOnlyOfferingAudience(
+          offeringQuery,
+          "offering",
+          scope.principal.kind === "principal" ? scope.principal.principalId : null,
+        );
+      }
+      const offeringRecord = await offeringQuery.getOne();
       if (offeringRecord === null) {
         throw tenantRecordNotFound();
       }
@@ -345,6 +354,7 @@ export function createTypeOrmBookingCommandSourceRepository(
             : record.targetResourcePoolId as string,
           resourceCount: record.resourceCount,
           capacityUnitsPerResource: record.capacityUnitsPerResource,
+          capacityUnitBasis: record.capacityUnitBasis,
           customerSelectionAllowed: record.customerSelectionAllowed,
           deferredPoolCapacity: record.deferredPoolCapacity,
           eligibleResourceIds: eligibility.flatMap((entry) => (

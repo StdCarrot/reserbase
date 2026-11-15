@@ -11,6 +11,7 @@ import type { DataSource } from "typeorm";
 
 import { JobPermanentError } from "../jobs/job-errors.js";
 import type { RegisteredJob } from "../jobs/job-registry.js";
+import type { PublicBookingCreationPreparation } from "../bookings/booking-service.js";
 import { createWaitlistPromotionService } from "./promotion-service.js";
 import {
   WAITLIST_PROMOTION_JOB_ID,
@@ -121,6 +122,7 @@ function requestTarget(event: OutboxClaimedRecord) {
 export function createWaitlistPromotionJob(config: Readonly<{
   actorPrincipalId: string;
   dataSource: DataSource;
+  preparePublicCreation?: PublicBookingCreationPreparation;
 }>): RegisteredJob {
   if (
     typeof config !== "object"
@@ -130,7 +132,10 @@ export function createWaitlistPromotionJob(config: Readonly<{
     throw new TypeError("Waitlist promotion job configuration is invalid.");
   }
   const actorPrincipalId = requireIdentifier(config.actorPrincipalId);
-  const service = createWaitlistPromotionService({ dataSource: config.dataSource });
+  const service = createWaitlistPromotionService({
+    dataSource: config.dataSource,
+    preparePublicCreation: config.preparePublicCreation,
+  });
   return Object.freeze<RegisteredJob>({
     jobId: WAITLIST_PROMOTION_JOB_ID,
     async run(event: OutboxClaimedRecord) {

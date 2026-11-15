@@ -26,6 +26,7 @@ function operations(document) {
         resultPolicy: operation["x-reserbase-result-policy"],
         operational: operation["x-reserbase-operational"] === true,
         responses: operation.responses,
+        requestSchema: operation.requestBody?.content?.["application/json"]?.schema,
         successResponse: Object.entries(operation.responses ?? {})
           .find(([status]) => /^2\d\d$/u.test(status))?.[1],
       });
@@ -131,6 +132,13 @@ function sdkSource(document) {
   const allEntries = operations(document);
   const entries = allEntries.filter(({ operational }) => !operational);
   const diagnostics = allEntries.filter(({ operational }) => operational);
+  const bookingSchema = entries.find(({ operationId }) => operationId === "booking.create")?.requestSchema;
+  if (
+    bookingSchema?.properties?.extensionData?.type !== "object"
+    || bookingSchema.required?.includes("extensionData")
+  ) {
+    throw new TypeError("Booking extension data must be an optional JSON object.");
+  }
   const diagnosticMethods = diagnostics.map(({ operationId, path, responses }) => {
     const schemas = Object.fromEntries(Object.entries(responses).map(([status, value]) => [
       status,
@@ -163,7 +171,9 @@ function sdkSource(document) {
     if (oneTime && issuance === undefined) {
       throw new TypeError(`One-time SDK result is not typed: ${operationId}`);
     }
-    return `  ${name}(input: ${oneTime ? "OneTimeSecretOperationInput" : "OperationInput"} = {}) {\n`
+    const inputType = oneTime ? "OneTimeSecretOperationInput"
+      : operationId === "booking.create" ? "BookingCreateInput" : "OperationInput";
+    return `  ${name}(input: ${inputType} = {}) {\n`
       + `    return this.invoke(${JSON.stringify(operationId)}, input)`
       + (oneTime
         ? ` as unknown as Promise<OneTimeSecretIssuance<${issuance.resourceName}, ${issuance.secretType}>>;\n`
@@ -228,6 +238,10 @@ export interface OperationInput {
 export type OneTimeSecretOperationInput =
   Omit<OperationInput, "idempotencyKey">
   & { readonly idempotencyKey?: never };
+
+export interface BookingCreateInput extends OperationInput {
+  readonly body?: JsonObject & { readonly extensionData?: JsonObject };
+}
 
 export interface ReserbaseClientConfig {
   readonly baseUrl: string;

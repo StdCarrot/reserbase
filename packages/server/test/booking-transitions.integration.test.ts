@@ -49,6 +49,10 @@ type BookingService = Readonly<{
     context: core.TrustedOrganizationContext,
     input: unknown,
   ): Promise<StoredOutcome>;
+  changePartySizePublic(
+    context: core.TrustedOrganizationContext,
+    input: unknown,
+  ): Promise<StoredOutcome>;
   cancelPublic(
     context: core.TrustedOrganizationContext,
     input: unknown,
@@ -91,6 +95,7 @@ type BookingService = Readonly<{
 }>;
 
 type BookingServiceFactoryConfig = Readonly<{
+  expiredHoldActorPrincipalId?: string;
   dataSource: DataSource;
   retryOptions?: typeormAdapter.InventoryRetryOptions;
   transactionProbe?: (input: Readonly<{
@@ -285,7 +290,7 @@ function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
   return () => reads;
 }
 
-async function createFixture() {
+async function createFixture(options: Readonly<{ expiredHoldActorPrincipalId?: string }> = {}) {
   const namespace = typeormAdapter.createDatabaseNamespace({
     dialect: "sqlite",
     tablePrefix: "booking_transition_",
@@ -486,7 +491,7 @@ async function createFixture() {
     requirements: typeormAdapter.createTypeOrmResourceRequirementRepository(
       dataSource,
     ),
-    service: serviceFactory()({ dataSource }),
+    service: serviceFactory()({ dataSource, ...options }),
   };
 }
 
@@ -522,6 +527,30 @@ async function insertOccurrence(
 }
 
 describe("transactional booking transitions", () => {
+  test("snapshots the configured refund policy on a public booking", async () => {
+    const { customer, dataSource, service } = await createFixture();
+    const policies = typeormAdapter.createTypeOrmTenancyRepositories(dataSource)
+      .policyAssignments;
+    const owner = { organizationId: "organization-a", kind: "OFFERING" as const, ownerId: "offering-fixed" };
+    await policies.put(customer, {
+      owner, policyKey: "refundPolicy", value: { state: "VALUE", value: { mode: "FULL_OR_PARTIAL" } },
+    });
+    const created = await service.createPublic(customer, {
+      serviceOfferingId: "offering-fixed",
+      requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-one" },
+      partySize: 1,
+      participantIds: [],
+      resourceSelections: [],
+      idempotencyKey: "refund-policy-public-booking",
+    });
+    await policies.put(customer, {
+      owner, policyKey: "refundPolicy", value: { state: "VALUE", value: { mode: "NONE" } },
+    });
+    const committed = await dataSource.getRepository("ReserbaseBooking").findOneByOrFail({
+      organizationId: "organization-a", bookingId: body(created).bookingId,
+    });
+    expect(JSON.parse(String(committed.policySnapshot)).refundPolicy).toEqual({ mode: "FULL_OR_PARTIAL" });
+  });
   test("derives a booking create command from current transaction state", async () => {
     const fixture = await createFixture();
     await fixture.requirements.replace(
@@ -570,6 +599,63 @@ describe("transactional booking transitions", () => {
       reason: "public cancellation",
       idempotencyKey: "public-cancel",
     })).resolves.toMatchObject({ payload: { status: "CANCELLED" } });
+  });
+
+  test("preserves committed buffers through public party-size changes and conflicts", async () => {
+    const { customer, dataSource, requirements, service } = await createFixture();
+    await requirements.replace(customer, assignmentPolicy("ASSIGN_AT_HOLD"), [
+      requirement("buffered-room", {
+        targetKind: "RESOURCE",
+        targetId: "resource-a",
+        deferredPoolCapacity: null,
+        eligibleResourceIds: [],
+        capacityUnitBasis: "PER_PARTICIPANT",
+      }),
+    ]);
+    const schedules = typeormAdapter.createTypeOrmScheduleRepository(dataSource);
+    const resource = core.createScheduleOwnerReference({ kind: "RESOURCE", ownerId: "resource-a" });
+    await schedules.replace(customer, resource, core.createSchedule({
+      ...schedule(), setupBufferMinutes: 10, cleanupBufferMinutes: 20,
+    }));
+    const selection = [{
+      requirementId: "buffered-room", targetKind: "RESOURCE" as const, targetId: "resource-a",
+    }];
+    async function book(startAt: string, endAt: string, partySize: number, key: string) {
+      return String(body(await service.createPublic(customer, {
+        serviceOfferingId: "offering-on-demand",
+        requestedTime: { kind: "ON_DEMAND", startInstant: startAt, endInstant: endAt, timeZone: "UTC" },
+        partySize, participantIds: [], resourceSelections: selection, idempotencyKey: key,
+      })).bookingId);
+    }
+    const bookingId = await book("2026-07-20T10:00:00.000Z", "2026-07-20T11:00:00.000Z", 1, "buffered-booking");
+    const competingId = await book("2026-07-20T11:00:00.000Z", "2026-07-20T12:00:00.000Z", 3, "buffered-competitor");
+    const allocations = dataSource.getRepository("ReserbaseBookingAllocation");
+    const bookings = dataSource.getRepository("ReserbaseBooking");
+    const read = () => allocations.findOneByOrFail({ bookingId });
+    const range = {
+      allocationStartAt: new Date("2026-07-20T09:50:00.000Z"),
+      allocationEndAt: new Date("2026-07-20T11:20:00.000Z"),
+      targetId: "resource-a",
+    };
+    await expect(read()).resolves.toMatchObject({ ...range, quantity: 1 });
+
+    await schedules.replace(customer, resource, schedule());
+    const original = await read();
+    const countBefore = await dataSource.getRepository("ReserbaseOutboxRecord").count();
+    await expect(service.changePartySizePublic(customer, {
+      bookingId, partySize: 2, resourceSelections: selection, idempotencyKey: "blocked-buffered-growth",
+    })).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+    await expect(read()).resolves.toEqual(original);
+    await expect(bookings.findOneByOrFail({ bookingId })).resolves.toMatchObject({ partySize: 1 });
+    await expect(dataSource.getRepository("ReserbaseOutboxRecord").count()).resolves.toBe(countBefore);
+
+    await service.cancelPublic(customer, { bookingId: competingId, reason: null, idempotencyKey: "cancel-buffer-competitor" });
+    for (const partySize of [2, 1]) {
+      await expect(service.changePartySizePublic(customer, {
+        bookingId, partySize, resourceSelections: [], idempotencyKey: `buffered-party-size-${partySize}`,
+      })).resolves.toMatchObject({ payload: { partySize } });
+      await expect(read()).resolves.toMatchObject({ ...range, quantity: partySize });
+    }
   });
 
   test("books an available pool alternative when the first resource is occupied", async () => {
@@ -641,6 +727,59 @@ describe("transactional booking transitions", () => {
     await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation").findOneBy({
       bookingId: body(booked).bookingId,
     })).resolves.toMatchObject({ targetId: "resource-b" });
+  });
+
+  test("participant-based capacity follows public booking party size and atomic changes", async () => {
+    const fixture = await createFixture();
+    const serviceOfferingId = "offering-on-demand";
+    await fixture.requirements.replace(
+      fixture.customer,
+      assignmentPolicy("ASSIGN_AT_HOLD"),
+      [requirement("admission", {
+        targetKind: "RESOURCE",
+        targetId: "resource-a",
+        deferredPoolCapacity: null,
+        eligibleResourceIds: [],
+        capacityUnitBasis: "PER_PARTICIPANT",
+      })],
+    );
+    await typeormAdapter.createTypeOrmScheduleRepository(fixture.dataSource).replace(
+      fixture.customer,
+      core.createScheduleOwnerReference({ kind: "OFFERING", ownerId: serviceOfferingId }),
+      schedule(),
+    );
+    const command = {
+      serviceOfferingId,
+      requestedTime: {
+        kind: "ON_DEMAND" as const,
+        startInstant: "2026-07-20T10:00:00.000Z",
+        endInstant: "2026-07-20T11:00:00.000Z",
+        timeZone: "UTC",
+      },
+      participantIds: [],
+      resourceSelections: [],
+    };
+    const first = await fixture.service.createPublic(fixture.customer, {
+      ...command, partySize: 3, idempotencyKey: "museum-party-three",
+    });
+    const bookingId = body(first).bookingId as string;
+    const allocations = fixture.dataSource.getRepository("ReserbaseBookingAllocation");
+    await expect(allocations.findOneByOrFail({ bookingId })).resolves.toMatchObject({ quantity: 3 });
+    await expect(fixture.service.createPublic(fixture.customer, {
+      ...command, partySize: 2, idempotencyKey: "museum-overlap",
+    })).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+    await expect(fixture.service.changePartySizePublic(fixture.customer, {
+      bookingId, partySize: 2, resourceSelections: [], idempotencyKey: "museum-shrink",
+    })).resolves.toMatchObject({ payload: { partySize: 2 } });
+    await expect(allocations.findOneByOrFail({ bookingId })).resolves.toMatchObject({ quantity: 2 });
+    const second = await fixture.service.createPublic(fixture.customer, {
+      ...command, partySize: 2, idempotencyKey: "museum-fits",
+    });
+    expect(second).toMatchObject({ payload: { status: "CONFIRMED" } });
+    await expect(fixture.service.changePartySizePublic(fixture.customer, {
+      bookingId, partySize: 3, resourceSelections: [], idempotencyKey: "museum-grow",
+    })).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+    await expect(allocations.findOneByOrFail({ bookingId })).resolves.toMatchObject({ quantity: 2 });
   });
 
   test("automatically assigns an active pool resource associated with the offering scope", async () => {
@@ -1771,6 +1910,78 @@ describe("transactional booking transitions", () => {
     })).rejects.toMatchObject({ code: "OCCURRENCE_NOT_ELIGIBLE" });
   });
 
+  test("fixed availability excludes expired holds before maintenance runs", async () => {
+    const fixture = await createFixture();
+    await fixture.service.create(fixture.customer, {
+      auditEntryId: "audit-expiring-hold",
+      booking: booking("expiring-hold", {
+        allocations: [],
+        occurrenceId: "occurrence-one",
+        serviceOfferingId: "offering-fixed",
+        partySize: 4,
+        holdExpiresInstant: "2026-07-16T00:01:00.000Z",
+      }),
+      idempotencyKey: "create-expiring-hold",
+    });
+    useFixedDatabaseTime(fixture.dataSource, "2026-07-16T00:01:00.000Z");
+    await expect(typeormAdapter.createTypeOrmPublicScheduleAvailabilityRepository(
+      fixture.dataSource,
+    ).readAvailability(core.createOrganizationOperationScope(fixture.customer), {
+      serviceOfferingId: "offering-fixed",
+      startLocalDate: "2026-07-20",
+      endLocalDate: "2026-07-20",
+      durationMinutes: 60,
+    })).resolves.toMatchObject([{ occurrenceId: "occurrence-one" }]);
+  });
+
+  test.each([[undefined, "customer"], ["manager", "manager"]])(
+    "a fixed reservation uses expiry actor %s and cleanup cannot release its capacity twice",
+    async (expiredHoldActorPrincipalId, expectedActor) => {
+      const fixture = await createFixture({ expiredHoldActorPrincipalId });
+      await fixture.service.create(fixture.customer, {
+        auditEntryId: "audit-expiring-booking",
+        booking: booking("expiring-booking", {
+          allocations: [],
+          occurrenceId: "occurrence-one",
+          serviceOfferingId: "offering-fixed",
+          partySize: 4,
+          holdExpiresInstant: "2026-07-16T00:01:00.000Z",
+        }),
+        idempotencyKey: "create-expiring-booking",
+      });
+      useFixedDatabaseTime(fixture.dataSource, "2026-07-16T00:01:00.000Z");
+      await expect(fixture.service.createPublic(fixture.customer, {
+        serviceOfferingId: "offering-fixed",
+        requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-one" },
+        partySize: 4,
+        participantIds: [],
+        resourceSelections: [],
+        idempotencyKey: "fixed-after-expiry",
+      })).resolves.toMatchObject({ payload: { status: "CONFIRMED" } });
+      const maintenance = typeormAdapter.createTypeOrmMaintenanceJobRepository(fixture.dataSource, {
+        actorPrincipalId: "manager",
+      });
+      await maintenance.expireBookingHolds({ batchSize: 10 });
+      await expect(maintenance.expireBookingHolds({ batchSize: 10 }))
+        .resolves.toMatchObject({ affected: 0 });
+      await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+        .findOneByOrFail({ bookingId: "expiring-booking" }))
+        .resolves.toMatchObject({ status: "EXPIRED" });
+      await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+        .findOneByOrFail({ occurrenceId: "occurrence-one" }))
+        .resolves.toMatchObject({ reservedQuantity: 4 });
+      await expect(fixture.dataSource.getRepository("ReserbaseOutboxRecord")
+        .countBy({ eventType: "booking.hold.expired", aggregateId: "expiring-booking" }))
+        .resolves.toBe(1);
+      const audit = await fixture.dataSource.getRepository("ReserbaseAuditEntry").findOneByOrFail({
+        organizationId: "organization-a", action: "booking.hold.expired", targetId: "expiring-booking",
+      });
+      expect(audit.actorPrincipalId).toBe(expectedActor);
+      expect(audit.requestId).toBe(fixture.customer.requestId);
+      expect(JSON.parse(audit.changeSummary)).toMatchObject({ trigger: "INVENTORY_CHECK" });
+    },
+  );
+
   test("blocks positive occurrence changes after close but allows release", async () => {
     const fixture = await createFixture();
     await fixture.service.create(fixture.customer, {
@@ -1832,6 +2043,121 @@ describe("transactional booking transitions", () => {
     await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
       .findOneByOrFail({ occurrenceId: "occurrence-one" })).resolves
       .toMatchObject({ reservedQuantity: 0, state: "CLOSED" });
+  });
+
+  test("positive party-size changes reuse expired fixed inventory", async () => {
+    const fixture = await createFixture();
+    const original = await fixture.service.createPublic(fixture.customer, {
+      serviceOfferingId: "offering-fixed",
+      requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-one" },
+      partySize: 1, participantIds: [], resourceSelections: [],
+      idempotencyKey: "before-expired-party-growth",
+    });
+    await fixture.service.create(fixture.customer, {
+      booking: booking("growth-expired-hold", {
+        serviceOfferingId: "offering-fixed", occurrenceId: "occurrence-one",
+        partySize: 3, allocations: [], holdExpiresInstant: "2026-07-16T00:01:00.000Z",
+      }),
+      auditEntryId: "audit-growth-expired-hold", idempotencyKey: "growth-expired-hold",
+    });
+    useFixedDatabaseTime(fixture.dataSource, "2026-07-16T00:01:00.000Z");
+    await expect(fixture.service.changePartySizePublic(fixture.customer, {
+      bookingId: body(original).bookingId, partySize: 4, resourceSelections: [],
+      idempotencyKey: "fixed-party-growth-after-expiry",
+    })).resolves.toMatchObject({ payload: { partySize: 4 } });
+    await expect(fixture.dataSource.getRepository("ReserbaseOccurrence")
+      .findOneByOrFail({ occurrenceId: "occurrence-one" }))
+      .resolves.toMatchObject({ reservedQuantity: 4 });
+  });
+
+  test("direct occurrence reservations reuse expired fixed inventory", async () => {
+    const fixture = await createFixture();
+    await fixture.service.create(fixture.customer, {
+      booking: booking("direct-expired-hold", {
+        serviceOfferingId: "offering-fixed", occurrenceId: "occurrence-one",
+        partySize: 4, allocations: [], holdExpiresInstant: "2026-07-16T00:01:00.000Z",
+      }),
+      auditEntryId: "audit-direct-expired-hold", idempotencyKey: "direct-expired-hold",
+    });
+    useFixedDatabaseTime(fixture.dataSource, "2026-07-16T00:01:00.000Z");
+    await expect(typeormAdapter.createTypeOrmOccurrenceInventoryRepository(fixture.dataSource)
+      .reserve(fixture.customer, core.createOccurrenceReservationInput({
+        bookingId: "reserve-direct-after-expiry", serviceOfferingId: "offering-fixed",
+        occurrenceId: "occurrence-one", scopeNodeId: "location",
+        timeZone: "UTC", startInstant: "2026-07-20T10:00:00.000Z",
+        endInstant: "2026-07-20T11:00:00.000Z", quantity: 4, participantIds: ["customer"],
+        policySnapshot: policy(), priceSnapshot: null, unmetRequirements: [],
+        externalIdentifiers: {}, metadata: {},
+      }))).resolves.toMatchObject({ status: "CONFIRMED" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({ bookingId: "direct-expired-hold" }))
+      .resolves.toMatchObject({ status: "EXPIRED" });
+  });
+
+  test("fixed requests reuse expired holds across multiple query batches", async () => {
+    const fixture = await createFixture();
+    const partySize = 101;
+    await typeormAdapter.createTypeOrmPublicOccurrenceRepository(fixture.dataSource).update(
+      core.createOrganizationOperationScope(fixture.manager), "occurrence-one",
+      {
+        serviceOfferingId: "offering-fixed", scopeNodeId: "location", timeZone: "UTC",
+        startInstant: "2026-07-20T10:00:00.000Z", endInstant: "2026-07-20T11:00:00.000Z",
+        capacityState: "FINITE", capacity: partySize,
+      },
+    );
+    for (let index = 0; index < partySize; index += 1) {
+      const bookingId = "expiry-batch-" + String(index).padStart(3, "0");
+      await fixture.service.create(fixture.customer, {
+        booking: booking(bookingId, {
+          serviceOfferingId: "offering-fixed", occurrenceId: "occurrence-one",
+          partySize: 1, allocations: [], holdExpiresInstant: "2026-07-16T00:01:00.000Z",
+        }),
+        auditEntryId: "audit-" + bookingId, idempotencyKey: bookingId,
+      });
+    }
+    useFixedDatabaseTime(fixture.dataSource, "2026-07-16T00:01:00.000Z");
+    await expect(fixture.service.createPublic(fixture.customer, {
+      serviceOfferingId: "offering-fixed",
+      requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-one" },
+      partySize, participantIds: [], resourceSelections: [], idempotencyKey: "after-expiry-batches",
+    })).resolves.toMatchObject({ payload: { status: "CONFIRMED", partySize } });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .countBy({ occurrenceId: "occurrence-one", status: "EXPIRED" }))
+      .resolves.toBe(partySize);
+  }, 15_000);
+
+  test("fixed expiry releases the occurrence counter after a publication time moves", async () => {
+    const fixture = await createFixture();
+    await fixture.service.create(fixture.customer, {
+      booking: booking("moved-expired-hold", {
+        serviceOfferingId: "offering-fixed", occurrenceId: "occurrence-one",
+        partySize: 4, allocations: [], holdExpiresInstant: "2026-07-16T00:01:00.000Z",
+      }),
+      auditEntryId: "audit-moved-expired-hold", idempotencyKey: "moved-expired-hold",
+    });
+    useFixedDatabaseTime(fixture.dataSource, "2026-07-16T00:01:00.000Z");
+    await typeormAdapter.createTypeOrmPublicOccurrenceRepository(fixture.dataSource).update(
+      core.createOrganizationOperationScope(fixture.manager), "occurrence-one",
+      {
+        serviceOfferingId: "offering-fixed", scopeNodeId: "location", timeZone: "UTC",
+        startInstant: "2026-07-21T12:00:00.000Z", endInstant: "2026-07-21T13:00:00.000Z",
+        capacityState: "FINITE", capacity: 4,
+      },
+    );
+    await expect(typeormAdapter.createTypeOrmPublicScheduleAvailabilityRepository(fixture.dataSource)
+      .readAvailability(core.createOrganizationOperationScope(fixture.customer), {
+        serviceOfferingId: "offering-fixed", startLocalDate: "2026-07-21",
+        endLocalDate: "2026-07-21", durationMinutes: 60,
+      })).resolves.toMatchObject([{ occurrenceId: "occurrence-one", startInstant: "2026-07-21T12:00:00.000Z" }]);
+    await expect(fixture.service.createPublic(fixture.customer, {
+      serviceOfferingId: "offering-fixed",
+      requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-one" },
+      partySize: 4, participantIds: [], resourceSelections: [],
+      idempotencyKey: "after-moved-expired-hold",
+    })).resolves.toMatchObject({ payload: { status: "CONFIRMED" } });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({ bookingId: "moved-expired-hold" }))
+      .resolves.toMatchObject({ status: "EXPIRED", startAt: new Date("2026-07-20T10:00:00.000Z") });
   });
 
   test("reschedules and resizes deferred approval bookings without assignment", async () => {
@@ -2018,4 +2344,62 @@ describe("transactional booking transitions", () => {
       .findOneByOrFail({ occurrenceId: "occurrence-one" })).resolves
       .toMatchObject({ reservedQuantity: 0 });
   });
+});
+
+test("fixed transfer reclaims expired destination holds only with a successful transition", async () => {
+  const { customer, dataSource, service } = await createFixture({ expiredHoldActorPrincipalId: "manager" });
+  const direct = server.createBookingService({ dataSource, expiredHoldActorPrincipalId: "manager" });
+  const destination = dataSource.getRepository("ReserbaseOccurrence");
+  const scope = { organizationId: "organization-a" };
+  const source = await destination.findOneByOrFail({ ...scope, occurrenceId: "occurrence-one" });
+  await destination.insert({ ...source, occurrenceId: "occurrence-two" });
+  async function reserve(bookingId: string, occurrenceId: string, partySize: number, expiring = false) {
+    await service.create(customer, {
+      auditEntryId: `audit-${bookingId}`,
+      booking: booking(bookingId, {
+        allocations: [], occurrenceId, partySize, serviceOfferingId: "offering-fixed",
+        holdExpiresInstant: expiring ? "2026-07-16T00:01:00.000Z" as core.UtcInstant : null,
+      }),
+      idempotencyKey: `seed-${bookingId}`,
+    });
+  }
+  await reserve("moving-booking", "occurrence-one", 2);
+  await reserve("destination-hold", "occurrence-two", 1, true);
+  await reserve("destination-confirmed", "occurrence-two", 3);
+  useFixedDatabaseTime(dataSource, "2026-07-16T00:01:00.000Z");
+
+  const move = (idempotencyKey: string) => direct.reschedulePublic(customer, {
+    bookingId: "moving-booking",
+    requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-two" },
+    resourceSelections: [],
+    idempotencyKey,
+  });
+  await expect(move("insufficient-after-expiry")).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+  const bookings = dataSource.getRepository("ReserbaseBooking");
+  const audit = dataSource.getRepository("ReserbaseAuditEntry");
+  await expect(bookings.findOneByOrFail({ ...scope, bookingId: "destination-hold" }))
+    .resolves.toMatchObject({ status: "HOLD" });
+  await expect(audit.countBy({ ...scope, action: "booking.hold.expired" })).resolves.toBe(0);
+  await expect(destination.findOneByOrFail({ ...scope, occurrenceId: "occurrence-two" }))
+    .resolves.toMatchObject({ reservedQuantity: 4 });
+
+  await direct.cancelPublic(customer, {
+    bookingId: "destination-confirmed", reason: null, idempotencyKey: "clear-live-destination",
+  });
+  // The remaining expired seat contributes to this destination's old 4-seat
+  // capacity. A four-seat move succeeds only if it is released.
+  await direct.changePartySizePublic(customer, {
+    bookingId: "moving-booking", partySize: 4, resourceSelections: [], idempotencyKey: "grow-source",
+  });
+  await expect(move("move-after-expiry")).resolves.toMatchObject({ category: "VALUE" });
+  await expect(bookings.findOneByOrFail({ ...scope, bookingId: "destination-hold" }))
+    .resolves.toMatchObject({ status: "EXPIRED" });
+  await expect(bookings.findOneByOrFail({ ...scope, bookingId: "moving-booking" }))
+    .resolves.toMatchObject({ occurrenceId: "occurrence-two", partySize: 4 });
+  await expect(destination.findOneByOrFail({ ...scope, occurrenceId: "occurrence-one" }))
+    .resolves.toMatchObject({ reservedQuantity: 0 });
+  await expect(destination.findOneByOrFail({ ...scope, occurrenceId: "occurrence-two" }))
+    .resolves.toMatchObject({ reservedQuantity: 4 });
+  await expect(audit.findOneByOrFail({ ...scope, action: "booking.hold.expired" }))
+    .resolves.toMatchObject({ actorPrincipalId: "manager", requestId: customer.requestId });
 });

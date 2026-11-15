@@ -1,10 +1,15 @@
 import type {
   DavAuthenticationContext,
   DavBookingOperationPort,
+  DavCalendarMutation,
 } from "@reserbase/caldav";
 import type { ReserbaseRequestContext } from "@reserbase/core";
 import {
+  createOrganizationOperationScope,
   requireOrganizationContext,
+  StableError,
+  type Occurrence,
+  type OrganizationOperationScope,
   type ApplicationResult,
   type TrustedOrganizationContext,
 } from "@reserbase/core";
@@ -59,8 +64,14 @@ function bookingId(value: unknown) {
   return value.bookingId;
 }
 
+export type CalDavOccurrenceResolver = (
+  scope: OrganizationOperationScope,
+  occurrenceId: string,
+) => Promise<Pick<Occurrence, "organizationId" | "occurrenceId" | "serviceOfferingId" | "startInstant" | "endInstant" | "state"> | null>;
+
 export interface CalDavBookingAdapterInput {
   readonly operations: CalDavBookingOperations;
+  readonly resolveOccurrence?: CalDavOccurrenceResolver;
   requestContext(
     auth: DavAuthenticationContext,
     request: Request,
@@ -143,6 +154,31 @@ async function requestContext(
   return context;
 }
 
+async function requestedTime(
+  input: CalDavBookingAdapterInput,
+  context: ReserbaseRequestContext,
+  command: DavCalendarMutation,
+) {
+  const { startInstant, endInstant, timeZone, occurrenceId } = command;
+  if (occurrenceId === undefined) {
+    return { kind: "ON_DEMAND", startInstant, endInstant, timeZone };
+  }
+  const scope = createOrganizationOperationScope(requireOrganizationContext(context));
+  const occurrence = await input.resolveOccurrence?.(scope, occurrenceId);
+  if (
+    !occurrence
+    || occurrence.organizationId !== context.organizationId
+    || occurrence.occurrenceId !== occurrenceId
+    || occurrence.serviceOfferingId !== command.serviceOfferingId
+    || occurrence.state !== "PUBLISHED"
+    || occurrence.startInstant !== startInstant
+    || occurrence.endInstant !== endInstant
+  ) {
+    throw new StableError("DAV_OCCURRENCE_INVALID", "CalDAV occurrence does not match the requested booking.");
+  }
+  return { kind: "FIXED_OCCURRENCE", occurrenceId, expectedInterval: { startInstant, endInstant } };
+}
+
 export function createCalDavBookingAdapter(
   input: CalDavBookingAdapterInput,
 ): DavBookingOperationPort {
@@ -153,6 +189,7 @@ export function createCalDavBookingAdapter(
     || typeof input.operations?.["booking.reschedule"] !== "function"
     || typeof input.operations?.["booking.cancel"] !== "function"
     || typeof input.requestContext !== "function"
+    || (input.resolveOccurrence !== undefined && typeof input.resolveOccurrence !== "function")
   ) {
     throw new TypeError("CalDAV booking adapter configuration is invalid.");
   }
@@ -170,12 +207,7 @@ export function createCalDavBookingAdapter(
         idempotencyKey: invocation.command.idempotencyKey,
         participantIds: invocation.command.participantIds,
         partySize: invocation.command.partySize,
-        requestedTime: {
-          kind: "ON_DEMAND",
-          startInstant: invocation.command.startInstant,
-          endInstant: invocation.command.endInstant,
-          timeZone: invocation.command.timeZone,
-        },
+        requestedTime: await requestedTime(input, context, invocation.command),
         resourceSelections: invocation.command.resourceSelections,
         serviceOfferingId: invocation.command.serviceOfferingId,
       });
@@ -207,12 +239,7 @@ export function createCalDavBookingAdapter(
       const command = createPublicBookingRescheduleCommand({
         bookingId: invocation.command.bookingId,
         idempotencyKey: invocation.command.idempotencyKey,
-        requestedTime: {
-          kind: "ON_DEMAND",
-          startInstant: invocation.command.startInstant,
-          endInstant: invocation.command.endInstant,
-          timeZone: invocation.command.timeZone,
-        },
+        requestedTime: await requestedTime(input, context, invocation.command),
         resourceSelections: invocation.command.resourceSelections,
       });
       const resourceIds = command.resourceSelections

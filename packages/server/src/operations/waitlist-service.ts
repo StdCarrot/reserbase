@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import {
+  createFixedOccurrenceWaitlistTarget,
+  createOnDemandWaitlistTarget,
   createWaitlistEntry,
   createWaitlistLeaveCompareAndSetInput,
   leaveWaitlistEntry,
@@ -59,11 +61,17 @@ export function createWaitlistService(config: Readonly<{
   return Object.freeze<WaitlistService>({
     join(context, input) {
       const waitlistEntryId = randomUUID();
+      const target = input.target?.kind === "FIXED_OCCURRENCE"
+        ? createFixedOccurrenceWaitlistTarget(input.target)
+        : input.target?.kind === "ON_DEMAND"
+          ? createOnDemandWaitlistTarget(input.target)
+          : undefined;
+      if (target === undefined) throw new TypeError("Waitlist target is invalid.");
       return config.mutationSupport.execute(context, {
         operationId: "waitlist.join",
         idempotencyKey: input.idempotencyKey,
         requestValue: {
-          target: input.target,
+          target,
           quantity: input.quantity,
           promotionPolicy: input.promotionPolicy,
         },
@@ -76,7 +84,7 @@ export function createWaitlistService(config: Readonly<{
             organizationId: organizationScope(context).organizationId,
             waitlistEntryId,
             createdByPrincipalId: actor(context),
-            target: input.target,
+            target,
             quantity: input.quantity,
             promotionPolicy: input.promotionPolicy,
             state: "WAITING",

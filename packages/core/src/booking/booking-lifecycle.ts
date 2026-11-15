@@ -55,6 +55,7 @@ export interface BookingCancellationInput {
 }
 
 export interface BookingRescheduleInput {
+  readonly occurrenceId?: string;
   readonly allocations: readonly InventoryAllocationInput[];
   readonly startInstant: UtcInstant;
   readonly endInstant: UtcInstant;
@@ -471,6 +472,15 @@ export function rescheduleBooking(
       "Replacement start instant must not precede the reschedule instant.",
     );
   }
+  const occurrenceId = snapshot.occurrenceId === undefined
+    ? booking.occurrenceId
+    : requireIdentifier(snapshot.occurrenceId);
+  if (
+    occurrenceId !== booking.occurrenceId
+    && (booking.occurrenceId === null || booking.bookingSeriesId !== null)
+  ) {
+    throw new TypeError("The booking cannot be moved to a different occurrence.");
+  }
   const next = rescheduleBookingInternal(
     booking,
     replacementStartInstant,
@@ -478,6 +488,7 @@ export function rescheduleBooking(
     requireTimeZone(snapshot.timeZone),
     snapshot.allocations as readonly InventoryAllocationInput[],
     rescheduledInstant,
+    occurrenceId,
   );
   const inventoryAction = Object.freeze<BookingInventoryAction>({
     kind: "REPLACE",

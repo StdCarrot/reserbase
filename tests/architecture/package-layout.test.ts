@@ -545,7 +545,7 @@ describe("workspace dependency boundaries", () => {
   test.each([
     ["@reserbase/sdk", "@reserbase/server"],
     ["@reserbase/testing", "@reserbase/core"],
-    ["@reserbase/cli", "@reserbase/server"],
+    ["@reserbase/cli", "@reserbase/admin"],
     ["@reserbase/reference-next", "@reserbase/sdk"],
   ])(
     "%s rejects disallowed workspace dependencies",

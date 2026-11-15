@@ -545,6 +545,8 @@ describe("tenancy entity schemas", () => {
       "0000000000019",
       "0000000000020",
       "0000000000021",
+      "0000000000022",
+      "0000000000023",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -567,6 +569,8 @@ describe("tenancy entity schemas", () => {
       "0000000000019",
       "0000000000020",
       "0000000000021",
+      "0000000000022",
+      "0000000000023",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -590,6 +594,8 @@ describe("tenancy entity schemas", () => {
       "0000000000019",
       "0000000000020",
       "0000000000021",
+      "0000000000022",
+      "0000000000023",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const namespace = createDatabaseNamespace(config);
@@ -597,7 +603,7 @@ describe("tenancy entity schemas", () => {
     const names = migrations.map(migrationVersion);
 
     expect(names).toEqual(expectedOrder);
-    const PaymentsMigration = migrations.at(-1)!;
+    const PaymentsMigration = migrations.at(-3)!;
     const migration = new PaymentsMigration();
     expect(PaymentsMigration.name).toBe(
       "Payments0000000000021",
@@ -732,7 +738,7 @@ describe("tenancy entity schemas", () => {
       tablePrefix: "tenant_",
     });
     const configuration = createReserbaseDataSourceConfiguration(namespace);
-    const dataSource = new DataSource({
+    let dataSource = new DataSource({
       type: "better-sqlite3",
       database: ":memory:",
       ...configuration,
@@ -763,6 +769,8 @@ describe("tenancy entity schemas", () => {
         "0000000000019",
         "0000000000020",
         "0000000000021",
+        "0000000000022",
+        "0000000000023",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -794,6 +802,12 @@ describe("tenancy entity schemas", () => {
       expect(await sqliteTableNames(dataSource)).toEqual(
         expect.arrayContaining(expectedTableNames),
       );
+
+      expect(await sqliteForeignKeyColumns(dataSource, "tenant_offering_invitation"))
+        .toEqual(expect.arrayContaining([
+          ["organization_id", "service_offering_id"],
+          ["organization_id", "membership_id"],
+        ]));
 
       const expectedPrimaryKeys = new Map([
         ["organization", ["organization_id"]],
@@ -1216,6 +1230,24 @@ describe("tenancy entity schemas", () => {
 
       await dataSource.undoLastMigration();
 
+      expect(await sqliteTableNames(dataSource)).not.toContain("tenant_offering_invitation");
+      await expect(dataSource.undoLastMigration()).rejects.toThrow(
+        "Participant capacity is a forward-only migration.",
+      );
+      await dataSource.destroy();
+      // Verify earlier supported down migrations independently of the forward-only boundary.
+      dataSource = new DataSource({
+        type: "better-sqlite3",
+        database: ":memory:",
+        ...configuration,
+        migrations: configuration.migrations.filter((Migration) => (
+          migrationVersion(Migration) <= "0000000000021"
+        )),
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await dataSource.undoLastMigration();
+
       const tablesAfterPaymentsDown = await sqliteTableNames(dataSource);
       for (const tableName of [
         "tenant_payment_intent",
@@ -1416,7 +1448,7 @@ describe("tenancy entity schemas", () => {
         expect(tablesAfterFoundationDown).not.toContain(tableName);
       }
     } finally {
-      await dataSource.destroy();
+      if (dataSource.isInitialized) await dataSource.destroy();
     }
   });
 });

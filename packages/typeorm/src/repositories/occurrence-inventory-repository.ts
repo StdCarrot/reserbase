@@ -42,6 +42,7 @@ import {
 } from "../entities/schedule-rule.js";
 import { serviceOfferingEntityName } from "../entities/service-offering.js";
 import { readDatabaseTime } from "./database-time.js";
+import { expireFixedOccurrenceHoldsInTransaction } from "./maintenance-job-repository.js";
 import {
   type InventoryRetryOptions,
   retryInventoryTransaction,
@@ -50,7 +51,7 @@ import {
   normalizeForeignKeyFailure,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runSqliteImmediateTransaction } from "./transaction.js";
+import { runInventoryInTransaction, runSqliteImmediateTransaction } from "./transaction.js";
 import {
   lockAndCheckAllocationCapacity,
   planConfiguredResourceAllocations,
@@ -66,7 +67,7 @@ const reservationPersistenceInstantRangeMessage =
   + `${maximumReservationPersistenceInstant}.`;
 const capacityBearingBookingStatuses = ["HOLD", "PENDING", "CONFIRMED"];
 
-type Actor = Readonly<{ organizationId: string; principalId: string }>;
+type Actor = Readonly<{ organizationId: string; principalId: string; requestId: string }>;
 
 function requireActor(context: TrustedOrganizationContext): Actor {
   const organizationId = requireTrustedOrganizationId(context);
@@ -76,6 +77,7 @@ function requireActor(context: TrustedOrganizationContext): Actor {
   return Object.freeze({
     organizationId,
     principalId: context.principal.principalId,
+    requestId: context.requestId,
   });
 }
 
@@ -98,7 +100,7 @@ function runOccurrenceTransaction<T>(
 ) {
   return dataSource.options.type === "better-sqlite3"
     ? runSqliteImmediateTransaction(dataSource, operation)
-    : dataSource.transaction(operation);
+    : runInventoryInTransaction(dataSource, operation);
 }
 
 function locksRows(manager: EntityManager) {
@@ -264,10 +266,28 @@ async function reserveInManager(
   input: OccurrenceReservationInput,
   preflight: ConfiguredAllocationPreflight,
 ): Promise<ReservedOccurrenceBooking> {
+  const databaseTime = await readDatabaseTime(manager);
+  const finite = await manager.getRepository<OccurrenceRecord>(occurrenceEntityName).existsBy({
+    organizationId: actor.organizationId,
+    occurrenceId: input.occurrenceId,
+    serviceOfferingId: input.serviceOfferingId,
+    scopeNodeId: input.scopeNodeId,
+    capacityState: "FINITE",
+    state: "PUBLISHED",
+  });
+  if (finite) {
+    await expireFixedOccurrenceHoldsInTransaction(manager.connection, manager, {
+      organizationId: actor.organizationId,
+      serviceOfferingId: input.serviceOfferingId,
+      occurrenceId: input.occurrenceId,
+      actorPrincipalId: actor.principalId,
+      now: databaseTime,
+      requestId: actor.requestId,
+    });
+  }
   await requireFixedOffering(manager, actor, input);
   const schedule = await requireOfferingSchedule(manager, actor, input);
   const occurrence = await lockOccurrence(manager, actor, input);
-  const databaseTime = await readDatabaseTime(manager);
   const configuredPlan = await planConfiguredResourceAllocations(
     manager,
     actor.organizationId,
@@ -280,6 +300,7 @@ async function reserveInManager(
     true,
     databaseTime,
     preflight,
+    { partySize: input.quantity },
   );
   if (!configuredPlan.configured && (input.allocations ?? []).length > 0) {
     throw resourceAssignmentConflict();

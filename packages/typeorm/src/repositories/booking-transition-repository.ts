@@ -90,6 +90,11 @@ type HistoricalReplacementPair = Readonly<{
 
 export interface TypeOrmBookingTransitionRepository
   extends BookingTransitionRepository {
+  findById(
+    context: TrustedOrganizationContext,
+    bookingId: string,
+    options?: Readonly<{ deferInventoryLocks?: boolean }>,
+  ): Promise<Booking | null>;
   apply(
     context: TrustedOrganizationContext,
     transition: BookingTransition,
@@ -263,6 +268,7 @@ async function lockCurrentInventory(
   manager: EntityManager,
   booking: BookingRecord,
   allocations: readonly InventoryAllocationInput[],
+  replacementOccurrenceId?: string,
 ) {
   if (booking.occurrenceId !== null) {
     await lockOfferingSchedule(
@@ -270,7 +276,12 @@ async function lockCurrentInventory(
       booking.organizationId,
       booking.serviceOfferingId,
     );
-    await lockOccurrence(manager, booking.organizationId, booking.occurrenceId);
+    const occurrenceIds = replacementOccurrenceId === undefined
+      ? [booking.occurrenceId]
+      : [...new Set([booking.occurrenceId, requireIdentifier(replacementOccurrenceId)])].sort();
+    for (const occurrenceId of occurrenceIds) {
+      await lockOccurrence(manager, booking.organizationId, occurrenceId);
+    }
   }
   const guards = createInventoryGuardKeys(
     booking.organizationId,
@@ -571,13 +582,16 @@ function occurrenceQuantityDelta(previous: Booking | null, next: Booking) {
 function requireMatchingOccurrence(
   occurrence: OccurrenceRecord,
   booking: Booking,
+  requireTime = true,
 ) {
   if (
     occurrence.serviceOfferingId !== booking.serviceOfferingId
     || occurrence.scopeNodeId !== booking.scopeNodeId
-    || occurrence.startAt.toISOString() !== booking.startInstant
-    || occurrence.endAt.toISOString() !== booking.endInstant
-    || occurrence.timeZone !== booking.timeZone
+    || (requireTime && (
+      occurrence.startAt.toISOString() !== booking.startInstant
+      || occurrence.endAt.toISOString() !== booking.endInstant
+      || occurrence.timeZone !== booking.timeZone
+    ))
   ) {
     throw tenantRecordNotFound();
   }
@@ -631,7 +645,9 @@ async function adjustOccurrence(
     next.organizationId,
     next.occurrenceId,
   );
-  requireMatchingOccurrence(occurrence, next);
+  // Expiry releases the historical hold from the same occurrence counter,
+  // even if the current publication has since moved to a new time.
+  requireMatchingOccurrence(occurrence, next, next.status !== "EXPIRED");
   const delta = occurrenceQuantityDelta(previous, next);
   if (occurrence.capacityState === "UNLIMITED") {
     return;
@@ -763,14 +779,16 @@ function hasPendingAssignment(booking: Booking) {
   );
 }
 
-function requireSameIdentity(current: Booking, next: Booking) {
+function requireSameIdentity(current: Booking, next: Booking, occurrenceTransfer: boolean) {
+  if (!occurrenceTransfer && current.occurrenceId !== next.occurrenceId) {
+    throw tenantRecordNotFound();
+  }
   for (const key of [
     "organizationId",
     "bookingId",
     "serviceOfferingId",
     "scopeNodeId",
     "createdByPrincipalId",
-    "occurrenceId",
     "bookingSeriesId",
     "recurrenceId",
     "createdInstant",
@@ -889,7 +907,7 @@ export function createTypeOrmBookingTransitionRepository(
   }
   const manager = requireActiveTransactionManager(dataSource, suppliedManager);
   return Object.freeze<TypeOrmBookingTransitionRepository>({
-    async findById(context, bookingIdValue) {
+    async findById(context, bookingIdValue, options) {
       const organizationId = requireTrustedOrganizationId(context);
       const bookingId = requireIdentifier(bookingIdValue);
       const activeManager = requireActiveTransactionManager(dataSource, manager);
@@ -905,7 +923,9 @@ export function createTypeOrmBookingTransitionRepository(
       const inputs = createInventoryAllocationInputs(
         allocations.map(allocationFromRecord),
       );
-      await lockCurrentInventory(activeManager, record, inputs);
+      if (!options?.deferInventoryLocks) {
+        await lockCurrentInventory(activeManager, record, inputs);
+      }
       return bookingFromRecords(record, allocations);
     },
 
@@ -1049,6 +1069,7 @@ export function createTypeOrmBookingTransitionRepository(
           {
             allowOperationalSelection: true,
             excludedBookingIds,
+            partySize: pair.replacement.partySize,
             phase: preservesPendingAssignment ? "CREATE" : "CONCRETE",
             priorProposedAllocations,
           },
@@ -1160,15 +1181,25 @@ export function createTypeOrmBookingTransitionRepository(
               next.bookingId,
             ),
           );
+      const occurrenceTransfer = current !== null
+        && current.occurrenceId !== next.occurrenceId
+        && current.occurrenceId !== null
+        && next.occurrenceId !== null
+        && current.bookingSeriesId === null
+        && transition.inventoryAction.kind === "REPLACE"
+        && options.operation === "RESCHEDULE";
       if (record !== null && current !== null) {
-        await lockCurrentInventory(activeManager, record, current.allocations);
+        await lockCurrentInventory(
+          activeManager, record, current.allocations,
+          occurrenceTransfer ? next.occurrenceId ?? undefined : undefined,
+        );
       }
       const creating = transition.inventoryAction.kind === "RESERVE";
       if (creating !== (current === null)) {
         throw tenantRecordNotFound();
       }
       if (current !== null) {
-        requireSameIdentity(current, next);
+        requireSameIdentity(current, next, occurrenceTransfer);
       }
       await requireOffering(activeManager, next, creating
         || transition.inventoryAction.kind === "REPLACE"
@@ -1197,14 +1228,9 @@ export function createTypeOrmBookingTransitionRepository(
           databaseTime,
         );
       }
-      if (
-        options.operation === "PARTY_SIZE"
-        && current !== null
-      ) {
-        requirePartySizeAllocationShape(
-          current.allocations,
-          replacementAllocations,
-        );
+      const preservesAllocationRanges = options.operation === "PARTY_SIZE" && current !== null;
+      if (preservesAllocationRanges) {
+        requirePartySizeAllocationShape(current.allocations, replacementAllocations);
       }
       if (options.preserveResourceTargets && current !== null) {
         requirePreservedResourceTargets(
@@ -1236,6 +1262,8 @@ export function createTypeOrmBookingTransitionRepository(
           {
             allowOperationalSelection: options.allowOperationalSelection
               ?? false,
+            partySize: next.partySize,
+            useCommittedRanges: preservesAllocationRanges,
             ...(current === null
               ? {}
               : { excludedBookingIds: [current.bookingId] }),
@@ -1245,6 +1273,9 @@ export function createTypeOrmBookingTransitionRepository(
           },
         );
         persistedNext = configuredBooking(next, configuredPlan);
+        if (preservesAllocationRanges) {
+          requirePartySizeAllocationShape(current.allocations, persistedNext.allocations);
+        }
         await lockAndCheckAllocationCapacity(
           activeManager,
           organizationId,
@@ -1254,7 +1285,11 @@ export function createTypeOrmBookingTransitionRepository(
           current === null ? [] : [current.bookingId],
         );
       }
-      await adjustOccurrence(activeManager, current, persistedNext);
+      if (occurrenceTransfer && current !== null) {
+        await adjustReplacementOccurrences(activeManager, [{ current, replacement: persistedNext }], databaseTime);
+      } else {
+        await adjustOccurrence(activeManager, current, persistedNext);
+      }
 
       if (creating) {
         await activeManager.getRepository(bookingEntityName).insert(

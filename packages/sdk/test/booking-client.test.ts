@@ -1,6 +1,6 @@
 import { expect, expectTypeOf, test } from "vitest";
 
-import { createReserbaseBookingClient } from "../src/index.js";
+import { createReserbaseBookingClient, type BookingCreateInput } from "../src/index.js";
 
 test("the booking client uses its configured mount and exposes only three operations", async () => {
   const requests: Request[] = [];
@@ -88,4 +88,23 @@ test("the booking client rejects malformed availability success payloads", async
       durationMinutes: 60,
     },
   })).rejects.toThrow("The booking host returned invalid availability slots.");
+});
+
+test("booking creation preserves optional extension data under its namespace", async () => {
+  const bodies: unknown[] = [];
+  const client = createReserbaseBookingClient({
+    baseUrl: "https://api.example.test/reservations/v1",
+    async fetch(input, init) {
+      bodies.push(await new Request(input, init).json());
+      return Response.json({ bookingId: "booking-one" }, { status: 201 });
+    },
+  });
+  const ordinary = { serviceOfferingId: "offering" };
+  const extension: BookingCreateInput = {
+    body: { ...ordinary, extensionData: { "auto-service": { vehicleId: "vehicle-one" } } },
+  };
+  await client.bookingCreate({ body: ordinary, idempotencyKey: "without-extension" });
+  await client.bookingCreate({ ...extension, idempotencyKey: "with-extension" });
+  expect(bodies).toEqual([ordinary, extension.body]);
+  expectTypeOf<Parameters<typeof client.bookingCreate>[0]>().toEqualTypeOf<BookingCreateInput | undefined>();
 });

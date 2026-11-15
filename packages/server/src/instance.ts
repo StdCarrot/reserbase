@@ -1,3 +1,4 @@
+import { isSeriesCalendarProjectionHref } from "./caldav/calendar-series-projection.js";
 import {
   correlateDiagnosticRequest,
   markDiagnosticOperation,
@@ -287,6 +288,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         bookings: createCalDavBookingAdapter({
           operations: config.caldav.bookingOperations ?? config.operations!,
           requestContext: caldavRequestContext!,
+          resolveOccurrence: config.caldav.resolveOccurrence,
         }),
         async rateLimit(request, auth) {
           const context = await caldavRequestContext!(auth, request);
@@ -299,6 +301,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
           return result.allowed;
         },
         store: config.caldav.store,
+        isReadOnlyHref: isSeriesCalendarProjectionHref,
       });
 
   async function handleRequest(request: Request) {

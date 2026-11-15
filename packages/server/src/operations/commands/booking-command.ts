@@ -1,9 +1,11 @@
 import { types as utilTypes } from "node:util";
 
 import {
+  createInheritedValue,
   requireIdentifier,
   requireTimeZone,
   requireUtcInstant,
+  type JsonCompatibleValue,
   type TimeZone,
   type UtcInstant,
 } from "@reserbase/core";
@@ -12,11 +14,13 @@ const MAX_IDEMPOTENCY_KEY_LENGTH = 512;
 const MAX_PARTICIPANTS = 256;
 const MAX_RESOURCE_SELECTIONS = 64;
 const MAX_CANCELLATION_REASON_LENGTH = 1_000;
+export const BOOKING_EXTENSION_NAMESPACE_PATTERN = /^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$/u;
 
 export type PublicRequestedTime =
   | Readonly<{
       kind: "FIXED_OCCURRENCE";
       occurrenceId: string;
+      expectedInterval?: Readonly<{ startInstant: UtcInstant; endInstant: UtcInstant }>;
     }>
   | Readonly<{
       kind: "ON_DEMAND";
@@ -38,6 +42,7 @@ export interface PublicBookingCreateCommand {
   readonly participantIds: readonly string[];
   readonly resourceSelections: readonly PublicResourceSelection[];
   readonly idempotencyKey: string;
+  readonly extensionData?: Readonly<Record<string, JsonCompatibleValue>>;
 }
 
 export interface PublicBookingApproveCommand {
@@ -214,17 +219,31 @@ export function createPublicRequestedTime(value: unknown): PublicRequestedTime {
     value,
     "Public requested time",
     ["kind"],
-    ["occurrenceId", "startInstant", "endInstant", "timeZone"],
+    ["occurrenceId", "startInstant", "endInstant", "timeZone", "expectedInterval"],
   );
   if (kindSnapshot.kind === "FIXED_OCCURRENCE") {
     const snapshot = snapshotRecord(
       value,
       "Public requested time",
       ["kind", "occurrenceId"],
+      ["expectedInterval"],
     );
+    let expectedInterval: Extract<PublicRequestedTime, { kind: "FIXED_OCCURRENCE" }>["expectedInterval"];
+    if (snapshot.expectedInterval !== undefined) {
+      const interval = snapshotRecord(snapshot.expectedInterval, "Expected occurrence interval", [
+        "startInstant", "endInstant",
+      ]);
+      const startInstant = requireUtcInstant(interval.startInstant);
+      const endInstant = requireUtcInstant(interval.endInstant);
+      if (startInstant >= endInstant) {
+        return invalid("Expected occurrence interval", "must be ordered");
+      }
+      expectedInterval = Object.freeze({ startInstant, endInstant });
+    }
     return Object.freeze({
       kind: "FIXED_OCCURRENCE",
       occurrenceId: requireIdentifier(snapshot.occurrenceId),
+      ...(expectedInterval === undefined ? {} : { expectedInterval }),
     });
   }
   if (kindSnapshot.kind === "ON_DEMAND") {
@@ -307,7 +326,10 @@ export function createPublicBookingCreateCommand(
     "participantIds",
     "resourceSelections",
     "idempotencyKey",
-  ]);
+  ], ["extensionData"]);
+  const extensionData = snapshot.extensionData === undefined
+    ? undefined
+    : bookingExtensionData(snapshot.extensionData);
   return Object.freeze({
     serviceOfferingId: requireIdentifier(snapshot.serviceOfferingId),
     requestedTime: createPublicRequestedTime(snapshot.requestedTime),
@@ -315,7 +337,21 @@ export function createPublicBookingCreateCommand(
     participantIds: participantIds(snapshot.participantIds),
     resourceSelections: createPublicResourceSelections(snapshot.resourceSelections),
     idempotencyKey: idempotencyKey(snapshot.idempotencyKey, true) as string,
+    ...(extensionData === undefined ? {} : { extensionData }),
   });
+}
+
+function bookingExtensionData(value: unknown): Readonly<Record<string, JsonCompatibleValue>> {
+  const field = createInheritedValue({ state: "VALUE", value: value as JsonCompatibleValue });
+  if (field.state !== "VALUE") return invalid("Public booking extension data", "is invalid");
+  const snapshot = field.value;
+  if (snapshot === null || typeof snapshot !== "object" || Array.isArray(snapshot)) {
+    return invalid("Public booking extension data", "must be a namespaced object");
+  }
+  if (Object.keys(snapshot).some((name) => !BOOKING_EXTENSION_NAMESPACE_PATTERN.test(name))) {
+    return invalid("Public booking extension data", "contains an invalid namespace");
+  }
+  return snapshot as Readonly<Record<string, JsonCompatibleValue>>;
 }
 
 export function createPublicBookingApproveCommand(

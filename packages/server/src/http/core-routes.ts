@@ -1,7 +1,9 @@
 import {
   createPolicyOwnerReference,
   createPublicCursorQuery,
+  createSchedule,
   createScheduleOwnerReference,
+  type CreateScheduleInput,
   requireIdentifier,
   type ReserbaseRequestContext,
 } from "@reserbase/core";
@@ -67,6 +69,7 @@ export interface CoreRouteDefinition {
   readonly method: CoreRouteMethod;
   readonly path: string;
   readonly bodyKeys: readonly string[];
+  readonly optionalBodyKeys?: readonly string[];
   readonly bodyRequired: boolean;
   readonly queryKeys: readonly string[];
   readonly numericQueryKeys: readonly string[];
@@ -80,6 +83,7 @@ type RouteInput = Readonly<{
   path: string;
   adapter: CoreRouteAdapter;
   bodyKeys?: readonly string[];
+  optionalBodyKeys?: readonly string[];
   bodyRequired?: boolean;
   queryKeys?: readonly string[];
   numericQueryKeys?: readonly string[];
@@ -93,6 +97,9 @@ function route(input: RouteInput): CoreRouteDefinition {
     path: input.path,
     adapter: input.adapter,
     bodyKeys: Object.freeze([...(input.bodyKeys ?? [])]),
+    ...(input.optionalBodyKeys === undefined ? {} : {
+      optionalBodyKeys: Object.freeze([...input.optionalBodyKeys]),
+    }),
     bodyRequired: input.bodyRequired ?? false,
     queryKeys: Object.freeze([...(input.queryKeys ?? [])]),
     numericQueryKeys: Object.freeze([...(input.numericQueryKeys ?? [])]),
@@ -316,8 +323,9 @@ const definitions = [
     adapter: "BOOKING_CREATE", bodyRequired: true,
     bodyKeys: [
       "serviceOfferingId", "requestedTime", "partySize", "participantIds",
-      "resourceSelections",
+      "resourceSelections", "extensionData",
     ],
+    optionalBodyKeys: ["extensionData"],
   }),
   route({
     operationId: "booking.approve", method: "POST", path: "/bookings/:bookingId/approve",
@@ -725,7 +733,7 @@ export function coreRouteArguments(
     case "SCHEDULE_READ": return Object.freeze([scheduleOwner(input)]);
     case "SCHEDULE_REPLACE": return Object.freeze([Object.freeze({
       owner: scheduleOwner(input),
-      schedule: input.body.schedule,
+      schedule: createSchedule(input.body.schedule as CreateScheduleInput),
       ...(input.idempotencyKey === undefined
         ? {}
         : { idempotencyKey: input.idempotencyKey }),
@@ -840,6 +848,9 @@ export function coreRouteAuthorizationTarget(
   const target: Record<string, unknown> = {};
   if (scopeNodeIds.length > 0) target.scopeNodeIds = scopeNodeIds;
   if (selectedResourceIds.length > 0) target.resourceIds = selectedResourceIds;
+  if (definition.identifierParameter === "occurrenceId" && operationId.startsWith("occurrence.")) {
+    target.occurrenceId = identifier(input, "occurrenceId");
+  }
   if (operationId.startsWith("booking.") && operationId !== "booking.create") {
     target.bookingId = identifier(input, "bookingId");
   }
@@ -862,6 +873,24 @@ export function coreRouteAuthorizationTarget(
         : undefined;
   if (offeringId !== undefined) {
     target.visibleServiceOfferingId = requireIdentifier(offeringId);
+  }
+  let owner: Readonly<{ kind?: unknown; ownerId?: unknown }> | undefined;
+  if (operationId === "schedule.read" || operationId === "schedule.replace") {
+    owner = (operationId === "schedule.replace" ? argument?.owner : argument) as
+      | ReturnType<typeof scheduleOwner>
+      | undefined;
+  } else if (operationId.startsWith("policy.")) {
+    const assignment = argument?.assignment as Readonly<{ owner?: unknown }> | undefined;
+    owner = (argument?.localOwner ?? argument?.owner ?? assignment?.owner) as typeof owner;
+  }
+  if (owner?.kind === "RESOURCE") {
+    const targetId = requireIdentifier(owner.ownerId);
+    target.resourceIds = Object.freeze([targetId]);
+    target.catalogTarget = Object.freeze({ kind: "RESOURCE", targetId });
+  } else if (owner?.kind === "OFFERING") {
+    target.catalogTarget = Object.freeze({ kind: "SERVICE_OFFERING", targetId: requireIdentifier(owner.ownerId) });
+  } else if (owner?.kind === "SCOPE") {
+    target.scopeNodeIds = unique([...scopeNodeIds, requireIdentifier(owner.ownerId)]);
   }
   if (operationId.startsWith("resource.") && operationId !== "resource.list") {
     const principalOwner = operationId === "resource.create"

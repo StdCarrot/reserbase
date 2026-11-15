@@ -10,10 +10,12 @@ import {
   bookingEntityName,
   type BookingRecord,
 } from "../entities/booking.js";
+import { bookingAllocationEntityName } from "../entities/booking-allocation.js";
 import {
   bookingSeriesEntityName,
   type BookingSeriesRecord,
 } from "../entities/booking-series.js";
+import { occurrenceEntityName, type OccurrenceRecord } from "../entities/occurrence.js";
 import { membershipEntityName } from "../entities/membership.js";
 import { organizationEntityName } from "../entities/organization.js";
 import { principalSystemRoleEntityName } from "../entities/principal-system-role.js";
@@ -38,6 +40,7 @@ import {
   type WaitlistEntryRecord,
 } from "../entities/waitlist-entry.js";
 import { createTypeOrmPublicTenancyRepositories } from "./public-tenancy-repository.js";
+import { applyInviteOnlyOfferingAudience } from "./offering-invitations.js";
 import { runDatabaseOperation } from "./transaction.js";
 
 type ResourceScopeRow = Readonly<{
@@ -196,6 +199,44 @@ export function createTypeOrmPublicAuthorizationStateRepository(
       ));
     },
 
+    async findOccurrenceScope(scope, occurrenceId) {
+      return runDatabaseOperation(dataSource, async () => (
+        (await dataSource.getRepository<OccurrenceRecord>(occurrenceEntityName).findOne({
+          where: { organizationId: organizationId(scope), occurrenceId: requireIdentifier(occurrenceId) },
+          select: { scopeNodeId: true },
+        }))?.scopeNodeId ?? null
+      ));
+    },
+
+    async findOfferingScope(scope, serviceOfferingId) {
+      return runDatabaseOperation(dataSource, async () => (
+        (await dataSource.getRepository<ServiceOfferingRecord>(serviceOfferingEntityName).findOne({
+          where: { organizationId: organizationId(scope), serviceOfferingId: requireIdentifier(serviceOfferingId) },
+          select: { scopeNodeId: true },
+        }))?.scopeNodeId ?? null
+      ));
+    },
+
+    async findBookingAuthorityTarget(scope, suppliedBookingId) {
+      const ownerOrganizationId = organizationId(scope);
+      const bookingId = requireIdentifier(suppliedBookingId);
+      return runDatabaseOperation(dataSource, async () => {
+        const booking = await dataSource.getRepository(bookingEntityName).findOne({
+          where: { organizationId: ownerOrganizationId, bookingId },
+          select: { scopeNodeId: true },
+        });
+        if (booking === null) return null;
+        const allocations = await dataSource.getRepository(bookingAllocationEntityName).find({
+          where: { organizationId: ownerOrganizationId, bookingId, targetKind: "RESOURCE" },
+          select: { targetId: true },
+        });
+        return {
+          scopeNodeId: requireIdentifier(booking.scopeNodeId),
+          resourceIds: identifiers(allocations.map(({ targetId }) => requireIdentifier(targetId))),
+        };
+      });
+    },
+
     async containsEveryResource(scope, suppliedResourceIds) {
       const activeOrganizationId = organizationId(scope);
       const resourceIds = identifiers(suppliedResourceIds);
@@ -352,11 +393,14 @@ export function createTypeOrmPublicAuthorizationStateRepository(
             state: "ACTIVE",
           });
         if (membership === null) return false;
-        return offering.visibility === "ORGANIZATION"
-          || (
-            offering.visibility === "INVITE_ONLY"
-            && offering.ownerPrincipalId === normalizedPrincipalId
-          );
+        if (offering.visibility === "ORGANIZATION") return true;
+        return await applyInviteOnlyOfferingAudience(
+          dataSource.getRepository<ServiceOfferingRecord>(serviceOfferingEntityName)
+            .createQueryBuilder("offering")
+            .where({ organizationId: activeOrganizationId, serviceOfferingId, state: "ACTIVE" }),
+          "offering",
+          normalizedPrincipalId,
+        ).getExists();
       });
     },
   });

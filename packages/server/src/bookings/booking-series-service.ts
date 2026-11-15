@@ -1,3 +1,4 @@
+import { projectBookingSeriesCalendar } from "../caldav/calendar-series-projection.js";
 import { createHash, randomUUID } from "node:crypto";
 import { types as utilTypes } from "node:util";
 
@@ -24,6 +25,7 @@ import {
   createTypeOrmBookingSeriesRepository,
   createTypeOrmIdempotencyRepository,
   createTypeOrmOutboxRepository,
+  expireFixedOccurrenceHoldsInTransaction,
   prepareTypeOrmBookingSeriesCreate,
   readDatabaseTime,
   retryInventoryTransaction,
@@ -467,6 +469,8 @@ export function createBookingSeriesService(config: Readonly<{
   dataSource: DataSource;
   retryOptions?: InventoryRetryOptions;
   transactionProbe?: BookingSeriesTransactionProbe;
+  calendarBasePath?: string;
+  expiredHoldActorPrincipalId?: string;
 }>): BookingSeriesService {
   if (
     typeof config !== "object"
@@ -484,6 +488,31 @@ export function createBookingSeriesService(config: Readonly<{
   const dataSource = config.dataSource;
   const retryOptions = config.retryOptions ?? {};
   const transactionProbe = config.transactionProbe;
+  const expiredHoldActorPrincipalId = config.expiredHoldActorPrincipalId === undefined
+    ? undefined
+    : requireIdentifier(config.expiredHoldActorPrincipalId);
+
+  function expireTargetHolds(
+    manager: EntityManager,
+    context: TrustedOrganizationContext,
+    source: BookingCommandSourceSnapshot,
+    occurrenceId: string,
+  ) {
+    const actorPrincipalId = expiredHoldActorPrincipalId
+      ?? (context.principal.kind === "principal" ? context.principal.principalId : undefined);
+    if (actorPrincipalId === undefined) {
+      throw new TypeError("Booking series expiry requires a principal.");
+    }
+    return expireFixedOccurrenceHoldsInTransaction(dataSource, manager, {
+      organizationId: context.organizationId,
+      serviceOfferingId: source.offering.serviceOfferingId,
+      occurrenceId,
+      actorPrincipalId,
+      now: new Date(source.databaseTime),
+      requestId: context.requestId,
+    });
+  }
+
 
   const mutate = async (
     context: TrustedOrganizationContext,
@@ -512,6 +541,15 @@ export function createBookingSeriesService(config: Readonly<{
           repositoryOptions,
         );
         const persisted = await plan.run(repository, manager);
+        if (config.calendarBasePath !== undefined) {
+          await projectBookingSeriesCalendar({
+            dataSource,
+            manager,
+            organizationId: context.organizationId,
+            bookingSeriesIds: new Set([plan.bookingSeriesId, persisted.bookingSeriesId]),
+            basePath: config.calendarBasePath,
+          });
+        }
         const audit = createAuditService({
           store: createTypeOrmAuditRepository(dataSource, manager),
         });
@@ -628,6 +666,7 @@ export function createBookingSeriesService(config: Readonly<{
               "Public series occurrence identifiers do not match its inventory mode.",
             );
           }
+          const finiteOccurrenceIds = new Set<string>();
           const bookings = Object.freeze(await Promise.all(
             series.occurrences.map(async (occurrence, index) => {
             const commandSource = fixedOccurrence
@@ -659,6 +698,9 @@ export function createBookingSeriesService(config: Readonly<{
                 "Public series occurrence does not match the recurrence plan.",
               );
             }
+            if (commandSource.occurrence?.capacityState === "FINITE") {
+              finiteOccurrenceIds.add(commandSource.occurrence.occurrenceId);
+            }
             const base = preparePublicBookingStartInput(
               context,
               {
@@ -688,6 +730,9 @@ export function createBookingSeriesService(config: Readonly<{
               recurrenceId: occurrence.recurrenceId,
             });
           })));
+          for (const occurrenceId of [...finiteOccurrenceIds].sort()) {
+            await expireTargetHolds(manager, context, source, occurrenceId);
+          }
           prepared = Object.freeze({ series, bookings });
           return prepareTypeOrmBookingSeriesCreate(
             dataSource,
@@ -751,7 +796,7 @@ export function createBookingSeriesService(config: Readonly<{
                   ? [selection.targetId]
                   : [],
               )),
-            });
+            }, "existing-booking");
             const startInstant = source.occurrence?.startInstant
               ?? (input.replacement.kind === "ON_DEMAND"
                 ? input.replacement.startInstant
@@ -778,6 +823,12 @@ export function createBookingSeriesService(config: Readonly<{
                 timeZone,
               ),
             });
+            if (
+              source.occurrence?.capacityState === "FINITE"
+              && source.occurrence.occurrenceId !== current.occurrenceId
+            ) {
+              await expireTargetHolds(manager, context, source, source.occurrence.occurrenceId);
+            }
           }
           return repository.recordOccurrenceOverride(context, {
             bookingSeriesId: input.bookingSeriesId,
@@ -849,7 +900,7 @@ export function createBookingSeriesService(config: Readonly<{
                   ? [selection.targetId]
                   : [],
               )),
-            });
+            }, "existing-booking");
             const startInstant = row.startAt.toISOString();
             const endInstant = new Date(
               row.startAt.getTime() + input.durationMinutes * 60_000,

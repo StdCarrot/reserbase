@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   createOrganizationMembership,
   requireCreatedOperationScope,
+  requireCreatedSchedule,
   type OrganizationMembership,
   type OrganizationOperationScope,
   type ReserbaseRequestContext,
@@ -10,6 +11,8 @@ import {
 } from "@reserbase/core";
 import {
   CORE_OPERATION_CATALOG,
+  CORE_ROUTES,
+  coreRouteArguments,
   createPublicAuthorizationService,
   type PublicAuthorizationStateRepository,
   type PublicAuthorizationTarget,
@@ -82,6 +85,7 @@ class AuthorizationStateFixture implements PublicAuthorizationStateRepository {
   bookingSeriesOwner = false;
   waitlistOwner = false;
   offeringVisible = false;
+  offeringScope: string | null = null;
 
   async hasSystemAdministrator(principalId: string) {
     return this.systemAdministrators.has(principalId);
@@ -112,6 +116,10 @@ class AuthorizationStateFixture implements PublicAuthorizationStateRepository {
     _scopeNodeIds: readonly string[],
   ) {
     return this.managedScopes;
+  }
+
+  async findOfferingScope(_scope: OrganizationOperationScope, _offeringId: string) {
+    return this.offeringScope;
   }
 
   async containsEveryResource(
@@ -191,6 +199,25 @@ function expectOrganizationScope(
     requestId: "request-1",
   });
 }
+
+test("schedule replacement validates a wire DTO before calling the typed repository", () => {
+  const route = CORE_ROUTES.find(({ operationId }) => operationId === "schedule.replace")!;
+  const input = {
+    body: { schedule: {
+      timeZone: "America/New_York",
+      rules: [{ weekdays: [1], intervals: [{ startTime: "09:10", endTime: "17:10" }] }],
+      exceptions: [], duration: { kind: "FIXED", minutes: 30 }, startIncrementMinutes: 30,
+      setupBufferMinutes: 0, cleanupBufferMinutes: 0, leadTimeMinutes: 0, bookingHorizonMinutes: 10080,
+    } },
+    context: requestContext(),
+    idempotencyKey: undefined,
+    parameters: { ownerKind: "resources", ownerId: "room" },
+    query: {},
+  };
+  const [command] = coreRouteArguments(route, input) as [{ schedule: Parameters<typeof requireCreatedSchedule>[0] }];
+  expect(requireCreatedSchedule(command.schedule).timeZone).toBe("America/New_York");
+  expect(() => coreRouteArguments(route, { ...input, body: { schedule: {} } })).toThrow(TypeError);
+});
 
 describe("public authorization service", () => {
   test("creates a system scope only after current SYSTEM_ADMIN verification", async () => {
@@ -297,6 +324,41 @@ describe("public authorization service", () => {
       operation("scope.move"),
       target,
     )).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+  });
+
+  test("authorizes booking rejection from persisted scope and allocations", async () => {
+    const state = new AuthorizationStateFixture();
+    state.currentMembership = membership({
+      roles: ["MANAGER"],
+      scopeIds: ["scope-root"],
+      permissionIds: ["reserbase.booking.approve"],
+    });
+    const context = requestContext({
+      principalId: "principal-1",
+      organizationId: "organization-1",
+      permissionIds: ["reserbase.booking.approve"],
+    });
+    let allocations: readonly string[] = ["committed-stylist"];
+    const service = createPublicAuthorizationService({
+      state: Object.assign(state, {
+        async findBookingAuthorityTarget(scope: OrganizationOperationScope, bookingId: string) {
+          return scope.organizationId === "organization-1" && bookingId === "booking-1"
+            ? { scopeNodeId: "salon", resourceIds: allocations }
+            : null;
+        },
+      }),
+    });
+    const target = { bookingId: "booking-1" };
+    expectOrganizationScope(await service.authorize(context, operation("booking.reject"), target));
+    state.managerResources = false;
+    await expect(service.authorize(context, operation("booking.reject"), {
+      ...target, resourceIds: ["untrusted-request-stylist"],
+    })).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    allocations = [];
+    expectOrganizationScope(await service.authorize(context, operation("booking.reject"), target));
+    state.managedScopes = false;
+    await expect(service.authorize(context, operation("booking.reject"), target))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
   });
 
   test("requires organization administrators to resolve every scoped target", async () => {
@@ -513,6 +575,55 @@ describe("public authorization service", () => {
     });
   });
 
+  test("requires resource scope authority over the persisted target and every destination", async () => {
+    const state = new AuthorizationStateFixture();
+    const permissionIds = ["reserbase.catalog.manage", "reserbase.catalog.read"];
+    state.currentMembership = membership({
+      roles: ["MANAGER"], scopeIds: ["scope-root"], permissionIds,
+    });
+    const service = createPublicAuthorizationService({ state });
+    const context = requestContext({
+      principalId: "principal-1", organizationId: "organization-1", permissionIds,
+    });
+    const target = {
+      catalogTarget: { kind: "RESOURCE" as const, targetId: "stored-room" },
+    };
+
+    expectOrganizationScope(await service.authorize(context, operation("resource.read"), target));
+    expectOrganizationScope(await service.authorize(context, operation("resource.update"), target));
+    state.managerResources = false;
+    await expect(service.authorize(context, operation("resource.update"), {
+      ...target, scopeNodeIds: ["allowed-destination"],
+    })).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    state.managerResources = true;
+    state.managedScopes = false;
+    await expect(service.authorize(context, operation("resource.update"), {
+      ...target, scopeNodeIds: ["forbidden-destination"],
+    })).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    state.resourceTargetsExist = false;
+    await expect(service.authorize(context, operation("resource.read"), target))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+  });
+
+  test("resolves an offering policy against the stored organization scope", async () => {
+    const state = new AuthorizationStateFixture();
+    const permissionIds = ["reserbase.policy.read"];
+    state.currentMembership = membership({
+      roles: ["MANAGER"], scopeIds: ["scope-root"], permissionIds,
+    });
+    state.offeringScope = "stored-offering-scope";
+    const authorization = createPublicAuthorizationService({ state });
+    const context = requestContext({ principalId: "principal-1", organizationId: "organization-1", permissionIds });
+    const target = {
+      catalogTarget: { kind: "SERVICE_OFFERING" as const, targetId: "offering-1" },
+    };
+    expectOrganizationScope(await authorization.authorize(context, operation("policy.readResolved"), target));
+    state.offeringScope = null;
+    await expect(authorization.authorize(context, operation("policy.readResolved"), {
+      ...target, scopeNodeIds: ["caller-selected-scope"],
+    })).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+  });
+
   test("re-reads a publication grant and observes current revocation", async () => {
     const state = new AuthorizationStateFixture();
     state.catalogOwner = true;
@@ -625,4 +736,46 @@ describe("public authorization service", () => {
     )).rejects.toThrow(TypeError);
     expect(reads).toBe(0);
   });
+});
+
+test("occurrence mutations require the persisted scope even with an authorized destination", async () => {
+  class OccurrenceAuthorizationFixture extends AuthorizationStateFixture {
+    async findOccurrenceScope(scope: OrganizationOperationScope, occurrenceId: string) {
+      return scope.organizationId === "organization-1" && occurrenceId === "occurrence-1"
+        ? "scope-current"
+        : null;
+    }
+
+    override async isEveryScopeWithin(
+      _scope: OrganizationOperationScope,
+      assigned: readonly string[],
+      requested: readonly string[],
+    ) {
+      return requested.every((scopeId) => assigned.includes(scopeId));
+    }
+  }
+  const state = new OccurrenceAuthorizationFixture();
+  const permissionIds = ["reserbase.occurrence.manage"];
+  const authorization = createPublicAuthorizationService({ state });
+  const actor = requestContext({
+    organizationId: "organization-1",
+    principalId: "principal-1",
+    permissionIds,
+  });
+  state.currentMembership = membership({
+    permissionIds, roles: ["MANAGER"], scopeIds: ["scope-destination"],
+  });
+  await expect(authorization.authorize(actor, operation("occurrence.update"), {
+    occurrenceId: "occurrence-1",
+    scopeNodeIds: ["scope-destination"],
+  })).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+  state.currentMembership = membership({
+    permissionIds, roles: ["MANAGER"], scopeIds: ["scope-current"],
+  });
+  await expect(authorization.authorize(actor, operation("occurrence.deactivate"), {
+    occurrenceId: "occurrence-1",
+  })).resolves.toMatchObject({ kind: "ORGANIZATION", organizationId: "organization-1" });
+  await expect(authorization.authorize(actor, operation("occurrence.deactivate"), {
+    occurrenceId: "other-tenant-occurrence",
+  })).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
 });

@@ -2,6 +2,7 @@ import ICAL from "ical.js";
 
 export interface DavCalendarMutation {
   readonly endInstant: string;
+  readonly occurrenceId?: string;
   readonly partySize: number;
   readonly participantIds: readonly string[];
   readonly resourceSelections: readonly Readonly<{
@@ -137,6 +138,13 @@ export function parseDavCalendarMutation(
   ) {
     throw new TypeError("CalDAV sequence is invalid.");
   }
+  const occurrenceProperties = component.getAllProperties("x-reserbase-occurrence-id");
+  if (occurrenceProperties.length > 1) {
+    throw new TypeError("CalDAV occurrence identifier is ambiguous.");
+  }
+  const occurrenceId = occurrenceProperties.length === 0
+    ? undefined
+    : text(occurrenceProperties[0]?.getFirstValue(), "CalDAV occurrence identifier", 64);
   const partySize = Number(
     propertyText(component, "x-reserbase-party-size") ?? "1",
   );
@@ -145,6 +153,7 @@ export function parseDavCalendarMutation(
   }
   return Object.freeze({
     endInstant,
+    ...(occurrenceId === undefined ? {} : { occurrenceId }),
     partySize,
     participantIds: participantIds(component),
     resourceSelections: resourceSelections(component),

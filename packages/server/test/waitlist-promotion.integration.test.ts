@@ -12,6 +12,7 @@ import {
   createWaitlistPromotionService,
 } from "../src/index.js";
 import { withDiagnosticMetrics } from "../src/diagnostics/metrics.js";
+import { appendWaitlistPromotionTargetRequest } from "../src/waitlist/promotion-outbox.js";
 
 const openDataSources = new Set<DataSource>();
 
@@ -583,6 +584,75 @@ describe("waitlist promotion", () => {
       .resolves.toMatchObject({ state: "EXPIRED", offerExpiresAt: null });
     await expect(current.dataSource.getRepository("ReserbaseOutboxRecord")
       .countBy({ jobId: WAITLIST_PROMOTION_JOB_ID })).resolves.toBe(1);
+  });
+
+  test.each(["manual", "job"] as const)("reclaims an expired fixed hold before %s promotion", async (path) => {
+    const current = await fixture({
+      policies: ["FIFO_HOLD", path === "manual" ? "MANUAL" : "AUTO_CONFIRM"],
+    });
+    const previous = await current.service.promote(current.manager, {
+      target: current.target, idempotencyKey: "initial-hold",
+    });
+    expect(previous.payload).toMatchObject({ state: "OFFERED" });
+    const bookingId = (previous.payload as { bookingId: string }).bookingId;
+    const organizationId = current.manager.organizationId;
+    const bookings = current.dataSource.getRepository("ReserbaseBooking");
+    const entries = current.dataSource.getRepository("ReserbaseWaitlistEntry");
+    const outbox = current.dataSource.getRepository("ReserbaseOutboxRecord");
+    const dbNow = await typeormAdapter.readDatabaseTime(current.dataSource.manager);
+    const createdAt = new Date(dbNow.getTime() - 3_600_000);
+    const expiresAt = new Date(dbNow.getTime() - 60_000);
+    await bookings.update({ organizationId, bookingId }, {
+      createdAt, updatedAt: createdAt, holdExpiresAt: expiresAt,
+    });
+    await entries.update({ organizationId, waitlistEntryId: "entry-1" }, {
+      createdAt, updatedAt: createdAt, offerExpiresAt: expiresAt,
+    });
+
+    if (path === "manual") {
+      const input = { waitlistEntryId: "entry-2", idempotencyKey: "manual-after-expiry" };
+      const promoted = await current.service.promote(current.manager, input);
+      expect(promoted.payload).toMatchObject({ state: "PROMOTED", waitlistEntryId: "entry-2" });
+      await expect(current.service.promote(current.manager, input)).resolves.toEqual(promoted);
+    } else {
+      await current.dataSource.transaction((manager) => appendWaitlistPromotionTargetRequest(
+        current.dataSource, manager, {
+          aggregateId: bookingId, organizationId, releasedQuantity: 1,
+          sourceEventId: "older-capacity-release", target: current.target,
+        },
+      ));
+      const runner = createJobRunner({
+        outboxStore: typeormAdapter.createTypeOrmOutboxRepository(current.dataSource),
+        registry: createJobRegistry([createWaitlistPromotionJob({
+          actorPrincipalId: "manager", dataSource: current.dataSource,
+        })]),
+      });
+      const runInput = {
+        batchSize: 10, attemptLimit: 8, deadlineMilliseconds: 5_000,
+        leaseDurationSeconds: 10, leaseOwner: "waitlist-worker", jobId: WAITLIST_PROMOTION_JOB_ID,
+      } as const;
+      await expect(runner.runOnce(runInput)).resolves.toMatchObject({ claimed: 1, succeeded: 1 });
+      await expect(current.repository.findById(current.customer, "entry-2"))
+        .resolves.toMatchObject({ state: "PROMOTED" });
+      await expect(runner.runOnce(runInput)).resolves.toMatchObject({ claimed: 1, succeeded: 1 });
+      await expect(runner.runOnce(runInput)).resolves.toMatchObject({ claimed: 0 });
+    }
+
+    await typeormAdapter.createTypeOrmMaintenanceJobRepository(
+      current.dataSource, { actorPrincipalId: "manager" },
+    ).expireBookingHolds({ batchSize: 10 });
+    await expect(current.repository.findById(current.customer, "entry-1"))
+      .resolves.toMatchObject({ state: "EXPIRED" });
+    await expect(bookings.findOneByOrFail({ organizationId, bookingId }))
+      .resolves.toMatchObject({ status: "EXPIRED" });
+    await expect(bookings.countBy({ organizationId })).resolves.toBe(2);
+    await expect(current.dataSource.getRepository("ReserbaseOccurrence")
+      .findOneByOrFail({ organizationId, occurrenceId: "occurrence-one" }))
+      .resolves.toMatchObject({ reservedQuantity: 1 });
+    await expect(outbox.countBy({ eventType: "booking.hold.expired", aggregateId: bookingId })).resolves.toBe(1);
+    await expect(outbox.countBy({ eventType: "waitlist.promoted" })).resolves.toBe(1);
+    await expect(current.dataSource.getRepository("ReserbaseAuditEntry")
+      .countBy({ action: "booking.hold.expired" })).resolves.toBe(1);
   });
 
   test("continues fixed-occurrence promotion until released capacity is filled", async () => {

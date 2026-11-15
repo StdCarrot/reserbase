@@ -10,6 +10,7 @@ import {
 import { Between, type EntityManager } from "typeorm";
 
 import { occurrenceEntityName, type OccurrenceRecord } from "../entities/occurrence.js";
+import { bookingEntityName, type BookingRecord } from "../entities/booking.js";
 import {
   scheduleRuleEntityName,
   type ScheduleRuleRecord,
@@ -73,6 +74,23 @@ export async function readFixedOccurrenceAvailability(
     },
     order: { startAt: "ASC", endAt: "ASC", occurrenceId: "ASC" },
   });
+  const fullOccurrenceIds = occurrences
+    .filter((item) => item.capacityState === "FINITE" && item.reservedQuantity === item.capacity)
+    .map((item) => item.occurrenceId);
+  const expiredHolds = new Set<string>();
+  for (let start = 0; start < fullOccurrenceIds.length; start += 100) {
+    const holds = await manager.getRepository<BookingRecord>(bookingEntityName)
+      .createQueryBuilder("booking")
+      .select("booking.occurrenceId", "occurrenceId")
+      .distinct()
+      .where({ organizationId, serviceOfferingId, scopeNodeId, status: "HOLD" })
+      .andWhere("booking.holdExpiresAt <= :databaseTime", { databaseTime })
+      .andWhere("booking.occurrenceId IN (:...occurrenceIds)", {
+        occurrenceIds: fullOccurrenceIds.slice(start, start + 100),
+      })
+      .getRawMany<{ occurrenceId: string }>();
+    for (const { occurrenceId } of holds) expiredHolds.add(occurrenceId);
+  }
   const slots: AvailabilitySlot[] = [];
   const timeZonesBySlot = new Map<AvailabilitySlot, TimeZone>();
   for (const occurrence of occurrences) {
@@ -82,7 +100,8 @@ export async function readFixedOccurrenceAvailability(
       end > latestPersistenceTime
       || end - start !== input.durationMinutes * minuteMilliseconds
       || (occurrence.capacityState === "FINITE"
-        && occurrence.reservedQuantity === occurrence.capacity)
+        && occurrence.reservedQuantity === occurrence.capacity
+        && !expiredHolds.has(occurrence.occurrenceId))
     ) {
       continue;
     }

@@ -410,6 +410,7 @@ export function createDavRouter(input: Readonly<{
     auth: DavAuthenticationContext,
   ): Promise<boolean>;
   store: DavCalendarStore;
+  readonly isReadOnlyHref?: (href: string) => boolean;
 }>): DavRouter {
   if (
     typeof input !== "object"
@@ -425,6 +426,7 @@ export function createDavRouter(input: Readonly<{
     || typeof input.store?.put !== "function"
     || typeof input.store?.delete !== "function"
     || typeof input.store?.changes !== "function"
+    || (input.isReadOnlyHref !== undefined && typeof input.isReadOnlyHref !== "function")
   ) {
     throw new TypeError("CalDAV router configuration is invalid.");
   }
@@ -581,7 +583,7 @@ export function createDavRouter(input: Readonly<{
       }
 
       if (request.method === "PUT" && target.kind === "OBJECT") {
-        if (!hasScope(auth, "calendar:write")) return forbidden();
+        if (!hasScope(auth, "calendar:write") || input.isReadOnlyHref?.(target.href)) return forbidden();
         if (
           !request.headers.get("content-type")?.toLowerCase()
             .startsWith("text/calendar")
@@ -680,7 +682,7 @@ export function createDavRouter(input: Readonly<{
       }
 
       if (request.method === "DELETE" && target.kind === "OBJECT") {
-        if (!hasScope(auth, "calendar:write")) return forbidden();
+        if (!hasScope(auth, "calendar:write") || input.isReadOnlyHref?.(target.href)) return forbidden();
         return input.store.withObjectLock({
           ...storeContext,
           href: target.href,

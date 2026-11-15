@@ -193,6 +193,42 @@ describe("default credentials and sessions", () => {
     );
   });
 
+  test("resolves concurrent SQLite sessions and rejects revoked sessions", async () => {
+    const service = createDefaultIdentityService({ credentialProtectionKey, dataSource });
+    const issued = await service.issueSession({
+      principalId: "principal-1",
+      organizationId: "organization-1",
+      source: "PASSWORD",
+      permissionVersion: 4,
+      expiresInSeconds: 300,
+    });
+    const resolve = () => service.resolveSession({
+      token: issued.token,
+      currentPermissionVersion: 4,
+      organizationId: "organization-1",
+    });
+    const concurrent = await Promise.allSettled(Array.from({ length: 10 }, resolve));
+    expect(concurrent).toEqual(Array.from({ length: 10 }, () => ({
+      status: "fulfilled",
+      value: expect.objectContaining({ sessionId: issued.sessionId }),
+    })));
+    await service.revokeSession({ sessionId: issued.sessionId });
+    await expect(Promise.all(Array.from({ length: 10 }, resolve)))
+      .resolves.toEqual(Array.from({ length: 10 }, () => undefined));
+    const expired = await service.issueSession({
+      principalId: "principal-1",
+      organizationId: "organization-1",
+      source: "PASSWORD",
+      permissionVersion: 4,
+      expiresInSeconds: 300,
+    });
+    await dataSource.getRepository("ReserbaseAuthSession").update(
+      { sessionId: expired.sessionId },
+      { expiresAt: new Date("2000-01-01T00:00:00.000Z") },
+    );
+    await expect(service.resolveSession({ token: expired.token })).resolves.toBeUndefined();
+  });
+
   test("issues hashed sessions, enforces organization context, and revokes password sessions on reset", async () => {
     const service = createDefaultIdentityService({
       credentialProtectionKey,

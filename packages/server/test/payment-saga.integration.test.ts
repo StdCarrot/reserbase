@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 import * as core from "@reserbase/core";
 import * as typeormAdapter from "@reserbase/typeorm";
@@ -611,6 +611,29 @@ describe("payment saga", () => {
     expect(full.payload).toMatchObject({ amountMinor: 10_000, mode: "FULL" });
     await expect(runner(dataSource, provider, "payment-refund-full"))
       .resolves.toMatchObject({ claimed: 1, succeeded: 1 });
+    await expect(service.refundIntent.createFull(context, {
+      paymentIntentId,
+      idempotencyKey: "refund-full-key",
+    })).resolves.toEqual(full);
+    await expect(service.refundIntent.createFull(context, {
+      paymentIntentId: "different-payment",
+      idempotencyKey: "refund-full-key",
+    })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    const legacyFingerprint = createHash("sha256").update(JSON.stringify({
+      amountMinor: 10_000,
+      idempotencyKey: "refund-full-key",
+      mode: "FULL",
+      operationId: "refundIntent.createFull",
+      paymentIntentId,
+    })).digest("hex");
+    await dataSource.getRepository("ReserbaseIdempotencyRecord").update({
+      organizationId: context.organizationId,
+      operation: "refundIntent.createFull",
+    }, { requestFingerprint: legacyFingerprint });
+    await expect(service.refundIntent.createFull(context, {
+      paymentIntentId,
+      idempotencyKey: "refund-full-key",
+    })).resolves.toEqual(full);
     await expect(dataSource.getRepository("ReserbaseRefundIntent").find())
       .resolves.toMatchObject([
         { state: "SUCCEEDED", amountMinor: 2_500 },

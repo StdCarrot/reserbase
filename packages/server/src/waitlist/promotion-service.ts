@@ -26,12 +26,18 @@ import {
   createTypeOrmIdempotencyRepository,
   createTypeOrmOutboxRepository,
   createTypeOrmWaitlistRepository,
+  expireFixedOccurrenceHoldsInTransaction,
+  readDatabaseTime,
   retryInventoryTransaction,
   runTypeOrmBookingTransitionTransaction,
 } from "@reserbase/typeorm";
 import type { DataSource, EntityManager } from "typeorm";
 
-import { preparePublicBookingStartInput } from "../bookings/booking-service.js";
+import {
+  preparePublicBookingExtension,
+  preparePublicBookingStartInput,
+  type PublicBookingCreationPreparation,
+} from "../bookings/booking-service.js";
 import { recordMetric } from "../diagnostics/metrics.js";
 import { createIdempotencyService } from "../idempotency/idempotency-service.js";
 import { createPublicBookingCreateCommand } from "../operations/commands/booking-command.js";
@@ -192,6 +198,7 @@ function publicPayload(input: Readonly<{
 
 export function createWaitlistPromotionService(config: Readonly<{
   dataSource: DataSource;
+  preparePublicCreation?: PublicBookingCreationPreparation;
 }>): WaitlistPromotionService {
   if (
     typeof config !== "object"
@@ -231,6 +238,18 @@ export function createWaitlistPromotionService(config: Readonly<{
               const requestedTarget = "target" in input
                 ? input.target
                 : (selected as WaitlistEntry).target;
+              if (requestedTarget.kind === "FIXED_OCCURRENCE" && operationScope.principal.kind === "principal") {
+                // Reclaim before claiming a waitlist row. Expiry can itself
+                // update the row that owns the previous offer.
+                await expireFixedOccurrenceHoldsInTransaction(dataSource, manager, {
+                  organizationId: context.organizationId,
+                  serviceOfferingId: requestedTarget.serviceOfferingId,
+                  occurrenceId: requestedTarget.occurrenceId,
+                  actorPrincipalId: operationScope.principal.principalId,
+                  now: await readDatabaseTime(manager),
+                  requestId: context.requestId,
+                });
+              }
               const capacity = await availableQuantity(
                 manager,
                 context.organizationId,
@@ -294,6 +313,13 @@ export function createWaitlistPromotionService(config: Readonly<{
                 context.organizationId,
                 claim.entry.waitlistEntryId,
               );
+              const extension = await preparePublicBookingExtension({
+                prepare: config.preparePublicCreation,
+                context: customerContext,
+                manager,
+                offering: source.offering,
+                extensionData: command.extensionData,
+              });
               const prepared = preparePublicBookingStartInput(
                 customerContext,
                 command,
@@ -314,11 +340,13 @@ export function createWaitlistPromotionService(config: Readonly<{
                 manager,
               ).apply(customerContext, startBooking({
                 ...prepared,
+                externalIdentifiers: extension?.externalIdentifiers ?? prepared.externalIdentifiers,
                 holdExpiresInstant: offerExpiresAt,
                 metadata: {
                   waitlistEntryId: claim.entry.waitlistEntryId,
                 },
               }));
+              await extension?.persist(booking.bookingId);
               const completedEntry = completeWaitlistPromotion(claim.entry, {
                 completedAt,
                 offerExpiresAt,

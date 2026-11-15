@@ -231,6 +231,17 @@ describe("core OpenAPI 3.1 contract", () => {
     expect(Object.isFrozen(CORE_OPENAPI_DOCUMENT)).toBe(true);
   });
 
+  test("keeps namespaced booking extension data optional and bounded", () => {
+    const document = CORE_OPENAPI_DOCUMENT as Record<string, any>;
+    const booking = document.paths["/bookings"].post.requestBody.content["application/json"].schema;
+    expect(booking.required).not.toContain("extensionData");
+    expect(booking.properties.extensionData).toMatchObject({
+      type: "object",
+      maxProperties: 64,
+      propertyNames: { pattern: "^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$" },
+    });
+  });
+
   test("composes configured extensions without changing the core document", () => {
     const before = JSON.stringify(CORE_OPENAPI_DOCUMENT);
     const extension = defineReserbaseExtension({

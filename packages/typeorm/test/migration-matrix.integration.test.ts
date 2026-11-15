@@ -453,6 +453,8 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000019",
       "0000000000020",
       "0000000000021",
+      "0000000000022",
+      "0000000000023",
     ]
     : [
       "0000000000001",
@@ -475,6 +477,8 @@ function expectedMigrationOrdinals(dialect: MatrixDialect) {
       "0000000000019",
       "0000000000020",
       "0000000000021",
+      "0000000000022",
+      "0000000000023",
     ];
 }
 
@@ -2065,7 +2069,7 @@ describe("empty-database migration matrix", () => {
     "mysql-database",
     "mysql-prefix",
     "sqlite",
-  ])("applies, reads, and reverts the %s proof", async (dialect) => {
+  ])("applies and reads the %s proof and verifies the rollback boundary", async (dialect) => {
     const fixture = await createDatabaseFixture(fixtureDialect(dialect));
     let dataSource: DataSource | undefined;
 
@@ -2103,12 +2107,14 @@ describe("empty-database migration matrix", () => {
       await expect(repository.findOneByOrFail({ id: "proof-row" })).resolves
         .toMatchObject({ value: dialect });
 
-      for (let index = 0; index < applied.length; index += 1) {
-        await dataSource.undoLastMigration();
-      }
-
-      expect(await proofTableExists(dataSource, namespace)).toBe(false);
-      expect(await postgresSchemaExists(dataSource, namespace)).not.toBe(true);
+      await expect(dataSource.undoLastMigration()).resolves.toBeUndefined();
+      await expect(dataSource.undoLastMigration()).rejects.toThrow(
+        "Participant capacity is a forward-only migration.",
+      );
+      expect(migrationOrdinals(await namespaceMigrationNames(dataSource))).toEqual(
+        expectedMigrationOrdinals(dialect).slice(0, -1),
+      );
+      expect(await proofTableExists(dataSource, namespace)).toBe(true);
     } finally {
       try {
         if (dataSource?.isInitialized) {
@@ -2318,16 +2324,14 @@ describe("empty-database migration matrix", () => {
         expectedMigrationOrdinals(dialect),
       );
 
-      for (
-        let index = 0;
-        index < expectedMigrationOrdinals(dialect).length;
-        index += 1
-      ) {
-        await dataSource.undoLastMigration();
-      }
-
-      expect(await proofTableExists(dataSource, appliedNamespace)).toBe(false);
-      expect(await namespaceMigrationNames(dataSource)).toEqual([]);
+      await expect(dataSource.undoLastMigration()).resolves.toBeUndefined();
+      await expect(dataSource.undoLastMigration()).rejects.toThrow(
+        "Participant capacity is a forward-only migration.",
+      );
+      expect(await proofTableExists(dataSource, appliedNamespace)).toBe(true);
+      expect(migrationOrdinals(await namespaceMigrationNames(dataSource))).toEqual(
+        expectedMigrationOrdinals(dialect).slice(0, -1),
+      );
     } finally {
       try {
         if (dataSource?.isInitialized) {

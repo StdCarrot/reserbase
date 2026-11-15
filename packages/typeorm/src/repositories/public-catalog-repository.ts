@@ -35,6 +35,7 @@ import {
   type ServiceOfferingRecord,
 } from "../entities/service-offering.js";
 import { serviceEntityName } from "../entities/service.js";
+import { applyInviteOnlyOfferingAudience } from "./offering-invitations.js";
 import { runDatabaseOperation } from "./transaction.js";
 
 function requireInitialized(dataSource: DataSource): void {
@@ -318,8 +319,12 @@ export function createTypeOrmPublicCatalogRepository(
       const organizationId = organizationIdFromScope(scope);
       const bounded = boundedQuery(query);
       return runDatabaseOperation(dataSource, async () => {
-        const queryBuilder = offeringRepository().createQueryBuilder("offering")
-          .where("offering.organizationId = :organizationId", { organizationId });
+        const queryBuilder = applyInviteOnlyOfferingAudience(
+          offeringRepository().createQueryBuilder("offering")
+            .where("offering.organizationId = :organizationId", { organizationId }),
+          "offering",
+          scope.principal.kind === "principal" ? scope.principal.principalId : null,
+        );
         applyCursor(
           queryBuilder,
           "offering",
@@ -341,10 +346,12 @@ export function createTypeOrmPublicCatalogRepository(
       const organizationId = organizationIdFromScope(scope);
       const normalizedOfferingId = requireIdentifier(serviceOfferingId);
       return runDatabaseOperation(dataSource, async () => {
-        const row = await offeringRepository().findOneBy({
-          organizationId,
-          serviceOfferingId: normalizedOfferingId,
-        });
+        const row = await applyInviteOnlyOfferingAudience(
+          offeringRepository().createQueryBuilder("offering")
+            .where({ organizationId, serviceOfferingId: normalizedOfferingId }),
+          "offering",
+          scope.principal.kind === "principal" ? scope.principal.principalId : null,
+        ).getOne();
         return row === null
           ? null
           : offeringFromRow(row as ServiceOfferingRecord);

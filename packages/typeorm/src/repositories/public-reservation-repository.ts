@@ -1,3 +1,4 @@
+import { applyInviteOnlyOfferingAudience } from "./offering-invitations.js";
 import {
   calculateScheduleAvailability,
   createBooking,
@@ -405,6 +406,15 @@ export function createTypeOrmPublicScheduleAvailabilityRepository(
           ownerOrganizationId,
           requireIdentifier(input.serviceOfferingId),
         );
+        if (offering.visibility === "INVITE_ONLY" && !await applyInviteOnlyOfferingAudience(
+          manager.getRepository<ServiceOfferingRecord>(serviceOfferingEntityName)
+            .createQueryBuilder("offering")
+            .where({ organizationId: ownerOrganizationId, serviceOfferingId: offering.serviceOfferingId }),
+          "offering",
+          scope.principal.kind === "principal" ? scope.principal.principalId : null,
+        ).getExists()) {
+          throw tenantRecordNotFound();
+        }
         if (offering.inventoryMode === "FIXED_OCCURRENCE") {
           return readFixedOccurrenceAvailability(
             manager,

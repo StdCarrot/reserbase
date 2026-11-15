@@ -3660,3 +3660,185 @@ describe("atomic booking series persistence", () => {
     }
   });
 });
+
+test("persists the finite CalDAV series in the booking transaction and leaves it unchanged on rollback", async () => {
+  const { createDavRouter } = await import("@reserbase/caldav");
+  const { dataSource, activeContext } = await createFixture();
+  const plan = createPlan("series-ical-projection");
+  let interrupt = false;
+  const service = server.createBookingSeriesService({
+    dataSource,
+    calendarBasePath: "/reserbase/dav",
+    async transactionProbe() {
+      if (interrupt) throw new Error("stop before commit");
+    },
+  });
+  await service.create(activeContext, createInput(
+    plan, ["occurrence-1", "occurrence-2", "occurrence-3"],
+  ) as never);
+  const store = typeormAdapter.createTypeOrmCalendarRepository(dataSource);
+  const calendar = { principalId: "customer", organizationId: "organization-a" };
+  const firstProjection = (await store.list(calendar))[0]!;
+  expect(firstProjection.sequence).toBe(0);
+  expect(firstProjection.content).toContain("RRULE:FREQ=WEEKLY");
+  expect(firstProjection.content.match(/BEGIN:VEVENT/g)).toHaveLength(1);
+  const mutation = {
+    auditEntryId: "calendar-exclude-audit",
+    bookingSeriesId: plan.bookingSeriesId,
+    changedInstant: (await typeormAdapter.readDatabaseTime(dataSource.manager)).toISOString(),
+    idempotencyKey: "calendar-exclude-key",
+    occurrenceAuditEntryId: "calendar-override-audit",
+    overrideId: "calendar-override",
+    recurrenceId: plan.occurrences[1]!.recurrenceId,
+    replacement: null,
+  };
+  interrupt = true;
+  await expect(service.editOccurrence(activeContext, mutation)).rejects.toThrow("stop before commit");
+  expect((await store.list(calendar))[0]).toEqual(firstProjection);
+  interrupt = false;
+  await service.editOccurrence(activeContext, mutation);
+
+  const current = (await store.list(calendar))[0]!;
+  expect(current).toMatchObject({ uid: firstProjection.uid, href: firstProjection.href, sequence: 1 });
+  expect(current.etag).not.toBe(firstProjection.etag);
+  expect(current.content).toContain("EXDATE:");
+  expect((await store.changes(calendar)).changes).toEqual([
+    expect.objectContaining({ deleted: false, href: current.href, etag: current.etag, sequence: 2 }),
+  ]);
+
+  const router = createDavRouter({
+    basePath: "/reserbase/dav",
+    store,
+    async authenticate() {
+      return { ...calendar, credentialId: "credential", scopes: ["calendar:read", "calendar:write"] };
+    },
+    async rateLimit() { return true; },
+    isReadOnlyHref: (href) => href === current.href,
+    bookings: {
+      async create() { throw new Error("unexpected create"); },
+      async reschedule() { throw new Error("unexpected reschedule"); },
+      async cancel() { throw new Error("unexpected cancellation"); },
+    },
+  });
+  const url = `https://academy.example${current.href}`;
+  const response = await router.handle(new Request(url));
+  expect(response?.status).toBe(200);
+  expect(await response?.text()).toBe(current.content);
+  const rejected = await router.handle(new Request(url, {
+    method: "DELETE", headers: { "if-match": current.etag },
+  }));
+  expect(rejected?.status).toBe(403);
+  expect((await store.list(calendar))[0]).toEqual(current);
+});
+
+test("finite series expiry and every member reservation commit or roll back together", async () => {
+  const { dataSource, activeContext } = await createFixture();
+  const single = server.createBookingService({ dataSource });
+  const series = server.createBookingSeriesService({
+    dataSource, expiredHoldActorPrincipalId: "manager",
+  });
+  const plan = createPlan("series-expiry-fixture", 2);
+  async function reserve(id: string, index: number, expiring: boolean) {
+    const occurrenceId = `occurrence-${index + 1}`;
+    await single.create(activeContext, {
+      auditEntryId: `audit-${id}`,
+      booking: {
+        ...booking(plan, index, occurrenceId),
+        bookingId: id,
+        bookingSeriesId: null,
+        recurrenceId: null,
+        partySize: 2,
+        allocations: [],
+        holdExpiresInstant: expiring ? "2026-07-16T00:01:00.000Z" : null,
+      },
+      idempotencyKey: `seed-${id}`,
+    });
+  }
+  await reserve("series-target-expiring-hold", 0, true);
+  await reserve("series-target-live-booking", 1, false);
+  useFixedDatabaseTime(dataSource, "2026-07-16T00:01:00.000Z");
+
+  function createSeries(idempotencyKey: string) {
+    return series.createPublic(activeContext, {
+      serviceOfferingId: "offering-fixed",
+      firstLocalDate: "2026-07-20",
+      localStartTime: "10:00",
+      durationMinutes: 60,
+      timeZone: "UTC",
+      recurrence: {
+        frequency: "WEEKLY",
+        intervalWeeks: 1,
+        byWeekday: [1],
+        boundary: { kind: "COUNT", count: 2 },
+      },
+      exclusionRecurrenceIds: [],
+      occurrenceIds: ["occurrence-1", "occurrence-2"],
+      partySize: 2,
+      participantIds: [],
+      resourceSelections: [],
+      idempotencyKey,
+    });
+  }
+  const bookings = dataSource.getRepository("ReserbaseBooking");
+  const audit = dataSource.getRepository("ReserbaseAuditEntry");
+  const occurrences = dataSource.getRepository("ReserbaseOccurrence");
+  const tenant = { organizationId: "organization-a" };
+  await expect(createSeries("blocked-series-expiry")).rejects.toMatchObject({
+    code: "INVENTORY_CAPACITY_CONFLICT",
+  });
+  await expect(bookings.findOneByOrFail({ ...tenant, bookingId: "series-target-expiring-hold" }))
+    .resolves.toMatchObject({ status: "HOLD" });
+  await expect(audit.countBy({ ...tenant, action: "booking.hold.expired" })).resolves.toBe(0);
+  await expect(dataSource.getRepository("ReserbaseBookingSeries").countBy(tenant)).resolves.toBe(0);
+
+  await single.cancelPublic(activeContext, {
+    bookingId: "series-target-live-booking",
+    reason: null,
+    idempotencyKey: "unblock-series-expiry",
+  });
+  await expect(createSeries("accepted-series-expiry")).resolves.toMatchObject({
+    category: "CREATED",
+  });
+  await expect(bookings.findOneByOrFail({ ...tenant, bookingId: "series-target-expiring-hold" }))
+    .resolves.toMatchObject({ status: "EXPIRED" });
+  await expect(audit.findOneByOrFail({ ...tenant, action: "booking.hold.expired" }))
+    .resolves.toMatchObject({ actorPrincipalId: "manager", requestId: activeContext.requestId });
+  for (const occurrenceId of ["occurrence-1", "occurrence-2"]) {
+    await expect(occurrences.findOneByOrFail({ ...tenant, occurrenceId }))
+      .resolves.toMatchObject({ reservedQuantity: 2 });
+  }
+});
+
+test("ordinary member cancellation excludes its recurrence and makes replay a calendar no-op", async () => {
+  const { dataSource, activeContext } = await createFixture();
+  const calendarBasePath = "/reserbase/dav";
+  const series = server.createBookingSeriesService({ dataSource, calendarBasePath });
+  const bookings = server.createBookingService({ dataSource, calendarBasePath });
+  const plan = createPlan("series-ordinary-cancellation", 2);
+  const input = createInput(plan, ["occurrence-1", "occurrence-2"]) as never;
+  const created = await series.create(activeContext, input);
+  const { bookingIds } = created.payload as { bookingIds: string[] };
+  const store = typeormAdapter.createTypeOrmCalendarRepository(dataSource);
+  const calendar = { principalId: "customer", organizationId: "organization-a" };
+  const original = (await store.list(calendar))[0]!;
+  const command = { bookingId: bookingIds[0], reason: null, idempotencyKey: "ordinary-series-cancel" };
+
+  const cancelled = await bookings.cancelPublic(activeContext, command);
+  const changed = (await store.list(calendar))[0]!;
+  expect(changed.uid).toBe(original.uid);
+  expect(changed.etag).not.toBe(original.etag);
+  expect(changed.sequence).toBe(1);
+  expect(changed.content).toContain("RRULE:FREQ=WEEKLY");
+  expect(changed.content).toContain("EXDATE:20260720T100000Z");
+  await expect(bookings.cancelPublic(activeContext, command)).resolves.toEqual(cancelled);
+  expect(await store.list(calendar)).toEqual([changed]);
+
+  await bookings.cancelPublic(activeContext, {
+    bookingId: bookingIds[1], reason: null, idempotencyKey: "ordinary-series-final-cancel",
+  });
+  expect(await store.list(calendar)).toEqual([]);
+  expect(await store.changes(calendar)).toMatchObject({
+    changes: [{ deleted: true, href: original.href, sequence: 3 }],
+    token: "urn:reserbase:sync:3",
+  });
+});

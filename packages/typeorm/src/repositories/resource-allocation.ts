@@ -194,18 +194,21 @@ function scheduleAvailabilitySlot(
   return slots.get(visibleStartInstant) ?? null;
 }
 
+type EffectiveAllocationRange = Pick<AvailabilitySlot, "allocationStartInstant" | "allocationEndInstant">;
+
 type ScheduleEvaluation = Readonly<{
   scheduleFor(ownerId: string): Schedule | undefined;
   slotFor(
     ownerId: string,
     visibleStartInstant: string,
     visibleEndInstant: string,
-  ): AvailabilitySlot | null;
+  ): EffectiveAllocationRange | null;
 }>;
 
 function createScheduleEvaluation(
   catalog: AllocationCatalog,
   databaseTime: Date,
+  committedRanges?: readonly InventoryAllocationInput[],
 ): ScheduleEvaluation {
   const schedules = new Map(catalog.schedules.map((record) => [
     record.ownerId,
@@ -215,6 +218,14 @@ function createScheduleEvaluation(
     ownerId,
     JSON.stringify(schedule),
   ]));
+  const committedKey = (ownerId: string, start: string, end: string) =>
+    `${ownerId}\u0000${start}\u0000${end}`;
+  const committedSlots = committedRanges === undefined ? undefined : new Map(
+    committedRanges.filter(({ targetKind }) => targetKind === "RESOURCE").map((allocation) => [
+      committedKey(allocation.targetId, allocation.allocationStartInstant, allocation.allocationEndInstant),
+      allocation,
+    ]),
+  );
   const slots = new Map<string, AvailabilitySlot | null>();
   const slotsByDay = new Map<string, ReadonlyMap<string, AvailabilitySlot>>();
   return Object.freeze({
@@ -226,6 +237,9 @@ function createScheduleEvaluation(
       visibleStartInstant: string,
       visibleEndInstant: string,
     ) {
+      if (committedSlots !== undefined) {
+        return committedSlots.get(committedKey(ownerId, visibleStartInstant, visibleEndInstant)) ?? null;
+      }
       const key = `${scheduleFacts.get(ownerId) ?? ownerId}\u0000`
         + `${visibleStartInstant}\u0000${visibleEndInstant}`;
       if (!slots.has(key)) {
@@ -254,7 +268,7 @@ function concreteCandidateAllocation(
   requirement: ResourceRequirement,
   resourceId: string,
   timeZone: string,
-  slot?: AvailabilitySlot,
+  slot?: EffectiveAllocationRange,
 ) {
   return createInventoryAllocationInputs([{
     ...template,
@@ -311,6 +325,7 @@ function storedRequirement(
       : record.targetResourcePoolId as string,
     resourceCount: record.resourceCount,
     capacityUnitsPerResource: record.capacityUnitsPerResource,
+    capacityUnitBasis: record.capacityUnitBasis,
     customerSelectionAllowed: record.customerSelectionAllowed,
     deferredPoolCapacity: record.deferredPoolCapacity,
     eligibleResourceIds: Object.freeze(eligibilityRecords.flatMap(
@@ -320,6 +335,22 @@ function storedRequirement(
           : []
       ),
     ).sort(compareText)),
+  });
+}
+
+function requirementsForParty(
+  requirements: readonly ResourceRequirement[],
+  partySize: number,
+): readonly ResourceRequirement[] {
+  return requirements.map((requirement) => {
+    if (requirement.capacityUnitBasis !== "PER_PARTICIPANT") return requirement;
+    const units = requirement.capacityUnitsPerResource * partySize;
+    if (!Number.isSafeInteger(units) || units < 1) throw inventoryCapacityConflict();
+    return createResourceRequirement({
+      ...requirement,
+      capacityUnitsPerResource: units,
+      capacityUnitBasis: "PER_BOOKING",
+    });
   });
 }
 
@@ -685,6 +716,7 @@ function allocationBaseFingerprint(
       targetId: requirement.targetId,
       resourceCount: requirement.resourceCount,
       capacityUnitsPerResource: requirement.capacityUnitsPerResource,
+      capacityUnitBasis: requirement.capacityUnitBasis ?? "PER_BOOKING",
       customerSelectionAllowed: requirement.customerSelectionAllowed,
       deferredPoolCapacity: requirement.deferredPoolCapacity,
       eligibleResourceIds: [...requirement.eligibleResourceIds],
@@ -1278,6 +1310,7 @@ export async function planConfiguredResourceAllocations(
   databaseTime: Date,
   preflight: ConfiguredAllocationPreflight,
   options: Readonly<{
+    partySize?: number;
     priorProposedAllocations?: readonly InventoryAllocationInput[];
   }> = {},
 ): Promise<ConfiguredAllocationPlan> {
@@ -1353,14 +1386,15 @@ export async function planConfiguredResourceAllocations(
       unmetRequirementIds: Object.freeze([]),
     });
   }
-  const requests = allocationRequests(configuration.requirements, templates);
+  const requirements = requirementsForParty(configuration.requirements, options.partySize ?? 1);
+  const requests = allocationRequests(requirements, templates);
   const candidates = configuration.assignmentPolicy.assignmentPolicy
       === "ASSIGN_AT_HOLD"
     ? await allocationCandidates(
         organizationId,
         scopeNodeId,
         catalog,
-        configuration.requirements,
+        requirements,
         requests,
         templates,
         scheduleEvaluation,
@@ -1376,7 +1410,7 @@ export async function planConfiguredResourceAllocations(
       serviceOfferingId,
       scopeNodeId,
       assignmentPolicy: configuration.assignmentPolicy,
-      requirements: configuration.requirements,
+      requirements,
       candidates,
       requests,
     });
@@ -1456,7 +1490,9 @@ export async function planConfiguredTransitionResourceAllocations(
   options: Readonly<{
     allowOperationalSelection: boolean;
     excludedBookingIds?: readonly string[];
+    partySize?: number;
     phase: "CREATE" | "CONCRETE";
+    useCommittedRanges?: boolean;
     priorProposedAllocations?: readonly InventoryAllocationInput[];
   }>,
 ): Promise<ConfiguredTransitionAllocationPlan> {
@@ -1472,14 +1508,16 @@ export async function planConfiguredTransitionResourceAllocations(
     configuration,
     true,
   );
-  requireConfiguredTemplateRanges(
-    configuration,
-    templates,
-    visibleStartInstant,
-    visibleEndInstant,
-    visibleTimeZone,
-    exactVisibleRange,
-  );
+  if (!options.useCommittedRanges) {
+    requireConfiguredTemplateRanges(
+      configuration,
+      templates,
+      visibleStartInstant,
+      visibleEndInstant,
+      visibleTimeZone,
+      exactVisibleRange,
+    );
+  }
   if (configuration === null) {
     return Object.freeze({
       allocations: templates,
@@ -1504,7 +1542,11 @@ export async function planConfiguredTransitionResourceAllocations(
   ) {
     throw resourceAssignmentConflict();
   }
-  const scheduleEvaluation = createScheduleEvaluation(catalog, databaseTime);
+  const scheduleEvaluation = createScheduleEvaluation(
+    catalog,
+    databaseTime,
+    options.useCommittedRanges ? templates : undefined,
+  );
   const selectsConcrete = options.phase === "CONCRETE"
     || configuration.assignmentPolicy.assignmentPolicy === "ASSIGN_AT_HOLD";
   const guardKeys = configuredGuardKeys(
@@ -1516,9 +1558,10 @@ export async function planConfiguredTransitionResourceAllocations(
     scheduleEvaluation,
     selectsConcrete,
   );
-  const requests = allocationRequests(configuration.requirements, templates);
+  const requirements = requirementsForParty(configuration.requirements, options.partySize ?? 1);
+  const requests = allocationRequests(requirements, templates);
   const planningRequirements = options.allowOperationalSelection
-    ? Object.freeze(configuration.requirements.map((configuredRequirement) => (
+    ? Object.freeze(requirements.map((configuredRequirement) => (
         configuredRequirement.customerSelectionAllowed
           ? configuredRequirement
           : createResourceRequirement({
@@ -1526,7 +1569,7 @@ export async function planConfiguredTransitionResourceAllocations(
               customerSelectionAllowed: true,
             })
       )))
-    : configuration.requirements;
+    : requirements;
   const planningPolicy = options.phase === "CREATE"
     ? configuration.assignmentPolicy
     : createOfferingAssignmentPolicy({

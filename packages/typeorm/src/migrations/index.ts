@@ -1,8 +1,10 @@
+import { createOfferingInvitationsMigration } from "./offering-invitations.js";
 import {
   validateDatabaseNamespace,
   type DatabaseNamespace,
 } from "../namespace.js";
 import type { MigrationConstructor } from "./migration-constructor.js";
+import { createParticipantCapacityMigration } from "./participant-capacity.js";
 import { createMysqlCompatibilityProofMigration } from "./mysql/0000000000001-compatibility-proof.js";
 import { createMysqlTenancyCatalogMigration } from "./mysql/0000000000003-tenancy-catalog.js";
 import { createMysqlAuditIdempotencyMigration } from "./mysql/0000000000004-audit-idempotency.js";
@@ -139,6 +141,10 @@ export function createReserbaseMigrations(
           createSqlitePaymentsMigration(validatedNamespace),
         ];
 
+  migrations.push(
+    createParticipantCapacityMigration(validatedNamespace),
+    createOfferingInvitationsMigration(validatedNamespace),
+  );
   Object.freeze(migrations);
   return migrations;
 }

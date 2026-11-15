@@ -5,6 +5,7 @@ import type {
   PaymentProvider,
   WebhookSecretStore,
 } from "@reserbase/core";
+import type { PublicBookingCreationPreparation } from "../bookings/booking-service.js";
 import {
   createNodeWebhookHttpTransport,
   createWebhookHandler,
@@ -110,6 +111,7 @@ export function createReferenceDeliveryComposition(config: Readonly<{
   credentialProtectionKey: Uint8Array;
   dataSource: DataSource;
   initializeDataSource(): Promise<DataSource>;
+  preparePublicCreation?: PublicBookingCreationPreparation;
   webhookSecrets: WebhookSecretStore;
 }>): ReferenceDeliveryComposition {
   if (
@@ -179,6 +181,7 @@ export function createReferenceDeliveryComposition(config: Readonly<{
       createWaitlistPromotionJob({
         actorPrincipalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
         dataSource,
+        preparePublicCreation: config.preparePublicCreation,
       }),
     ]);
     const callbackIngress = createPaymentProviderCallbackIngress({

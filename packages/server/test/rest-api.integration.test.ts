@@ -192,6 +192,7 @@ describe("versioned REST API", () => {
           targetKind: "RESOURCE",
           targetId: "room-one",
         }],
+        extensionData: { "visitor-log": { reference: "visit-one" } },
       },
       {
         "idempotency-key": "booking-key",
@@ -211,6 +212,7 @@ describe("versioned REST API", () => {
       arguments: [expect.objectContaining({
         idempotencyKey: "booking-key",
         serviceOfferingId: "offering-one",
+        extensionData: { "visitor-log": { reference: "visit-one" } },
       })],
     });
   });

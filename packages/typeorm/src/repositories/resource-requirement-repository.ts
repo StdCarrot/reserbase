@@ -49,7 +49,7 @@ function compareText(left: string, right: string) {
 function requirementRecord(
   requirement: ResourceRequirement,
 ): ResourceRequirementRecord {
-  return Object.freeze({
+  return {
     organizationId: requirement.organizationId,
     resourceRequirementId: requirement.resourceRequirementId,
     serviceOfferingId: requirement.serviceOfferingId,
@@ -62,10 +62,11 @@ function requirementRecord(
       : null,
     resourceCount: requirement.resourceCount,
     capacityUnitsPerResource: requirement.capacityUnitsPerResource,
+    capacityUnitBasis: requirement.capacityUnitBasis ?? "PER_BOOKING",
     customerSelectionAllowed: requirement.customerSelectionAllowed,
     deferredPoolCapacity: requirement.deferredPoolCapacity,
     state: "ACTIVE",
-  });
+  };
 }
 
 function requirementValue(
@@ -82,6 +83,7 @@ function requirementValue(
       : record.targetResourcePoolId as string,
     resourceCount: record.resourceCount,
     capacityUnitsPerResource: record.capacityUnitsPerResource,
+    capacityUnitBasis: record.capacityUnitBasis,
     customerSelectionAllowed: record.customerSelectionAllowed,
     deferredPoolCapacity: record.deferredPoolCapacity,
     eligibleResourceIds,

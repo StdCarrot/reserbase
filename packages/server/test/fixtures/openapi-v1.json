@@ -4650,6 +4650,14 @@
                     "type": "array",
                     "maxItems": 366,
                     "items": {}
+                  },
+                  "extensionData": {
+                    "type": "object",
+                    "description": "Bounded host-defined booking data keyed by registered extension names.",
+                    "maxProperties": 64,
+                    "propertyNames": {
+                      "pattern": "^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$"
+                    }
                   }
                 },
                 "required": [
@@ -4696,12 +4704,15 @@
           "VALIDATION_FAILED",
           "IDEMPOTENCY_CONFLICT",
           "IDEMPOTENCY_IN_PROGRESS",
+          "BOOKING_EXTENSION_UNSUPPORTED",
+          "EXTENSION_VALIDATION_TIMEOUT",
           "POLICY_VALUE_UNRESOLVED",
           "SCHEDULE_NOT_AVAILABLE",
           "INVENTORY_CAPACITY_CONFLICT",
           "INVENTORY_CONTENTION",
           "RESOURCE_ASSIGNMENT_CONFLICT",
-          "OCCURRENCE_NOT_ELIGIBLE"
+          "OCCURRENCE_NOT_ELIGIBLE",
+          "OCCURRENCE_INTERVAL_CONFLICT"
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
@@ -5401,6 +5412,7 @@
           "INVENTORY_CONTENTION",
           "RESOURCE_ASSIGNMENT_CONFLICT",
           "OCCURRENCE_NOT_ELIGIBLE",
+          "OCCURRENCE_INTERVAL_CONFLICT",
           "OCCURRENCE_INVENTORY_ALREADY_RELEASED",
           "OCCURRENCE_INVENTORY_RELEASE_CONFLICT"
         ],

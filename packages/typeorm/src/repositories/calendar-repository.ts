@@ -1,11 +1,22 @@
 import { createHash } from "node:crypto";
 
 import {
+  In,
   MoreThan,
   type DataSource,
   type EntityManager,
 } from "typeorm";
 
+import { bookingEntityName, type BookingRecord } from "../entities/booking.js";
+import {
+  bookingSeriesEntityName,
+  type BookingSeriesRecord,
+} from "../entities/booking-series.js";
+import {
+  bookingOccurrenceOverrideEntityName,
+  type BookingOccurrenceOverrideRecord,
+} from "../entities/booking-occurrence-override.js";
+import { principalEntityName } from "../entities/principal.js";
 import {
   calendarObjectEntityName,
   type CalendarObjectRecord,
@@ -18,6 +29,7 @@ import {
   isTransientInventoryError,
 } from "./inventory-retry.js";
 import {
+  requireActiveTransactionManager,
   runInTransaction,
   runSqliteImmediateTransaction,
 } from "./transaction.js";
@@ -280,6 +292,9 @@ async function nextSequence(
   ).findOne({
     where: context,
     order: { sequence: "DESC" },
+    ...(manager.dataSource.options.type === "better-sqlite3"
+      ? {}
+      : { lock: { mode: "pessimistic_write" as const } }),
   });
   const sequence = (latest?.sequence ?? 0) + 1;
   if (!Number.isSafeInteger(sequence)) {
@@ -292,6 +307,15 @@ async function appendChange(
   manager: EntityManager,
   input: Omit<CalendarSyncChangeRecord, "changedAt" | "sequence">,
 ) {
+  if (manager.dataSource.options.type !== "better-sqlite3") {
+    // Lock one existing row even when this calendar has no sync history.
+    // The sync sequence belongs to the collection, not its individual object.
+    await manager.getRepository(principalEntityName)
+      .createQueryBuilder("principal")
+      .where({ principalId: input.principalId })
+      .setLock("pessimistic_write")
+      .getOne();
+  }
   await manager.getRepository<CalendarSyncChangeRecord>(
     calendarSyncChangeEntityName,
   ).insert({
@@ -304,7 +328,41 @@ async function appendChange(
   });
 }
 
-export function createTypeOrmCalendarRepository(dataSource: DataSource) {
+export async function readTypeOrmCalendarSeriesProjection(
+  dataSource: DataSource,
+  manager: EntityManager,
+  input: Readonly<{ organizationId: string; bookingSeriesId: string }>,
+) {
+  const active = requireActiveTransactionManager(dataSource, manager);
+  const identity = {
+    organizationId: identifier(input.organizationId, "Organization identifier"),
+    bookingSeriesId: identifier(input.bookingSeriesId, "Booking series identifier"),
+  };
+  const series = await active.getRepository<BookingSeriesRecord>(bookingSeriesEntityName)
+    .findOneBy(identity);
+  if (series === null) return null;
+  const members = await active.getRepository<BookingRecord>(bookingEntityName).find({
+    where: { ...identity, status: In(["HOLD", "PENDING", "CONFIRMED", "COMPLETED", "NO_SHOW"]) },
+    order: { recurrenceId: "ASC", bookingId: "ASC" },
+  });
+  const overrides = await active.getRepository<BookingOccurrenceOverrideRecord>(
+    bookingOccurrenceOverrideEntityName,
+  ).findBy(identity);
+  const inactive = await active.getRepository<BookingRecord>(bookingEntityName).find({
+    where: { ...identity, status: In(["CANCELLED", "REJECTED", "EXPIRED"]) },
+    select: { recurrenceId: true, updatedAt: true },
+  });
+  const memberRecurrences = new Set(members.map(({ recurrenceId }) => recurrenceId));
+  const excludedMembers = inactive.filter(({ recurrenceId }) => (
+    recurrenceId !== null && !memberRecurrences.has(recurrenceId)
+  ));
+  return { series, members, overrides, excludedMembers };
+}
+
+export function createTypeOrmCalendarRepository(
+  dataSource: DataSource,
+  activeManager?: EntityManager,
+) {
   if (
     typeof dataSource !== "object"
     || dataSource === null
@@ -312,6 +370,15 @@ export function createTypeOrmCalendarRepository(dataSource: DataSource) {
   ) {
     throw new TypeError("The supplied DataSource is invalid.");
   }
+
+  const readManager = activeManager === undefined
+    ? dataSource.manager
+    : requireActiveTransactionManager(dataSource, activeManager);
+  const write = <T>(operation: (manager: EntityManager) => Promise<T>) => (
+    activeManager === undefined
+      ? retryWrite(() => transaction(dataSource, operation))
+      : operation(readManager)
+  );
 
   return Object.freeze({
     async withObjectLock<T>(
@@ -353,7 +420,7 @@ export function createTypeOrmCalendarRepository(dataSource: DataSource) {
         ),
         principalId: identifier(input.principalId, "Principal identifier"),
       };
-      return objectCopy(await dataSource.getRepository<CalendarObjectRecord>(
+      return objectCopy(await readManager.getRepository<CalendarObjectRecord>(
         calendarObjectEntityName,
       ).findOneBy(identity));
     },
@@ -362,7 +429,7 @@ export function createTypeOrmCalendarRepository(dataSource: DataSource) {
       organizationId: string;
       principalId: string;
     }>) {
-      const values = await dataSource.getRepository<CalendarObjectRecord>(
+      const values = await readManager.getRepository<CalendarObjectRecord>(
         calendarObjectEntityName,
       ).find({
         where: {
@@ -386,7 +453,7 @@ export function createTypeOrmCalendarRepository(dataSource: DataSource) {
     }>) {
       const expectedEtag = etag(input.expectedEtag, true);
       const object = storedObject(input.object);
-      return retryWrite(() => transaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const repository = manager.getRepository<CalendarObjectRecord>(
           calendarObjectEntityName,
         );
@@ -413,7 +480,7 @@ export function createTypeOrmCalendarRepository(dataSource: DataSource) {
           principalId: object.principalId,
         });
         return object;
-      }));
+      });
     },
 
     async delete(input: Readonly<{
@@ -431,7 +498,7 @@ export function createTypeOrmCalendarRepository(dataSource: DataSource) {
         ),
         principalId: identifier(input.principalId, "Principal identifier"),
       };
-      return retryWrite(() => transaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const result = await manager.getRepository<CalendarObjectRecord>(
           calendarObjectEntityName,
         ).delete(identity);
@@ -444,7 +511,7 @@ export function createTypeOrmCalendarRepository(dataSource: DataSource) {
           principalId: identity.principalId,
         });
         return true;
-      }));
+      });
     },
 
     async changes(input: Readonly<{
@@ -460,7 +527,7 @@ export function createTypeOrmCalendarRepository(dataSource: DataSource) {
         principalId: identifier(input.principalId, "Principal identifier"),
       };
       const since = parseSyncToken(input.since);
-      const repository = dataSource.getRepository<CalendarSyncChangeRecord>(
+      const repository = readManager.getRepository<CalendarSyncChangeRecord>(
         calendarSyncChangeEntityName,
       );
       const latest = await repository.findOne({
