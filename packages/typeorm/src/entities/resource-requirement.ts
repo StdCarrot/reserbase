@@ -166,6 +166,15 @@ export function createResourceRequirementEntity(namespace: DatabaseNamespace) {
       columns: ["organizationId", "serviceOfferingId", "resourceRequirementId"],
     }],
     checks: [
+      // Migration 22 leaves PostgreSQL to name its inline column check.
+      ...(namespace.dialect === "postgres" ? [{
+        name: "resource_requirement_capacity_unit_basis_check",
+        expression: enumCheckExpression(
+          namespace,
+          "capacity_unit_basis",
+          ["PER_BOOKING", "PER_PARTICIPANT"],
+        ),
+      }] : []),
       {
         name: tenancySchemaObjectName(namespace, "ck_requirement_target_kind"),
         expression: enumCheckExpression(
