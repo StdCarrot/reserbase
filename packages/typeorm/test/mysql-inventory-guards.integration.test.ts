@@ -7,6 +7,16 @@ import { expect, test } from "vitest";
 import { createDatabaseNamespace, createReserbaseDataSourceConfiguration } from "../src/index.js";
 import { lockMysqlInventoryGuards } from "../src/repositories/mysql-inventory-guards.js";
 
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<void>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 test.runIf(process.env.RESERBASE_MYSQL_PORT !== undefined).each(["prefix", "database"] as const)(
   "acquires an exclusive canonical MySQL guard without duplicate-key upgrades in %s mode",
   async (mode) => {
@@ -36,8 +46,8 @@ test.runIf(process.env.RESERBASE_MYSQL_PORT !== undefined).each(["prefix", "data
         const target = guard(existing ? "hot-existing" : "hot-new");
         const ordered = [target, guard(target.targetId, "2032-01-03")];
         if (existing) await guards.insert(ordered);
-        const hotAcquired = Promise.withResolvers<void>();
-        const release = Promise.withResolvers<void>();
+        const hotAcquired = deferred();
+        const release = deferred();
         const peerConnections = new Set<number>();
         let entered = 0;
         const first = source.transaction("READ COMMITTED", async (manager) => {
@@ -54,7 +64,7 @@ test.runIf(process.env.RESERBASE_MYSQL_PORT !== undefined).each(["prefix", "data
         let independentWrite: Promise<boolean> | undefined;
         try {
           await Promise.race([hotAcquired.promise, first]);
-          const peersStarted = Promise.withResolvers<void>();
+          const peersStarted = deferred();
           for (let index = 0; index < 9; index += 1) {
             peers.push(source.transaction("READ COMMITTED", async (manager) => {
               const [{ id }] = await manager.query("SELECT CONNECTION_ID() AS id") as { id: number }[];

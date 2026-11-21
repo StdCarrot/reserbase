@@ -213,3 +213,13 @@ export {
 } from "./release/contention.js";
 export { commonContentionCases } from "./release/contention-cases.js";
 export { inspectContentionDatabase } from "./release/contention-database.js";
+export {
+  RELEASE_DATABASE_PHASES,
+  RELEASE_DATABASE_TARGETS,
+  runDatabaseMatrix,
+  validateHistoricalRepresentativeReceipt,
+  type DatabaseMatrixEvidence,
+  type ReleaseDatabasePhase,
+  type ReleaseDatabaseTarget,
+  type RunDatabaseMatrixOptions,
+} from "./release/database-matrix.js";

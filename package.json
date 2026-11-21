@@ -30,6 +30,7 @@
     "typecheck": "pnpm --recursive --if-present run typecheck",
     "typecheck:verification": "pnpm --recursive --workspace-concurrency=1 --if-present run typecheck",
     "verify:representative": "node scripts/verify-representative-scenarios.mjs",
+    "verify:database-release": "node scripts/verify-database-release.mjs",
     "check:boundaries": "node scripts/check-package-boundaries.mjs",
     "verify": "pnpm build:verification && pnpm typecheck:verification && pnpm test:verification && pnpm check:boundaries",
     "verify:stage-2-1": "node scripts/verify-stage-2-1.mjs",

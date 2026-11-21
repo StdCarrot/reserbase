@@ -71,11 +71,18 @@ async function hostObservation(host: string): Promise<Stage21HostObservation> {
   const browserFile = browserCommand.includes("representative-flows.browser.ts")
     ? "representative-flows.browser.ts"
     : "host-smoke.browser.ts";
+  const sharedBrowserCommand = "node ../../scripts/verify-representative-scenarios.mjs"
+    + ` --implementation ${host} --target postgres --surface browser`;
+  const browserScript = browserCommand === sharedBrowserCommand
+    ? await exists("scripts/verify-representative-scenarios.mjs")
+      && (await source(`examples/${host}/test/release-scenarios.ts`))
+        .includes('surface: "browser"')
+    : !browserCommand.includes("agent-browser")
+      && browserCommand.includes(browserFile)
+      && await exists(`examples/${host}/test/browser/${browserFile}`);
   return Object.freeze({
     apiShim: await exists(`examples/${host}/app/api/reserbase/[[...path]]/route.ts`),
-    browserScript: !browserCommand.includes("agent-browser")
-      && browserCommand.includes(browserFile)
-      && await exists(`examples/${host}/test/browser/${browserFile}`),
+    browserScript,
     buildScript: manifest.scripts?.build === "next build",
     page: await exists(`examples/${host}/app/page.tsx`),
     startScript: manifest.scripts?.start === "next start",

@@ -26,9 +26,10 @@ if (
   selectedDialect !== undefined
   && selectedDialect !== "postgres"
   && selectedDialect !== "mysql"
+  && selectedDialect !== "sqlite"
 ) {
   throw new TypeError(
-    "RESERBASE_STAGE5_REFERENCE_DIALECT must be postgres or mysql.",
+    "RESERBASE_STAGE5_REFERENCE_DIALECT must be postgres, mysql, or sqlite.",
   );
 }
 
@@ -43,16 +44,23 @@ liveDescribe("reference delivery service authority on live dialects", () => {
           dialect,
           schema: "reference_delivery_concurrency",
         })
-      : createDatabaseNamespace({ dialect, tablePrefix: "rdc_" });
+      : dialect === "mysql"
+        && process.env.RESERBASE_STAGE6_MYSQL_NAMESPACE_STRATEGY === "database"
+        ? createDatabaseNamespace({ dialect, database: fixture.namespaceDatabaseName })
+        : createDatabaseNamespace({ dialect, tablePrefix: "rdc_" });
     const configuration = createReserbaseDataSourceConfiguration(namespace);
     let first: DataSource | undefined;
     let second: DataSource | undefined;
     try {
       first = fixture.createDataSource(configuration);
-      second = fixture.createDataSource(configuration);
       await first.initialize();
       await first.runMigrations();
-      await second.initialize();
+      if (dialect === "sqlite") {
+        second = first;
+      } else {
+        second = fixture.createDataSource(configuration);
+        await second.initialize();
+      }
       const systemAdministratorId = "reference-live-delivery-system-admin";
       const firstOrganizationId = "reference-live-delivery-organization-a";
       const secondOrganizationId = "reference-live-delivery-organization-b";
@@ -223,7 +231,7 @@ liveDescribe("reference delivery service authority on live dialects", () => {
       await expect(createTypeOrmSystemAuditRepository(first).list({ limit: 100 }))
         .resolves.toHaveLength(3);
     } finally {
-      if (second?.isInitialized) await second.destroy();
+      if (second !== first && second?.isInitialized) await second.destroy();
       if (first?.isInitialized) await first.destroy();
       await fixture.dispose();
     }

@@ -1,4 +1,5 @@
 import * as core from "@reserbase/core";
+import { createDatabaseFixture } from "@reserbase/testing";
 import * as typeormAdapter from "@reserbase/typeorm";
 import { DataSource } from "typeorm";
 import { afterEach, describe, expect, test } from "vitest";
@@ -10,13 +11,29 @@ import {
   createPublicMutationExecutor,
 } from "../src/index.js";
 
-const openDataSources = new Set<DataSource>();
+const openDataSources = new Map<DataSource, (() => Promise<void>) | undefined>();
+const databaseTier = process.env.RESERBASE_STAGE6_DELIVERY_ADMIN_TIER;
+
+if (
+  databaseTier !== undefined
+  && databaseTier !== "postgres-schema"
+  && databaseTier !== "mysql-database"
+  && databaseTier !== "mysql-prefix"
+  && databaseTier !== "sqlite-prefix"
+) {
+  throw new TypeError("Unknown delivery administration database tier.");
+}
 
 afterEach(async () => {
-  for (const dataSource of openDataSources) {
-    if (dataSource.isInitialized) await dataSource.destroy();
-  }
+  const sources = [...openDataSources];
   openDataSources.clear();
+  await Promise.all(sources.map(async ([dataSource, dispose]) => {
+    try {
+      if (dataSource.isInitialized) await dataSource.destroy();
+    } finally {
+      await dispose?.();
+    }
+  }));
 });
 
 function context(organizationId: string) {
@@ -31,20 +48,25 @@ function context(organizationId: string) {
 }
 
 async function fixture() {
-  const namespace = typeormAdapter.createDatabaseNamespace({
-    dialect: "sqlite",
-    tablePrefix: "delivery_admin_",
-  });
-  const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(
-    namespace,
-  );
-  const dataSource = new DataSource({
+  const database = databaseTier === undefined || databaseTier === "sqlite-prefix"
+    ? undefined
+    : await createDatabaseFixture(databaseTier === "postgres-schema" ? "postgres" : "mysql");
+  const namespace = databaseTier === "postgres-schema"
+    ? typeormAdapter.createDatabaseNamespace({ dialect: "postgres", schema: "delivery_admin" })
+    : databaseTier === "mysql-database"
+      ? typeormAdapter.createDatabaseNamespace({ dialect: "mysql", database: database!.namespaceDatabaseName })
+      : typeormAdapter.createDatabaseNamespace({
+          dialect: databaseTier === "mysql-prefix" ? "mysql" : "sqlite",
+          tablePrefix: "delivery_admin_",
+        });
+  const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(namespace);
+  const dataSource = database?.createDataSource(configuration) ?? new DataSource({
     type: "better-sqlite3",
     database: ":memory:",
     entities: [...configuration.entities],
     migrations: [...configuration.migrations],
   });
-  openDataSources.add(dataSource);
+  openDataSources.set(dataSource, database?.dispose);
   await dataSource.initialize();
   await dataSource.runMigrations();
   const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(dataSource);

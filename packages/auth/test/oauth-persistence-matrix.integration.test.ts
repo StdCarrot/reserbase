@@ -35,7 +35,9 @@ describe("OAuth persistence matrix", () => {
       : dialect === "mysql"
         ? createDatabaseNamespace({
             dialect: "mysql",
-            tablePrefix: "oauth_matrix_",
+            ...(process.env.RESERBASE_STAGE6_MYSQL_NAMESPACE_STRATEGY === "database"
+              ? { database: fixture.namespaceDatabaseName }
+              : { tablePrefix: "oauth_matrix_" }),
           })
         : createDatabaseNamespace({
             dialect: "sqlite",

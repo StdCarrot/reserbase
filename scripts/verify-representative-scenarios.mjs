@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { access, appendFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { access, appendFile, lstat, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { setTimeout } from "node:timers/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { createServer } from "vite";
@@ -21,7 +22,7 @@ function output(command, args, env = runEnvironment) {
   }).trim();
 }
 
-function command(command, args, env = runEnvironment) {
+export function command(command, args, env = runEnvironment) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: root, env, stdio: "inherit" });
     child.once("error", reject);
@@ -32,18 +33,26 @@ function command(command, args, env = runEnvironment) {
   });
 }
 
-async function archiveSource() {
+export async function archiveSource(snapshot) {
   const commit = output("git", ["rev-parse", "HEAD"]);
   const paths = [...new Set(output("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
     .split("\0").filter(Boolean))].sort();
   const hash = createHash("sha256").update(commit + "\0");
   for (const path of paths) {
     hash.update(path + "\0");
-    const content = await readFile(join(root, path)).catch((error) => {
+    const sourcePath = join(root, path);
+    const content = await readFile(sourcePath).catch((error) => {
       if (error?.code === "ENOENT") return undefined;
       throw error;
     });
     hash.update(content === undefined ? "missing\0" : createHash("sha256").update(content).digest("hex") + "\0");
+    if (snapshot !== undefined && content !== undefined) {
+      const info = await lstat(sourcePath);
+      if (!info.isFile()) throw new Error(`Unsupported release source entry ${path}`);
+      const destination = join(snapshot, path);
+      await mkdir(dirname(destination), { recursive: true });
+      await writeFile(destination, content, { mode: info.mode & 0o777, flag: "wx" });
+    }
   }
   return { commit, digest: hash.digest("hex") };
 }
@@ -83,9 +92,9 @@ async function waitForDatabase(compose, service, env) {
   throw new Error(`Compatibility ${service} did not become ready on TCP`);
 }
 
-async function withDatabases(targets, observe, run) {
+export async function withDatabases(targets, observe, run) {
   const services = targets.filter((target) => target !== "sqlite");
-  if (services.length === 0) return run();
+  if (services.length === 0) return run({ environment: { ...runEnvironment } });
   const project = `reserbase-release-${randomBytes(8).toString("hex")}`;
   const compose = ["compose", "--file", composeFile, "--project-name", project];
   const env = {
@@ -96,7 +105,9 @@ async function withDatabases(targets, observe, run) {
     RESERBASE_MYSQL_MEMORY_LIMIT: "512m",
   };
   const resourcePorts = [];
+  const containers = {};
   let failure;
+  let result;
   await observe({ project, services, state: "starting" });
   try {
     await command("docker", [...compose, "up", "--detach", ...services], env);
@@ -117,10 +128,16 @@ async function withDatabases(targets, observe, run) {
       delete runEnvironment[`${prefix}_PASSWORD`];
       resourcePorts.push(port);
       await waitForDatabase(compose, service, env);
+      containers[service] = output("docker", [...compose, "ps", "--quiet", service], env);
       const version = output("docker", [...compose, "exec", "-T", service, service === "postgres" ? "postgres" : "mysqld", "--version"], env);
       await observe({ project, service, port, version, state: "ready" });
     }
-    await run();
+    result = await run({
+      environment: { ...runEnvironment },
+      databaseNetwork: `${project}_default`,
+      postgresContainer: containers.postgres,
+      mysqlContainer: containers.mysql,
+    });
   } catch (error) {
     failure = error;
   }
@@ -151,6 +168,7 @@ async function withDatabases(targets, observe, run) {
     throw new AggregateError(failure === undefined ? cleanupFailures : [failure, ...cleanupFailures], "Compatibility database cleanup failed");
   }
   if (failure !== undefined) throw failure;
+  return result;
 }
 
 async function main() {
@@ -314,9 +332,11 @@ finally { database.close(); }`,
   }
 }
 
-main().catch((error) => {
-  // Evidence excludes potentially credential-bearing errors from test adapters.
-  process.stderr.write(`${error instanceof Error ? error.message : "Release verification failed"}\n`);
-  if (process.env.RESERBASE_RELEASE_DEBUG === "1") console.error(error);
-  process.exitCode = 1;
-});
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    // Evidence excludes potentially credential-bearing errors from test adapters.
+    process.stderr.write(`${error instanceof Error ? error.message : "Release verification failed"}\n`);
+    if (process.env.RESERBASE_RELEASE_DEBUG === "1") console.error(error);
+    process.exitCode = 1;
+  });
+}

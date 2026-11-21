@@ -1,4 +1,5 @@
 import * as core from "@reserbase/core";
+import { createDatabaseFixture } from "@reserbase/testing";
 import { DataSource } from "typeorm";
 import { afterEach, describe, expect, test } from "vitest";
 
@@ -115,7 +116,6 @@ async function fixture() {
   return {
     dataSource,
     scope: core.createOrganizationOperationScope(trusted),
-    tablePrefix,
   };
 }
 
@@ -130,20 +130,55 @@ const paymentInput = Object.freeze({
 
 describe("payment repository", () => {
   test("migration 21 creates and reverses exactly payment and refund intent tables", async () => {
-    const { dataSource, tablePrefix } = await fixture();
-    const rows = await dataSource.query(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?) ORDER BY name",
-      [`${tablePrefix}payment_intent`, `${tablePrefix}refund_intent`],
-    ) as Array<{ name: string }>;
-    expect(rows.map(({ name }) => name)).toEqual([
-      `${tablePrefix}payment_intent`,
-      `${tablePrefix}refund_intent`,
-    ]);
-    await dataSource.undoLastMigration();
-    await expect(dataSource.query(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?) ORDER BY name",
-      [`${tablePrefix}payment_intent`, `${tablePrefix}refund_intent`],
-    )).resolves.toEqual([]);
+    const tablePrefix = "payment_";
+    const namespace = createDatabaseNamespace({ dialect: "sqlite", tablePrefix });
+    const configuration = createReserbaseDataSourceConfiguration(namespace);
+    const paymentMigrationIndex = configuration.migrations.findIndex(
+      (Migration) => new Migration().name?.endsWith("_0000000000021"),
+    );
+    expect(paymentMigrationIndex).toBeGreaterThan(0);
+    const database = await createDatabaseFixture("sqlite");
+    let dataSource: DataSource | undefined;
+    const tableNames = async (source: DataSource) => {
+      const rows = await source.query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+      ) as Array<{ name: string }>;
+      return rows.map(({ name }) => name);
+    };
+
+    try {
+      dataSource = database.createDataSource({
+        ...configuration,
+        migrations: configuration.migrations.slice(0, paymentMigrationIndex),
+      });
+      await dataSource.initialize();
+      const prerequisiteMigrations = await dataSource.runMigrations();
+      expect(prerequisiteMigrations.at(-1)?.name).toMatch(/_0000000000020$/u);
+      const before = await tableNames(dataSource);
+      await dataSource.destroy();
+
+      dataSource = database.createDataSource({
+        ...configuration,
+        migrations: configuration.migrations.slice(0, paymentMigrationIndex + 1),
+      });
+      await dataSource.initialize();
+      const applied = await dataSource.runMigrations();
+      expect(applied.map(({ name }) => name.slice(-13))).toEqual(["0000000000021"]);
+      const after = await tableNames(dataSource);
+      expect(after).toEqual([
+        ...before,
+        `${tablePrefix}payment_intent`,
+        `${tablePrefix}refund_intent`,
+      ].sort());
+      await dataSource.undoLastMigration();
+      await expect(tableNames(dataSource)).resolves.toEqual(before);
+    } finally {
+      try {
+        if (dataSource?.isInitialized) await dataSource.destroy();
+      } finally {
+        await database.dispose();
+      }
+    }
   });
 
   test("creates one scoped payment per booking and rejects conflicting replay", async () => {
