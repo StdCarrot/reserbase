@@ -38,8 +38,10 @@ function transientCode(dialect) {
 }
 
 function guardKey(sql, parameters, dialect) {
-  const lock = dialect === "better-sqlite3" ? /^INSERT\s+INTO\s+\S*inventory_guard/iu.test(sql)
-    : /^SELECT\b/iu.test(sql) && /inventory_guard/iu.test(sql) && /FOR UPDATE\b/iu.test(sql);
+  const insert = /^INSERT\s+INTO\s+\S*inventory_guard/iu.test(sql);
+  const lock = dialect === "better-sqlite3" ? insert
+    : dialect === "mysql" ? insert && /ON DUPLICATE KEY UPDATE\b/iu.test(sql)
+      : /^SELECT\b/iu.test(sql) && /inventory_guard/iu.test(sql) && /FOR UPDATE\b/iu.test(sql);
   if (!lock || !Array.isArray(parameters)) return undefined;
   const index = parameters.findIndex((value) => value === "RESOURCE" || value === "RESOURCE_POOL");
   if (index < 0 || !/^\d{4}-\d{2}-\d{2}$/u.test(parameters[index + 2])) return undefined;

@@ -88,3 +88,33 @@ test("injects only the armed transaction's first two commits", async () => {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("records MySQL exclusive upserts in acquisition order for the armed transaction", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "reserbase-mysql-guard-checkpoint-"));
+  try {
+    const keyDigest = createHash("sha256").update("mysql-guards").digest("hex");
+    await writeFile(join(directory, "contention-control.json"), JSON.stringify([{ kind: "GUARDS", keyDigest }]));
+    const source = {
+      options: { type: "mysql" },
+      createQueryRunner() {
+        return { async query(_sql: string, _values?: unknown[]) {} };
+      },
+    };
+    configureInterruptionCheckpoints(source, directory);
+    const runner = source.createQueryRunner();
+    await runner.query("INSERT INTO \`example_database\`.\`idempotency_record\` VALUES (?)", [keyDigest]);
+    const target = "stylist";
+    await runner.query("SELECT * FROM \`example_database\`.\`inventory_guard\` FOR UPDATE", ["org", "RESOURCE", target, "2032-01-01"]);
+    const upsert = "INSERT INTO \`example_database\`.\`inventory_guard\` VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE local_date = local_date";
+    for (const date of ["2032-01-02", "2032-01-03"]) {
+      await runner.query(upsert, ["org", "RESOURCE", target, date]);
+    }
+    await runner.query("COMMIT");
+    expect(JSON.parse(await readFile(join(directory, "contention-journal.jsonl"), "utf8"))).toEqual({
+      keyDigest,
+      acquisitions: ["RESOURCE:stylist:2032-01-02", "RESOURCE:stylist:2032-01-03"],
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

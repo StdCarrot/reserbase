@@ -60,6 +60,7 @@ import {
   createTypeOrmBookingTransitionRepository,
 } from "./booking-transition-repository.js";
 import { readDatabaseTime } from "./database-time.js";
+import { lockMysqlInventoryGuards } from "./mysql-inventory-guards.js";
 import {
   lockAndCheckAllocationCapacity,
   planConfiguredResourceAllocations,
@@ -241,6 +242,10 @@ async function lockGuardKeys(
   manager: EntityManager,
   guards: readonly InventoryGuardKey[],
 ) {
+  if (manager.connection.options.type === "mysql") {
+    await lockMysqlInventoryGuards(manager, guards);
+    return;
+  }
   const repository = manager.getRepository(inventoryGuardEntityName);
   for (const guard of guards) {
     await repository.createQueryBuilder().insert().values(guard)

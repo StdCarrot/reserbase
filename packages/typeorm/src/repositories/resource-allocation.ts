@@ -58,6 +58,7 @@ import {
 import { serviceOfferingEntityName } from "../entities/service-offering.js";
 import { tenantRecordNotFound } from "./repository-errors.js";
 import { readDatabaseTime } from "./database-time.js";
+import { lockMysqlInventoryGuards } from "./mysql-inventory-guards.js";
 
 export type ConfiguredAllocationPlan = Readonly<{
   allocations: readonly InventoryAllocationInput[];
@@ -1712,6 +1713,10 @@ async function ensureAndLockGuardKeys(
     ? startInventoryLockMeasurement(manager.connection)
     : undefined;
   try {
+    if (manager.connection.options.type === "mysql") {
+      await lockMysqlInventoryGuards(manager, guards);
+      return;
+    }
     for (const guard of guards) {
       await repository.createQueryBuilder().insert().values(guard).orIgnore().execute();
     }

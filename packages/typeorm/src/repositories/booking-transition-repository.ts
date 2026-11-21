@@ -57,6 +57,7 @@ import {
 } from "../entities/schedule-rule.js";
 import { serviceOfferingEntityName } from "../entities/service-offering.js";
 import { readDatabaseTime } from "./database-time.js";
+import { lockMysqlInventoryGuards } from "./mysql-inventory-guards.js";
 import { tenantRecordNotFound } from "./repository-errors.js";
 import {
   lockAndCheckAllocationCapacity,
@@ -287,15 +288,19 @@ async function lockCurrentInventory(
     booking.organizationId,
     createInventoryAllocationInputs(allocations),
   );
-  const guardRepository = manager.getRepository(inventoryGuardEntityName);
-  for (const guard of guards) {
-    await guardRepository.createQueryBuilder().insert().values(guard)
-      .orIgnore().execute();
-    if (locksRows(manager)) {
-      await guardRepository.createQueryBuilder("guard")
-        .setLock("pessimistic_write")
-        .where(guard)
-        .getOneOrFail();
+  if (manager.connection.options.type === "mysql") {
+    await lockMysqlInventoryGuards(manager, guards);
+  } else {
+    const guardRepository = manager.getRepository(inventoryGuardEntityName);
+    for (const guard of guards) {
+      await guardRepository.createQueryBuilder().insert().values(guard)
+        .orIgnore().execute();
+      if (locksRows(manager)) {
+        await guardRepository.createQueryBuilder("guard")
+          .setLock("pessimistic_write")
+          .where(guard)
+          .getOneOrFail();
+      }
     }
   }
   for (const allocation of allocations) {

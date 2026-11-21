@@ -41,6 +41,7 @@ import {
   type InventoryRetryOptions,
   retryInventoryTransaction,
 } from "./inventory-retry.js";
+import { lockMysqlInventoryGuards } from "./mysql-inventory-guards.js";
 import {
   normalizeForeignKeyFailure,
   tenantRecordNotFound,
@@ -111,6 +112,10 @@ async function ensureAndLockGuards(
     ? startInventoryLockMeasurement(manager.connection)
     : undefined;
   try {
+    if (manager.connection.options.type === "mysql") {
+      await lockMysqlInventoryGuards(manager, guards);
+      return;
+    }
     for (const guard of guards) {
       await repository.createQueryBuilder()
         .insert()
