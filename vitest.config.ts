@@ -21,6 +21,7 @@ export default defineConfig({
             "packages/**/test/**/*.test.ts",
             "packages/**/test/**/*.test.tsx",
             "tests/**/*.test.ts",
+            "benchmarks/reference/test/**/*.test.ts",
           ],
           exclude: [
             "**/node_modules/**",

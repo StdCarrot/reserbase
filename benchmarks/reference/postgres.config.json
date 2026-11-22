@@ -1,0 +1,17 @@
+{
+  "engine": "postgres",
+  "image": "postgres:18-alpine",
+  "port": 5432,
+  "namespace": "rb_bench",
+  "namespaceStrategy": "schema",
+  "database": "rb_benchmark",
+  "appCpus": 2,
+  "databaseCpus": 1,
+  "memoryBytes": 2147483648,
+  "poolSize": 10,
+  "requestsPerSecond": 100,
+  "readPercent": 95,
+  "contentionClients": 10,
+  "warmupSeconds": 16,
+  "durationSeconds": 60
+}

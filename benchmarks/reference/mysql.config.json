@@ -1,0 +1,17 @@
+{
+  "engine": "mysql",
+  "image": "mysql:8.4",
+  "port": 3306,
+  "namespace": "rb_bench_",
+  "namespaceStrategy": "prefix",
+  "database": "rb_benchmark",
+  "appCpus": 2,
+  "databaseCpus": 1,
+  "memoryBytes": 2147483648,
+  "poolSize": 10,
+  "requestsPerSecond": 100,
+  "readPercent": 95,
+  "contentionClients": 10,
+  "warmupSeconds": 16,
+  "durationSeconds": 60
+}
