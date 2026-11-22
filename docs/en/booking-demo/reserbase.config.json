@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "mounts": {
+    "apiPath": "/api/booking/v1",
+    "administrationPath": "/admin/reserbase",
+    "caldavPath": "/reserbase/dav"
+  },
+  "database": {
+    "namespace": { "dialect": "sqlite" },
+    "connectionEnv": "RESERBASE_DATABASE_PATH"
+  },
+  "adapters": { "server": "./reserbase.server.js" }
+}

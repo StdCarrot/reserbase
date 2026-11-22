@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { verifyBookingDemo } from "./verify-docs-demo.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const packages = ["admin", "auth", "caldav", "cli", "core", "next", "notifications",
@@ -122,34 +124,54 @@ async function runConsumer(scratch, tarballs) {
   ]);
   const packed = Object.fromEntries(Object.entries(tarballs).map(([name, tarball]) =>
     [name, `file:${relative(host, tarball)}`]));
+  const directPackages = ["admin", "cli", "core", "next", "sdk", "server", "typeorm"]
+    .map((name) => `@reserbase/${name}`);
   await write("package.json", JSON.stringify({
     name: "reserbase-packed-consumer", private: true, type: "module",
     packageManager: JSON.parse(await readFile(join(root, "package.json"), "utf8")).packageManager,
-    dependencies: { ...external, ...packed },
+    dependencies: {
+      ...external,
+      ...Object.fromEntries(directPackages.map((name) => [name, packed[name]])),
+    },
     pnpm: { overrides: packed, onlyBuiltDependencies: ["better-sqlite3"] },
   }));
   await write("app/layout.tsx", 'import type { ReactNode } from "react";\nexport default function Layout({ children }: { children: ReactNode }) { return <html><body>{children}</body></html>; }\n');
   await write("app/page.tsx", 'export default function Page() { return <main>Reserbase consumer</main>; }\n');
-  await write("next.config.mjs", 'export default { serverExternalPackages: ["better-sqlite3", "oidc-provider", "typeorm"] };\n');
-  await write("reserbase.config.json", JSON.stringify({
-    version: 1,
-    mounts: { apiPath: "/api/reserbase/v1", administrationPath: "/admin/reserbase", caldavPath: "/reserbase/dav" },
-    database: { namespace: { dialect: "sqlite" }, connectionEnv: "RESERBASE_DATABASE_PATH" },
-    adapters: { server: "./reserbase.server.js" },
-  }));
+  const nextConfig = 'export default { poweredByHeader: false, serverExternalPackages: ["typeorm"] };\n';
+  await write("next.config.mjs", nextConfig);
   const env = { ...process.env, CI: "1", NEXT_TELEMETRY_DISABLED: "1",
     RESERBASE_DATABASE_PATH: join(host, "consumer.sqlite") };
   command("pnpm", ["install", "--prefer-offline", "--no-frozen-lockfile"], host, env);
   const lock = await readFile(join(host, "pnpm-lock.yaml"), "utf8");
-  for (const dependency of Object.values(packed)) assert(lock.includes(dependency), `Missing local pack ${dependency}`);
+  for (const [name, dependency] of Object.entries(packed)) {
+    if (name === "@reserbase/testing") continue;
+    assert(lock.includes(dependency), `Missing local pack ${dependency}`);
+  }
   const cli = (...args) => command("pnpm", ["exec", "reserbase", ...args], host, env);
-  assert.equal(JSON.parse(cli("check")).ok, true);
-  assert.equal(JSON.parse(cli("compatibility")).ok, true);
   const preview = cli("init", "--dry-run");
   const review = /^Review: ([a-f0-9]{64})$/mu.exec(preview)?.[1];
   assert(review, "Missing CLI review digest");
   cli("init", "--apply", review);
   assert.match(cli("init"), /No installation changes/u);
+  assert.equal(await readFile(join(host, "next.config.mjs"), "utf8"), nextConfig);
+  const adminPackage = join(host, "node_modules", "@reserbase", "admin");
+  const disabledAdminPackage = join(scratch, "consumer-admin-package");
+  await rename(adminPackage, disabledAdminPackage);
+  try {
+    assert.throws(() => cli("check"), (error) => {
+      assert.equal(error.status, 1);
+      const report = JSON.parse(error.stdout);
+      assert.equal(report.ok, false);
+      assert.deepEqual(report.missingEnvironment, []);
+      assert.deepEqual(report.compatibility.packages.find(({ name }) => name === "@reserbase/admin"),
+        { name: "@reserbase/admin", status: "MISSING" });
+      return true;
+    });
+  } finally {
+    await rename(disabledAdminPackage, adminPackage);
+  }
+  assert.equal(JSON.parse(cli("check")).ok, true);
+  assert.equal(JSON.parse(cli("compatibility")).ok, true);
   const migration = JSON.parse(cli("migrate", "--dry-run"));
   await assert.rejects(stat(env.RESERBASE_DATABASE_PATH), { code: "ENOENT" });
   assert.equal(JSON.parse(cli("migrate", "--apply")).appliedMigrationCount, migration.packageMigrationCount);
@@ -201,6 +223,8 @@ async function verifyPackedHttp(host, env, migrations) {
       const sdk = createReserbaseClient({ baseUrl: process.argv[1] + "/api/reserbase/v1" });
       const signal = AbortSignal.timeout(10_000);
       assert.equal((await sdk.diagnosticsLiveness({ signal })).status, 200);
+      assert.equal((await sdk.diagnosticsReadiness({ signal })).status, 200);
+      assert.equal((await fetch(process.argv[1], { signal })).headers.has("x-powered-by"), false);
       const result = await sdk.diagnosticsMigrations({ signal });
       assert.equal(result.status, 200);
       assert.equal(result.body.applied, ${migrations});
@@ -258,7 +282,8 @@ async function main() {
         sha256: createHash("sha256").update(await readFile(tarball)).digest("hex") });
     }
     const consumer = await runConsumer(scratch, tarballs);
-    console.log(JSON.stringify({ archives, consumer }));
+    const bookingDemo = await verifyBookingDemo({ scratch, tarballs, version });
+    console.log(JSON.stringify({ archives, consumer, bookingDemo }));
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

@@ -31,6 +31,7 @@ Booking transactions use the database as the inventory authority. PostgreSQL is 
 
 | Package | Responsibility |
 | --- | --- |
+| `@reserbase/cli` | Installation preview and apply, configuration and compatibility checks, and explicit migration execution. |
 | `@reserbase/core` | Domain types, reservation rules, authorization contracts, state transitions, and stable errors. |
 | `@reserbase/typeorm` | Entities, migrations, tenant-scoped repositories, and inventory transactions. |
 | `@reserbase/server` | Public operation services, REST routing, OpenAPI, idempotency, authorization composition, and extensions. |
@@ -67,11 +68,11 @@ The current workspace implements:
 
 The packages use workspace version `0.0.0` and are not presented as a registry release. The bundled payment provider is a deterministic contract and example implementation and does not move real funds.
 
-Choose the default identity implementation or supply a host-owned `AuthAdapter`, and use production database configuration when evaluating an application integration. Treat the authentication headers, in-memory SQLite databases, fixed identifiers, and scenario-specific public-operation adapters in the examples as test fixtures.
+Choose the default identity implementation or supply a host-owned `AuthAdapter`, and use production database configuration when evaluating an application integration. The production-path examples use the shared server, persisted identity, and database-backed operations. The separate headless tests and example seeds use fixture data, which must be replaced for a deployed application.
 
 ## Continue
 
 - [Embed the Customer Booking API](./booking-host.md) mounts availability, booking creation, and cancellation in a host that owns identity and catalog management.
-- [Quick Start](./quick-start.md) adds a custom reservable offering to a host-owned Next.js application.
+- [Quick Start](./quick-start.md) runs a small Next.js booking host with a seeded offering and verifies booking and cancellation over HTTP.
 - [Build a Reservation Product](./building-a-reservation-product.md) maps product requirements to Reserbase composition.
 - [Examples](./examples.md) identifies the code path and reservation model demonstrated by each example.

@@ -5,11 +5,11 @@
   "type": "module",
   "scripts": {
     "build": "next build",
-    "build-dependencies": "pnpm --filter @reserbase/core build && pnpm --filter @reserbase/typeorm build && pnpm --filter @reserbase/server build",
+    "build-dependencies": "pnpm --filter @reserbase/example-auto-service^... --workspace-concurrency=1 --if-present run build",
     "test": "pnpm run build-dependencies && vitest run --root . --config package.json test/reservation.test.ts test/production-boundary.test.ts",
-    "test:extension": "vitest run --root . --config package.json test/extension-contract.test.ts",
+    "test:extension": "pnpm run build-dependencies && node ../../scripts/verify-example-extension.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "prebuild": "pnpm --filter @reserbase/example-auto-service^... build",
+    "prebuild": "pnpm run build-dependencies",
     "start": "next start"
   },
   "engines": {

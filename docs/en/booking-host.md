@@ -10,7 +10,9 @@ Use `@reserbase/server/booking-host` when the host already owns identity and cat
 
 ## Compose the host
 
-Supply the TypeORM `DataSource` configured with Reserbase entities and migrations. Initialize the database and apply migrations through the host's database lifecycle. An optional `initializeDataSource` callback supports lazy initialization and must return the same initialized `DataSource`.
+Supply the TypeORM `DataSource` configured with Reserbase entities and migrations. Apply migrations as a deployment step before serving requests. An optional `initializeDataSource` callback opens the runtime connection and returns the same initialized `DataSource`. [Migration workflow](../../MIGRATIONS.md).
+
+This composition fragment assumes the host already implements the two local modules. For a runnable host, use the [Quick Start](./quick-start.md).
 
 ```ts
 // src/booking-host.ts
@@ -42,75 +44,93 @@ export const { GET, POST, HEAD, OPTIONS } = createNextReserbase({
 });
 ```
 
-The Next.js adapter applies same-origin and CSRF checks to mutations using the configured session cookie. Set `requestContext.sessionCookieName` if the host uses a different cookie.
+For cookie-authenticated mutations the request must originate from the same origin as the mounted API. The browser sends the configured session cookie, the CSRF cookie, and an `x-csrf-token` header matching the CSRF cookie value. The default cookies are `__Host-reserbase.session` and `__Host-reserbase.csrf`. Set `requestContext.sessionCookieName`, `csrfCookieName`, and `csrfHeaderName` to match the host, and preserve the browser-facing origin in the request URL presented to Next.js. If you call `bookingHost.handle` directly, enforce the host’s cookie mutation protections at that boundary.
+
+Keep the host resolver’s credential selection aligned with the Next.js request boundary. The adapter treats a Bearer authorization header as bearer mode and otherwise detects the configured session cookie. Verify the presented bearer credential before accepting it. If it fails verification, reject the request rather than falling back to the session cookie. Every mutation authorized by a session cookie must pass the cookie checks above.
 
 The default REST base path is `/api/reserbase/v1`. If you supply `publicMountPaths.apiPath`, mount the route and configure clients at that path. Use `bookingHost.openApiDocument` to inspect or publish the contract for the three installed operations.
 
 ## Run the booking flow
 
-Provision the organization, offering, schedules, and inventory before mounting the customer API. Use the booking client from `@reserbase/sdk` to call the three operations. Supply the mounted API URL and the credentials expected by the host resolver. For example, a bearer-authenticated client can book a selected fixed occurrence:
+Provision the organization, offering, schedules, and inventory through the host. The following SDK functions assume a bearer-authenticated host, with an existing credential and offering ID supplied by the caller. Use the index corresponding to the customer's selected result.
 
 ```ts
-import { createReserbaseBookingClient } from "@reserbase/sdk";
+import {
+  createReserbaseBookingClient,
+  type BookingAvailabilitySlot,
+} from "@reserbase/sdk";
 
-const client = createReserbaseBookingClient({
-  baseUrl: "https://reservations.example/api/reserbase/v1",
-  headers: { authorization: `Bearer ${accessToken}` },
-});
-
-const availability = await client.availabilityRead({
-  query: {
-    serviceOfferingId,
-    startLocalDate: searchDate,
-    endLocalDate: searchDate,
-    durationMinutes: 60,
-  },
-});
-
-// Replace index 0 with the row the customer selected.
-const occurrenceId = availability[0]?.occurrenceId;
-if (occurrenceId === undefined) {
-  throw new Error("Select an available fixed occurrence.");
+export function fixedOccurrenceId(selection: BookingAvailabilitySlot | undefined) {
+  const occurrenceId = selection?.occurrenceId;
+  if (occurrenceId === undefined) {
+    throw new Error("Select an available fixed occurrence.");
+  }
+  return occurrenceId;
 }
-const creationKey = crypto.randomUUID();
-const booking = await client.bookingCreate({
-  idempotencyKey: creationKey,
-  body: {
-    serviceOfferingId,
-    requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId },
-    partySize: 1,
-    participantIds: [],
-    resourceSelections: [],
-  },
-});
+
+export function fixedBookingFlow(baseUrl: string, accessToken: string) {
+  const client = createReserbaseBookingClient({
+    baseUrl,
+    headers: { authorization: `Bearer ${accessToken}` },
+  });
+
+  return {
+    async list(serviceOfferingId: string, searchDate: string) {
+      return client.availabilityRead({
+        query: {
+          serviceOfferingId,
+          startLocalDate: searchDate,
+          endLocalDate: searchDate,
+          durationMinutes: 60,
+        },
+      });
+    },
+
+    async book(
+      serviceOfferingId: string,
+      occurrenceId: string,
+      idempotencyKey: string,
+    ) {
+      const result = await client.bookingCreate({
+        idempotencyKey,
+        body: {
+          serviceOfferingId,
+          requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId },
+          partySize: 1,
+          participantIds: [],
+          resourceSelections: [],
+        },
+      });
+      if (
+        typeof result !== "object"
+        || result === null
+        || !("bookingId" in result)
+        || typeof result.bookingId !== "string"
+      ) {
+        throw new Error("The creation response did not include a booking ID.");
+      }
+      return result.bookingId;
+    },
+
+    async cancel(bookingId: string, idempotencyKey: string) {
+      await client.bookingCancel({
+        path: { bookingId },
+        idempotencyKey,
+        body: { reason: null },
+      });
+    },
+  };
+}
 ```
 
-Each fixed availability result includes its own `occurrenceId`, so two occurrences at the same time can be selected independently. On-demand results continue to identify candidate times by their start and end instants.
+Pass the selected row to `fixedOccurrenceId`, then use that ID in `book`. Co-timed fixed occurrences have distinct IDs. On-demand results identify candidate times by their start and end instants. Save the `bookingId` returned by `book` for `cancel`.
 
-Keep the idempotency key when retrying a mutation. To cancel later, pass the booking ID from the creation response and use a separate key.
-
-```ts
-const cancellationKey = crypto.randomUUID();
-await client.bookingCancel({
-  path: { bookingId },
-  idempotencyKey: cancellationKey,
-  body: { reason: null },
-});
-```
+Generate an idempotency key when the customer confirms an intent. Save the key with the original input and reuse both for retries. Use a distinct key for a new booking or cancellation.
 
 On-demand availability shows candidate starts for one party using current resource capacity. Existing on-demand offerings without configured resource requirements still use their offering schedule. Fixed-occurrence availability uses published occurrences with capacity for one party. Occurrence quantity governs capacity when no resource requirements apply. Date filters use each occurrence’s stored timezone. The display timezone defaults to the offering schedule timezone. Availability reads are advisory, and booking writes check the requested party size and current inventory inside the transaction.
 
-For catalog administration, extensions, or additional public operations, use the full server composition. [Build a Reservation Product](./building-a-reservation-product.md#5-compose-public-operations).
+For catalog administration, extensions, or additional public operations, use the full server composition. [Build a Reservation Product](./building-a-reservation-product.md#compose-public-operations).
 
-## Reference host probes
+## Operational checks
 
-The full reference host exposes these operational probes.
-
-| Check | Path | Alias |
-| --- | --- | --- |
-| Process liveness | `/api/reserbase/health/live` | `/api/reserbase/liveness` |
-| Database readiness | `/api/reserbase/health/ready` | `/api/reserbase/readiness` |
-
-Full hosts also serve `/liveness` and `/readiness` beneath their configured REST base path, such as `/api/reserbase/v1/readiness` on the reference host.
-
-`GET` returns JSON with HTTP 200 when the check passes. Readiness returns HTTP 503 when the database is unavailable or migrations are pending. Concurrent readiness requests share a check. The full server allows two seconds for the check and passes an abort signal to the probe. A timeout returns HTTP 503 with component error code `READINESS_CHECK_TIMEOUT`. An exception or invalid result returns HTTP 503 with `READINESS_CHECK_FAILED`. Probe responses use `Cache-Control: no-store`. `HEAD` returns the same status without a body. Liveness only checks the process. Readiness checks connectivity and migration state without applying migrations. The existing `/health` endpoint retains its existing behavior.
+The probe endpoints belong to the full server. For their paths and readiness behavior, see [Health and migration checks](../../OPERATIONS.md#health-and-migration-checks). A booking-only integration supplies process and database probes through its host.

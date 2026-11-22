@@ -10,7 +10,11 @@ Run PostgreSQL or MySQL for multi-process deployments. SQLite supports a single 
 | Readiness | `/api/reserbase/health/ready` | `/readiness` |
 | Migrations | `/api/reserbase/health/migrations` | `/migrations` |
 
-Liveness checks the process. Route traffic using readiness, which returns HTTP 503 when a required component is unavailable or migrations are pending. Optional health checks can report degraded status while readiness succeeds. Migration status reports `current` (200), `pending` (503), or `unavailable` (503). A SQLite response includes the `SQLITE_SINGLE_NODE_ONLY` warning. These checks use `Cache-Control: no-store`. Use GET for the response body or HEAD for the status. Apply migrations through the [deployment workflow](MIGRATIONS.md).
+Liveness checks the process. Route traffic using readiness, which returns HTTP 503 when a required component is unavailable. Optional health checks can report degraded status while readiness succeeds. The CLI-generated host checks database connectivity and pending migrations in its readiness probe. In a custom full host, supply a core `readinessProbe` that reports an unavailable database component when migrations are pending if readiness must enforce that deployment gate.
+
+Configure the full server's separate `migrationDiagnostics` callback to report applied and pending counts for the runtime DataSource and its configured ledger. The endpoint reports `current` (200), `pending` (503), or `unavailable` (503). Omitting the callback yields `MIGRATION_CHECK_NOT_CONFIGURED` and does not change readiness. A configured SQLite migration response includes `SQLITE_SINGLE_NODE_ONLY`. Keep the diagnostic callback read-only and apply migrations through the [deployment workflow](MIGRATIONS.md).
+
+These checks use `Cache-Control: no-store`. Use GET for the response body or HEAD for the status.
 
 ## Scheduled jobs and delivery
 

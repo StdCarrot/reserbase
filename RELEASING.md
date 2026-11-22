@@ -8,7 +8,12 @@ Evaluate the release from its exact source. Verify the database matrix, current 
 
 ```sh
 pnpm verify:package-contents
-pnpm verify:release --output /absolute/new-evidence-directory
+evidence_parent="$(mktemp -d "${TMPDIR:-/tmp}/reserbase-release.XXXXXX")"
+pnpm verify:release --output "$evidence_parent/evidence"
 ```
+
+Run these checks from the workspace with its pinned pnpm version and a supported Node.js runtime. The full gate needs Docker with Compose, the configured browser executable, and `agent-browser`. On macOS the runner defaults to Google Chrome in `/Applications`. Set `AGENT_BROWSER_EXECUTABLE_PATH` to the absolute executable path when using a different browser installation. Keep the temporary directory outside the checkout. The parent must exist, and the runner creates the new output directory.
+
+If verification stops after writing its manifest, keep the evidence directory and use `pnpm verify:release --resume --output "$evidence_parent/evidence"` with the original commit, source digest, and current Node.js version. The runner checks receipts from passed steps and writes new work to a separate attempt directory. Start a new output directory after changing the source or runtime, or if the original output has no manifest.
 
 Inspect the resulting package metadata and archive inclusion before authorizing publication. A successful local check leaves the project unpublished. Publication requires the configured package-registry credentials and release authorization.

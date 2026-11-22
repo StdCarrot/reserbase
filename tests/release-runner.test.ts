@@ -20,9 +20,11 @@ test("accepts only complete machine-readable archive and consumer evidence", () 
   const report = {
     archives: Array.from({ length: 12 }, (_, index) => ({ package: `test-${index}`, version: "0.0.0", sha256: "a".repeat(64) })),
     consumer: { migrations: 23, repeat: 0, nextBuild: true, sdkImport: true },
+    bookingDemo: { migrations: 23, repeat: 0, nextBuild: true, bookingFlow: true },
   };
   const output = JSON.stringify(report);
   expect(packageProof(output)).toEqual(report);
+  expect(() => packageProof(JSON.stringify({ ...report, bookingDemo: undefined }))).toThrow(/booking demo/i);
   expect(() => packageProof(output.slice(0, -1))).toThrow();
   expect(() => packageProof(JSON.stringify({ ...report, archives: report.archives.slice(1) }))).toThrow(/archive/i);
   expect(() => packageProof(JSON.stringify({ ...report, consumer: { ...report.consumer, repeat: 1 } }))).toThrow(/consumer/i);

@@ -4,12 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build-dependencies": "pnpm --filter @reserbase/core build && pnpm --filter @reserbase/typeorm build && pnpm --filter @reserbase/server build",
+    "build-dependencies": "pnpm --filter @reserbase/example-clinic^... --workspace-concurrency=1 --if-present run build",
     "test": "pnpm run build-dependencies && vitest run --root . --config package.json test/reservation.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "next build",
     "start": "next start",
-    "prebuild": "pnpm --filter @reserbase/example-clinic^... build"
+    "prebuild": "pnpm run build-dependencies"
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"

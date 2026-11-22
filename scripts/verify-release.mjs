@@ -253,6 +253,8 @@ export function packageProof(output) {
   "Package archive evidence is incomplete");
   assert(proof.consumer?.nextBuild === true && proof.consumer.sdkImport === true
     && proof.consumer.repeat === 0 && proof.consumer.migrations > 0, "Packed consumer evidence is incomplete");
+  assert(proof.bookingDemo?.nextBuild === true && proof.bookingDemo.bookingFlow === true
+    && proof.bookingDemo.repeat === 0 && proof.bookingDemo.migrations === proof.consumer.migrations, "Packed booking demo evidence is incomplete");
   return proof;
 }
 

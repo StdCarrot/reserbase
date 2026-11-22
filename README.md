@@ -23,7 +23,7 @@ The packages remain at workspace version `0.0.0` and are not published to a pack
 
 ## Documentation
 
-Start with the [Reserbase documentation](docs/README.md) for the project introduction, repository Quick Start, product integration guide, and example catalog.
+Start with the [Reserbase documentation](docs/README.md) for the project introduction, runnable booking Quick Start, product integration guide, and example catalog.
 
 - [Installation](INSTALLATION.md)
 - [Operations](OPERATIONS.md)

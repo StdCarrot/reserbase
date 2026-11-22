@@ -1,19 +1,57 @@
 # Install Reserbase in a Next.js application
 
-Use Node.js 22.13.0 or later in the 22.x line, or Node.js 24.11.0 or later. The Next.js adapter has peers Next.js `^16.2.0`, React `^19.2.0`, and React DOM `^19.2.0`. Select matching Reserbase package versions from the same distribution. The repository [Quick Start](docs/en/quick-start.md) covers working directly from source.
+Use Node.js 22.13.0 or later in the 22.x line, or Node.js 24.11.0 or later. The commands below use pnpm 10.34.5. The Next.js adapter has peers Next.js `^16.2.0`, React `^19.2.0`, and React DOM `^19.2.0`. Select matching Reserbase package versions from the same distribution. The repository [Quick Start](docs/en/quick-start.md) covers working directly from source.
 
-Install the CLI, Next.js adapter, server, core, and TypeORM packages in the host application. Install TypeORM and the driver for the chosen dialect. Use `pg` for PostgreSQL, `mysql2` for MySQL, or `better-sqlite3` for SQLite. A host that renders the generated administration page also needs `@reserbase/admin`. The CLI executable is `reserbase`.
+## Pack the packages
 
-Run the following from the host root with the CLI installed locally:
+The Reserbase packages are currently available from this repository as local archives. To produce a matching set, run these commands from the repository root with `PACKS_DIR` set to an absolute output directory:
+
+```sh
+pnpm install --frozen-lockfile
+mkdir -p "$PACKS_DIR"
+pnpm --recursive --filter './packages/**' --workspace-concurrency=1 build
+for package in packages/*; do
+  pnpm --dir "$package" pack --pack-destination "$PACKS_DIR"
+done
+```
+
+## Configure the host
+
+Install `@reserbase/admin`, `@reserbase/cli`, `@reserbase/core`, `@reserbase/next`, `@reserbase/server`, and `@reserbase/typeorm` as direct dependencies of the host. The generated administration route imports `@reserbase/admin` at build time. Install TypeORM `^1.1.0` and the supported driver for the chosen dialect. Use `pg` `^8.22.0` for PostgreSQL, `mysql2` `^3.22.6` for MySQL, or `better-sqlite3` `^12.11.1` for SQLite.
+
+Use `file:` paths for the Reserbase archives in the host's `package.json`, such as `"@reserbase/cli": "file:../packs/reserbase-cli-0.0.0.tgz"`. At the pnpm project root, map the Reserbase package names to the same archive paths in `pnpm.overrides`. Include the transitive packages `@reserbase/auth`, `@reserbase/caldav`, `@reserbase/notifications`, and `@reserbase/payments` so their references also resolve to the local distribution. Keep the host's existing dependencies and overrides.
+
+Before installing on SQLite, allow pnpm to run the native driver build script. Merge this entry into `pnpm` in the project's root `package.json`:
+
+```json
+{
+  "pnpm": {
+    "onlyBuiltDependencies": ["better-sqlite3"]
+  }
+}
+```
+
+If your project uses `allowBuilds` in `pnpm-workspace.yaml`, set `better-sqlite3: true` in that map instead. If the host uses Reserbase password authentication, also allow `argon2` in the same build configuration. Install the platform's native build toolchain if a prebuilt binary is unavailable. Run `pnpm install` from the host root.
+
+Add `"typeorm"` to `serverExternalPackages` in the host's Next.js configuration. Keep existing entries and other Next.js settings. This lets TypeORM resolve the installed database driver at runtime. In a new `next.config.mjs` the setting is:
+
+```js
+export default {
+  serverExternalPackages: ["typeorm"],
+};
+```
+
+Run the following from the host root for a local SQLite installation:
 
 ```sh
 pnpm exec reserbase init --dry-run
 pnpm exec reserbase init --apply "$REVIEW"
+export RESERBASE_DATABASE_PATH="$PWD/reserbase.sqlite"
 pnpm exec reserbase check
 pnpm exec reserbase compatibility
 ```
 
-Set `REVIEW` to the value printed by the preview after reviewing its diff. The CLI creates narrow App Router and Proxy shims and a version 1 `reserbase.config.json`. Preview again after changing inputs. Compose existing routes and Proxy logic where the installer reports a collision. The default server adapter resolves anonymous requests. Supply host identity, operation services, and any configured providers before accepting production traffic.
+Set `REVIEW` to the value printed by the preview after reviewing its diff. The CLI creates narrow App Router and Proxy shims and a version 1 `reserbase.config.json`. Preview again after changing inputs. Compose existing routes and Proxy logic where the installer reports a collision. Set the connection environment variable named in the generated or supplied configuration before running `check`. The default server adapter resolves anonymous requests. Supply host identity, operation services, and any configured providers before accepting production traffic.
 
 For custom mounts, set them in `reserbase.config.json` before previewing the generated route files. The following config uses the default mount paths and a dedicated PostgreSQL schema.
 

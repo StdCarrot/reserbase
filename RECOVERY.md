@@ -2,7 +2,20 @@
 
 Back up the Reserbase namespace, migration ledger, and related host and extension data at a consistent point. Preserve the matching application versions, namespace configuration, and access to encryption keys and provider credentials. Keep secrets separate from ordinary database dumps and restore them through the secret store. Test recovery to an isolated database before relying on a backup for an upgrade.
 
-Use an engine-supported consistent backup. In PostgreSQL include the dedicated schema and any required host objects. In MySQL include the dedicated database or every Reserbase object and ledger covered by the prefix, with dependent host objects as needed. In SQLite quiesce the writer and use the SQLite backup facility or a verified complete database snapshot that accounts for write-ahead logging.
+Use an engine-supported consistent backup. Include the configured TypeORM migration ledger even if it lives outside the Reserbase schema or database, or if its name has no Reserbase table prefix. [Locate the ledger](MIGRATIONS.md).
+
+- **PostgreSQL** — Use `pg_dump` to capture the application database, including the Reserbase schema, ledger, and related host objects. Restore an archive with `pg_restore` into a fresh isolated database. Provision the roles and privileges needed for the restored objects.
+- **MySQL** — Include the connection database and any separate Reserbase database in one coordinated backup. With table prefixes, include the host dependencies and ledger alongside the prefixed tables. Restore the dump on an isolated server with the expected database names, then confirm both the ledger and the Reserbase tables are readable.
+- **SQLite** — Quiesce the writer and use the SQLite backup facility to include committed data in write-ahead logging. Restore into a fresh file and run an integrity check before pointing a host at it.
+
+```sh
+# Use fresh backup and restore filenames in a protected directory.
+sqlite3 reservations.sqlite '.backup reservations-backup.sqlite'
+sqlite3 reservations-backup.sqlite '.backup reservations-restored.sqlite'
+sqlite3 reservations-restored.sqlite 'PRAGMA integrity_check;'
+```
+
+Expect `ok` from the SQLite integrity check. Compare the restored ledger with the recorded migration history and verify representative booking data.
 
 For a failed upgrade, stop application writes and job triggers. Record the deployed versions, the ledger, and actual database objects before deciding how to recover. Prefer a reviewed forward repair when the schema advanced or a migration cannot be reversed. Use a supported reverse migration only after confirming it preserves the data the earlier application expects. For a restore, select a known consistent backup and confirm which writes after its recovery point will be lost. Validate the restored schema and ledger without enabling traffic.
 

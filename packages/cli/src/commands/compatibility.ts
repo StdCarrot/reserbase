@@ -1,12 +1,11 @@
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 import { loadConfig, type InstallationConfig } from "../config/load-config.js";
 
 interface VersionRequirement {
   readonly packageName: string;
-  readonly version: readonly [number, number, number];
+  readonly version?: readonly [number, number, number];
 }
 
 export interface CompatibilityReport {
@@ -20,6 +19,12 @@ export interface CompatibilityReport {
 }
 
 const dependencies = [
+  { packageName: "@reserbase/admin" },
+  { packageName: "@reserbase/cli" },
+  { packageName: "@reserbase/core" },
+  { packageName: "@reserbase/next" },
+  { packageName: "@reserbase/server" },
+  { packageName: "@reserbase/typeorm" },
   { packageName: "next", version: [16, 2, 0] },
   { packageName: "react", version: [19, 2, 0] },
   { packageName: "react-dom", version: [19, 2, 0] },
@@ -50,10 +55,14 @@ function meetsMinimum(
 }
 
 async function packageVersion(root: string, name: string): Promise<unknown> {
-  const require = createRequire(resolve(root, "package.json"));
-  for (const directory of require.resolve.paths(name) ?? []) {
+  // Check packages visible from the host, including dependencies hoisted in its
+  // workspace. The CLI's NODE_PATH can contain packages absent from the host.
+  let directory = resolve(root);
+  for (;;) {
     try {
-      const manifest: unknown = JSON.parse(await readFile(resolve(directory, name, "package.json"), "utf8"));
+      const manifest: unknown = JSON.parse(await readFile(
+        resolve(directory, "node_modules", name, "package.json"), "utf8",
+      ));
       if (typeof manifest === "object" && manifest !== null && "version" in manifest) {
         return manifest.version;
       }
@@ -63,8 +72,10 @@ async function packageVersion(root: string, name: string): Promise<unknown> {
         return null;
       }
     }
+    const parent = dirname(directory);
+    if (parent === directory) return undefined;
+    directory = parent;
   }
-  return undefined;
 }
 
 export async function checkCompatibility(
@@ -78,12 +89,13 @@ export async function checkCompatibility(
     || meetsMinimum(version, [24, 11, 0])
   );
   const packages = await Promise.all(
-    [...dependencies, drivers[config.database.namespace.dialect]].map(async (dependency) => {
+    [...dependencies, drivers[config.database.namespace.dialect]].map(async (dependency: VersionRequirement) => {
       const metadata = await packageVersion(root, dependency.packageName);
       const installed = versionParts(metadata);
       const compatible = installed !== undefined
-        && installed[0] === dependency.version[0]
-        && meetsMinimum(installed, dependency.version);
+        && (dependency.version === undefined || (
+          installed[0] === dependency.version[0] && meetsMinimum(installed, dependency.version)
+        ));
       return Object.freeze({
         name: dependency.packageName,
         status: metadata === undefined ? "MISSING" as const

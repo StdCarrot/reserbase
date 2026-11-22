@@ -1,95 +1,75 @@
 # Examples
 
-The repository contains six product examples and one Next.js reference application. They serve two different purposes:
-
-- Headless fixtures exercise reservation and concurrency behavior directly.
-- Embedded Next.js hosts demonstrate route mounting, SDK use, customer interaction, and production builds.
-
-The examples are executable specifications. Their fixed identifiers, in-memory SQLite databases, test clocks, fixture-backed public-operation handlers, and request-header roles are not production defaults.
+The six product examples pair a reservation model with a Next.js host. Reservation tests exercise committed state. Release scenarios run the production hosts with an isolated database, a seeded catalog, and real principal sessions.
 
 ## Example catalog
 
-| Example | Product model | Primary code | What it demonstrates |
-| --- | --- | --- | --- |
-| Meeting room | One on-demand room with duration, buffers, and policy inheritance. | [`examples/meeting-room/src/fixture.ts`](../../examples/meeting-room/src/fixture.ts) | Availability alignment, overlap rules, tenant isolation, idempotent cancellation, contention, retry, and expired holds. |
-| Auto service | One booking atomically needs a technician and service bay. | [`examples/auto-service/src/extension.ts`](../../examples/auto-service/src/extension.ts) | Host-owned vehicle data, compatibility validation, multi-resource allocation, reassignment, and extension registration. |
-| Salon | Selected, automatic, approval-time, and manual stylist assignment. | [`examples/salon/src/reserbase.ts`](../../examples/salon/src/reserbase.ts) | An embedded Next.js host, REST route, generated client, role-sensitive actions, and resource-assignment policies. |
-| Clinic | Specialty-constrained practitioner scheduling without medical records. | [`examples/clinic/src/fixture.ts`](../../examples/clinic/src/fixture.ts) | Host-owned specialty mapping, explicit eligible pools, cross-scope constraints, and scheduling-only data boundaries. |
-| Museum | Fixed sessions and flexible admission with finite or unlimited capacity. | [`examples/museum/src/reserbase.ts`](../../examples/museum/src/reserbase.ts) | Both inventory modes, party-size capacity, fixed occurrence state, flexible admission, and waitlist entry state. |
-| Academy | Fixed classes, finite recurring enrollment, and schedule exceptions. | [`examples/academy/src/reserbase.ts`](../../examples/academy/src/reserbase.ts) | Occurrence selection, atomic `BookingSeries` creation, schedule exceptions, and series editing. |
+| Example | What it demonstrates | Host entry |
+| --- | --- | --- |
+| Meeting room | On-demand duration and buffers, scope policy inheritance, tenant isolation, and contention. The home page links to the administration application. | [Meeting room host](../../examples/meeting-room/src/reserbase.ts) |
+| Auto service | Atomic technician and bay allocation, vehicle compatibility, reassignment, and an administration extension that persists host-owned vehicle data. | [Auto service host](../../examples/auto-service/src/reserbase.ts) |
+| Salon | Customer selection, automatic assignment, manager approval, and manual stylist assignment through a browser booking flow. | [Salon host](../../examples/salon/src/reserbase.ts) |
+| Clinic | Specialty and practitioner constraints, eligible pools, and scheduling intake. The shipped page identifies the host. The booking flow is exercised through the API. | [Clinic host](../../examples/clinic/src/reserbase.ts) |
+| Museum | Fixed sessions and flexible admission, finite and unlimited capacity, party-size changes, and waitlist promotion. The browser page searches admission times and creates bookings. | [Museum host](../../examples/museum/src/reserbase.ts) |
+| Academy | Fixed classes, atomic recurring enrollment, schedule exceptions, waitlist behavior, and series editing. | [Academy host](../../examples/academy/src/reserbase.ts) |
 
-## Reference Next.js application
+## Run the reservation tests
 
-[`apps/reference-next`](../../apps/reference-next) is the package-composition reference rather than a vertical customer product.
-
-Use these files to understand the host boundary:
-
-- [`src/data-source.ts`](../../apps/reference-next/src/data-source.ts) creates one namespaced TypeORM `DataSource`, initializes it once, and runs migrations.
-- [`src/reserbase.ts`](../../apps/reference-next/src/reserbase.ts) composes core, server, Next.js, mount paths, probes, and the development authentication adapter.
-- [`app/api/reserbase/[[...path]]/route.ts`](../../apps/reference-next/app/api/reserbase/[[...path]]/route.ts) exports the standard App Router methods.
-- [`app/admin/reserbase/[[...path]]/page.tsx`](../../apps/reference-next/app/admin/reserbase/[[...path]]/page.tsx) mounts the administration application from a bounded client session.
-- [`proxy.ts`](../../apps/reference-next/proxy.ts) shows the single root Proxy composition point reserved for calendar routing.
-
-The reference application composes the default credential, session, recovery, multi-factor, OAuth and OpenID Connect, API credential, and CalDAV application-password flows through the shared persistence boundary. When `RESERBASE_CREDENTIAL_PROTECTION_KEY` is absent, its generated protection key lasts only for the process. That fallback and the reference fixture identities are not production identity configuration.
-
-## Browser host structure
-
-Salon, museum, and academy share the same integration shape:
-
-```text
-app/page.tsx
-  -> src/browser-app.tsx
-     -> @reserbase/sdk
-        -> app/api/reserbase/[[...path]]/route.ts
-           -> src/reserbase.ts
-              -> @reserbase/next
-                 -> @reserbase/server
-                    -> reservation operations and TypeORM
-```
-
-The reusable parts are:
-
-- one process-level composition stored across development reloads.
-- one host `DataSource` with Reserbase migrations.
-- an explicit App Router catch-all route.
-- customer components that call the generated SDK.
-- stable error-code handling and idempotency keys.
-
-Replace these fixture parts:
-
-- `x-example-role` authentication.
-- the all-permissions example principal.
-- fixed organization and scenario identifiers.
-- in-memory SQLite.
-- `src/fixture.ts` setup and scenario-specific result stores.
-- the incomplete-operation fallback in each `src/public-operations.ts`.
-
-## Example tests
-
-Each vertical has a reservation test file named `test/reservation.test.ts`. The tests assert committed booking, allocation, capacity, scope, series, and extension state rather than relying only on returned status.
-
-Run one example:
+Use Node.js `^22.13.0 || >=24.11.0` and pnpm `10.34.5` from a repository checkout. Install dependencies and run one example:
 
 ```bash
+pnpm install --frozen-lockfile
 pnpm --filter @reserbase/example-meeting-room test
 ```
 
-Run the extension contract separately:
+Substitute any example package from the catalog. The commands build their workspace dependencies before running the reservation tests.
+
+Run the Auto Service extension contract separately:
 
 ```bash
 pnpm --filter @reserbase/example-auto-service test:extension
 ```
 
-Run all example reservation tests serially:
+The extension contract uses SQLite, PostgreSQL, and MySQL so it can verify migration and data ownership in each supported namespace. By default, the command uses Docker Compose to start disposable PostgreSQL and MySQL fixtures and removes them after the test. To use dedicated test servers instead, set both `RESERBASE_POSTGRES_HOST` and `RESERBASE_POSTGRES_PORT`, and both `RESERBASE_MYSQL_HOST` and `RESERBASE_MYSQL_PORT`. Supply credentials for accounts allowed to create and drop the isolated fixture databases. [Database recovery and backup boundaries](../../RECOVERY.md).
+
+Run all six reservation suites, the shared host tests, and the Auto Service extension contract:
 
 ```bash
 pnpm verify:stage-3:examples
 ```
 
-Run production browser flows for the embedded hosts:
+## Run the browser scenarios
+
+Install Docker with Compose, `agent-browser`, and a compatible Chromium executable. Set `AGENT_BROWSER_EXECUTABLE_PATH` when the verifier needs an explicit path. Each browser command builds the selected production host and creates its own disposable PostgreSQL fixture with the catalog and sessions needed to run.
 
 ```bash
+pnpm --filter @reserbase/example-academy test:browser
 pnpm test:browser
 ```
 
-Use the meeting-room, auto-service, and clinic examples when the main question is domain or concurrency behavior. Use salon, museum, and academy when the product also needs a customer-facing Next.js integration pattern.
+The first command runs Academy. The second runs Salon, Museum, and Academy in sequence. Add `--plan` to a single example command to list its scenario selection without building the host or opening a database.
+
+## Start a host for inspection
+
+For example, build and start Museum:
+
+```bash
+pnpm --filter @reserbase/example-museum build
+pnpm --filter @reserbase/example-museum start
+```
+
+Open `http://localhost:3000` to inspect the page. Confirm that the process is alive at `/api/reserbase/health/live`. Readiness at `/api/reserbase/health/ready` reports pending migrations on a fresh database. A standalone example start needs an initialized database, the example catalog, and a session authorized for that organization before it can handle bookings. For a locally guided booking journey with provisioning instructions, use the [booking demo](./booking-demo/).
+
+The [shared host](../../examples/shared/src/production-host.ts) defaults to in-memory SQLite. Persistent SQLite, PostgreSQL, and MySQL require a credential protection key. The application connects on demand and exposes a separate migration function. The release runner calls that function and seeds data before starting a scenario. The fixed example catalog identifiers and test session issuance belong to the examples and their tests. Production hosts should configure their own catalog and identity lifecycle.
+
+## Reference Next.js application
+
+The [reference application](../../apps/reference-next) shows how to compose the packages in a host application.
+
+- The [DataSource](../../apps/reference-next/src/data-source.ts) uses a namespaced TypeORM configuration and runs migrations on first use.
+- The [composition](../../apps/reference-next/src/reserbase.ts) configures the default credential, session, recovery, multi-factor, OAuth and OpenID Connect, API credential, and CalDAV application-password flows.
+- The [API route](../../apps/reference-next/app/api/reserbase/[[...path]]/route.ts) mounts the standard App Router methods.
+- The [administration page](../../apps/reference-next/app/admin/reserbase/[[...path]]/page.tsx) passes a bounded client session to the administration application.
+- The [root Proxy](../../apps/reference-next/proxy.ts) mounts calendar routing.
+
+The reference app creates a process-lifetime protection key when `RESERBASE_CREDENTIAL_PROTECTION_KEY` is absent. Its browser fixture identities require explicit test configuration. Use your own identity and key management in a persistent deployment.

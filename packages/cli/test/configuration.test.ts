@@ -8,6 +8,14 @@ import { compatibility } from "../src/commands/compatibility.js";
 import { loadConfig, resolveInstallationConfig } from "../src/config/load-config.js";
 
 const openRoots: string[] = [];
+const hostPackages = [
+  "@reserbase/admin",
+  "@reserbase/cli",
+  "@reserbase/core",
+  "@reserbase/next",
+  "@reserbase/server",
+  "@reserbase/typeorm",
+];
 const base = {
   version: 1,
   mounts: {
@@ -26,6 +34,7 @@ async function fixture() {
   await writeFile(join(root, "reserbase.config.json"), JSON.stringify(base));
   await writeFile(join(root, "host-database.mjs"), 'throw new Error("host code ran")');
   for (const [name, version] of [
+    ...hostPackages.map((name) => [name, "0.0.0"]),
     ["next", "16.2.0"],
     ["react", "19.2.0"],
     ["react-dom", "19.2.0"],
@@ -87,13 +96,33 @@ test("checks required environment names and supported installed versions without
   expect(JSON.stringify(result)).not.toContain("private-db-value");
   await expect(check(root, {
     env: { BOOKING_DB_FILE: "private-db-value", BOOKING_SECRET: "private-secret-value" },
-  })).resolves.toMatchObject({ ok: true });
+  })).resolves.toMatchObject({
+    ok: true,
+    compatibility: {
+      packages: expect.arrayContaining(hostPackages.map((name) => ({
+        name, status: "SUPPORTED", version: "0.0.0",
+      }))),
+    },
+  });
   await expect(compatibility(root, { nodeVersion: "22.13.0" })).resolves.toMatchObject({ ok: true });
   await expect(compatibility(root, { nodeVersion: "23.12.0" })).resolves.toMatchObject({ ok: false });
   await writeFile(join(root, "node_modules", "next", "package.json"), JSON.stringify({
     name: "next", version: "17.0.0",
   }));
   await expect(compatibility(root)).resolves.toMatchObject({ ok: false });
+});
+
+test("rejects a host missing the administration package imported by generated routes", async () => {
+  const root = await fixture();
+  await rm(join(root, "node_modules", "@reserbase", "admin"), { recursive: true });
+  const expected = {
+    ok: false,
+    packages: expect.arrayContaining([{ name: "@reserbase/admin", status: "MISSING" }]),
+  };
+  await expect(compatibility(root)).resolves.toMatchObject(expected);
+  await expect(check(root, {
+    env: { BOOKING_DB_FILE: "path", BOOKING_SECRET: "configured" },
+  })).resolves.toMatchObject({ ok: false, missingEnvironment: [], compatibility: expected });
 });
 
 test("rejects an escaped adapter or linked configuration without reporting its content", async () => {

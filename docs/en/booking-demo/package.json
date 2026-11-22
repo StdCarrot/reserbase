@@ -1,0 +1,16 @@
+{
+  "name": "reserbase-booking-demo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.5",
+  "scripts": {
+    "build": "next build"
+  },
+  "dependencies": {
+    "better-sqlite3": "12.11.1",
+    "next": "16.2.10",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "typeorm": "1.1.0"
+  }
+}

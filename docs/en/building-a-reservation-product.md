@@ -1,245 +1,43 @@
 # Build a Reservation Product
 
-A Reserbase product combines host-owned product experience and business data with shared reservation contracts. Start with the inventory model, compose one database and one server instance, then expose the REST API to the host's customer and administration pages.
+Decide who owns identity and the catalog, then choose the server boundary. Embed the [customer booking API](./booking-host.md) when the host owns both and needs availability, booking creation, and cancellation. Use the full server for catalog administration, additional booking transitions, calendar access, delivery, or extensions.
 
-The current workspace is a development snapshot rather than a published package release. Use workspace dependencies while evaluating this guide.
+## Model the catalog and inventory
 
-## 1. Choose the inventory model
+Create an `Organization` for each tenant. Within it, use `ScopeNode` records for locations, policy inheritance, and scoped administration. Define capacity-bearing `Resource` records and use a `ResourcePool` where the system can select from eligible resources. Create a `Service` for what the customer reserves and a `ServiceOffering` for how and where the host sells or schedules it. Configure duration, schedules, resource requirements, exceptions, and booking policies at their applicable scope.
 
-Use `ON_DEMAND` when customers choose a time calculated from schedules and resource availability. Examples include rooms, practitioners, stylists, technicians, service bays, and flexible admission.
+| Inventory mode | Use it when | Authority inside the booking transaction |
+| --- | --- | --- |
+| `ON_DEMAND` | Customers choose a time computed from schedules and availability. | Overlapping allocations and configured resource capacity. |
+| `FIXED_OCCURRENCE` | The host publishes an `Occurrence` with stored bounds and finite or unlimited capacity. | The occurrence’s available quantity and any configured resource requirements. |
 
-Use `FIXED_OCCURRENCE` when the host publishes a stored session. Examples include classes, tours, workshops, and timed admission. An occurrence may have finite or unlimited capacity.
+A product can combine modes. The museum’s [admission model](../../examples/museum/src/admission.ts) covers flexible and scheduled admission. The academy’s [host](../../examples/academy/src/reserbase.ts) composes fixed classes and finite series. Keep vertical data in host-owned entities. The [auto-service extension](../../examples/auto-service/src/extension.ts) shows how vehicle data participates through extension registration.
 
-A product may use both modes. The museum example uses fixed occurrences for scheduled admission and on-demand resources for flexible admission.
+## Compose public operations
 
-## 2. Map the product catalog
+Build one server and one namespaced TypeORM `DataSource` per application process. Include host and extension entities and migrations in that same source when their writes must participate in booking transactions. Apply migrations during deployment before enabling traffic. Runtime initialization opens the connection. [Migration workflow](../../MIGRATIONS.md).
 
-Create the tenant and catalog in this order:
+The full server accepts persistence-backed operation services. The reference implementation wraps them with `createAuthorizedCoreOperationServices`. The shared [reference composition](../../examples/shared/src/create-reference-reserbase.ts) wires the real operation services, identity, authorization, and optional delivery. The [production example host](../../examples/shared/src/production-host.ts) demonstrates environment-based database selection and separate runtime initialization and migration calls. Use the runtime and migration split from the production example in deployed applications. The reference application also has a local bootstrap that can run migrations while opening the connection. The [salon host](../../examples/salon/src/reserbase.ts) selects a product configuration from this composition.
 
-1. Create the `Organization` that owns the data.
-2. Create the `ScopeNode` tree used for location defaults and manager authority.
-3. Create each capacity-bearing `Resource` and any `ResourcePool` used for assignment.
-4. Create the `Service` presented to customers.
-5. Create a `ServiceOffering` that selects the inventory mode, scope, ownership, visibility, and price definition.
-6. Attach schedules, exceptions, resource requirements, and booking policies.
-7. Create fixed `Occurrence` records when the offering uses `FIXED_OCCURRENCE`.
+Resolve principals and the active organization from authenticated session state or another verified host identity source. Choose the default `@reserbase/auth` implementation or provide a host `AuthAdapter`. Core operation authorization checks persisted tenant membership and operation-specific role, scope, ownership, or resource authority. Treat fixture principals, seeded credentials, and product data as example inputs.
 
-Keep vertical data in host-owned entities. A vehicle product may store manufacturer and model compatibility. A clinic scheduler may store specialty mappings. Core records should retain stable references instead of acquiring vertical-specific columns.
+Mount the App Router adapter on the Node.js runtime. Keep the API, administration, and CalDAV mounts consistent across server, routes, and clients. The reference application shows the [API route](../../apps/reference-next/app/api/reserbase/[[...path]]/route.ts), the [administration page](../../apps/reference-next/app/admin/reserbase/[[...path]]/page.tsx), and the [root Proxy](../../apps/reference-next/proxy.ts). For cookie-authenticated mutations, the Next.js request boundary requires the same origin and matching CSRF cookie and header. See the [customer booking API](./booking-host.md#mount-the-routes) for that contract.
 
-## 3. Share the host `DataSource`
 
-Create Reserbase entities and migrations for the selected database namespace, then add host and extension persistence to the same TypeORM `DataSource`.
+When mounting administration, derive the page’s client session from verified server context. The server still authorizes each administration operation against current permissions, even when the corresponding page or action is hidden.
 
-```ts
-import {
-  createDatabaseNamespace,
-  createReserbaseDataSourceConfiguration,
-} from "@reserbase/typeorm";
-import { DataSource } from "typeorm";
+To enable CalDAV, route its configured mount through the root Proxy and configure the server to verify a bearer token or per-device application password with the applicable `calendar:read` or `calendar:write` scopes. Keep the primary account password for normal account sign-in. The [reference composition](../../examples/shared/src/create-reference-reserbase.ts) shows both CalDAV credential verifiers.
 
-const namespace = createDatabaseNamespace({
-  dialect: "postgres",
-  schema: "reserbase",
-});
+## Handle customer mutations and retries
 
-const persistence = createReserbaseDataSourceConfiguration(namespace, {
-  extensionEntities: [VehicleEntity],
-  extensionMigrations: [CreateVehicleTables],
-});
+Use the generated `@reserbase/sdk` client for public operations. Availability is advisory. A write can fail after a customer selects an available time because the transaction checks current inventory and policy. Handle stable error codes and let the customer choose again when necessary.
 
-export const dataSource = new DataSource({
-  type: "postgres",
-  url: process.env.DATABASE_URL,
-  entities: [...persistence.entities],
-  migrations: [...persistence.migrations],
-  migrationsTransactionMode: persistence.migrationsTransactionMode,
-  synchronize: persistence.synchronize,
-});
-```
+Generate a key once per logical mutation where idempotency applies. Retain it with the original input across retries, including after a lost response. A changed input or a later cancellation needs its own key. Follow each operation’s required or optional key contract.
 
-Run ordered migrations during deployment. Do not enable TypeORM schema synchronization outside disposable tests. Keep the namespace stable after the first migration.
+OAuth client creation, API credential creation, application password creation, webhook subscription creation, and webhook secret rotation use one-time secret responses. Send those requests without an idempotency key. If the response is lost, revoke or replace the issued credential using its visible metadata. For a lost webhook creation response, rotate or disable the subscription. For a lost rotation response, rotate again.
 
-PostgreSQL defaults to the `reserbase` schema. MySQL may use a configured database or table prefix. SQLite uses a table prefix and does not provide a multi-process scale-out guarantee.
+## Keep extensions inside the host boundary
 
-## 4. Supply request identity and environment
+Register host entities, migrations, bounded validation, namespaced routes, permissions, and administration entries with `defineReserbaseExtension`. Use the shared booking services to preserve authorization and inventory checks. Schedule external effects such as notifications and payments outside the booking transaction. The bundled payment provider exercises deterministic contracts for tests and examples.
 
-The host may compose the default identity implementation from `@reserbase/auth` or supply a replacement `AuthAdapter`. The adapter resolves a request to a principal, optional active organization and session, and positive permission candidates. Server authorization still checks current membership, role, scope, resource, ownership, and revocation state.
-
-The host also resolves locale, timezone, request identifier, health, and readiness:
-
-```ts
-import { createReserbase, type ReserbaseConfig } from "@reserbase/core";
-
-const coreConfig = {
-  authAdapter,
-  requestEnvironment: {
-    async resolve(request: Request) {
-      return {
-        locale: resolveLocale(request),
-        timeZone: resolveTimeZone(request),
-        requestId: request.headers.get("x-request-id") ?? crypto.randomUUID(),
-      };
-    },
-  },
-  healthProbe,
-  readinessProbe,
-} satisfies ReserbaseConfig;
-
-export const core = createReserbase(coreConfig);
-```
-
-Do not copy the `x-example-role` adapters from the browser examples into a deployed application. They exist only to make representative scenarios deterministic.
-
-## 5. Compose public operations
-
-For a host that owns identity and catalog management, the booking host provides availability, booking creation, and cancellation. [Embed the Customer Booking API](./booking-host.md).
-
-For the full public API, build persistence-backed services for every public operation family, flatten them with `createCoreOperationServices`, and wrap them with `createAuthorizedCoreOperationServices`. The authorization service must use trusted request context and current persistence state.
-
-The public operation families cover:
-
-- system organizations, the active organization, scopes, and memberships.
-- resources, pools, services, and offerings.
-- resolved policies, schedules, availability, and occurrences.
-- bookings, booking series, waitlists, and audit queries.
-
-The reference application and salon example show how to compose persistence-backed operations in the host process. [Reference application](../../apps/reference-next/src/reserbase.ts) and [Salon host](../../examples/salon/src/reserbase.ts).
-
-## 6. Create the server and Next.js adapter
-
-Pass the shared core instance, `DataSource`, authorized operations, and one mount-path object into the server. Initialize the configured `DataSource` and run migrations before serving database-backed operations.
-
-```ts
-import { createNextReserbase } from "@reserbase/next";
-import {
-  createPublicMountPaths,
-  createReserbaseServer,
-} from "@reserbase/server";
-
-const publicMountPaths = createPublicMountPaths({
-  apiPath: "/api/reserbase/v1",
-  administrationPath: "/admin/reserbase",
-  caldavPath: "/reserbase/dav",
-});
-
-const server = createReserbaseServer({
-  core,
-  dataSource,
-  operations: authorizedOperations,
-  publicMountPaths,
-  async initializeDataSource() {
-    if (!dataSource.isInitialized) {
-      await dataSource.initialize();
-      await dataSource.runMigrations();
-    }
-    return dataSource;
-  },
-});
-
-export const reserbase = createNextReserbase({ server });
-```
-
-Mount the standard HTTP methods in an explicit App Router shim:
-
-```ts
-// app/api/reserbase/[[...path]]/route.ts
-import { reserbase } from "../../../../src/reserbase.js";
-
-export const runtime = "nodejs";
-
-export const {
-  GET,
-  POST,
-  PUT,
-  PATCH,
-  DELETE,
-  HEAD,
-  OPTIONS,
-} = reserbase;
-```
-
-The API, administration, and CalDAV paths must be canonical, distinct, and non-overlapping. Serve the CalDAV path from the root Next.js Proxy and configure scoped bearer-token and application-password authentication before exposing it. CalDAV reads and writes use the same booking policies and inventory transactions as REST operations.
-
-## 7. Build the customer flow with the SDK
-
-Reserbase does not supply a general customer storefront. Build product discovery, service presentation, checkout, and account pages in the host application. Use the generated client for availability and mutations.
-
-```ts
-import {
-  ReserbaseApiError,
-  createReserbaseClient,
-} from "@reserbase/sdk";
-
-const client = createReserbaseClient({
-  baseUrl: `${window.location.origin}/api/reserbase/v1`,
-});
-
-const availability = await client.availabilityRead({
-  organizationId,
-  query: {
-    serviceOfferingId,
-    startLocalDate: "2030-01-01",
-    endLocalDate: "2030-01-07",
-    durationMinutes: 60,
-    displayTimeZone: "Asia/Seoul",
-  },
-});
-renderAvailability(availability);
-
-try {
-  const booking = await client.bookingCreate({
-    organizationId,
-    idempotencyKey: crypto.randomUUID(),
-    body: {
-      serviceOfferingId,
-      requestedTime: {
-        kind: "ON_DEMAND",
-        startInstant: "2030-01-03T01:00:00.000Z",
-        endInstant: "2030-01-03T02:00:00.000Z",
-        timeZone: "Asia/Seoul",
-      },
-      partySize: 1,
-      participantIds: [],
-      resourceSelections: [],
-    },
-  });
-  renderBooking(booking);
-} catch (error) {
-  if (error instanceof ReserbaseApiError) {
-    renderStableError(error.code, error.requestId);
-  } else {
-    throw error;
-  }
-}
-```
-
-Availability is advisory. The booking transaction rechecks policy and inventory. A client must handle capacity conflicts even when a previously displayed `AvailabilitySlot` was available.
-
-Every public mutation accepts an idempotency key, and required booking mutations reject a missing key. Reuse the same key only when retrying the same logical input.
-
-## 8. Add administration
-
-Mount `AdminApp` in a host-owned catch-all page and provide a client session derived from the server request context. The administration interface calls the same public API used by external clients. Page visibility is not an authorization control, so every server operation must remain protected.
-
-Use the implementation in [`apps/reference-next/app/admin/reserbase/[[...path]]/page.tsx`](../../apps/reference-next/app/admin/reserbase/[[...path]]/page.tsx) as the integration reference. Replace its development authentication and process-lifetime credential material before deployment.
-
-## 9. Extend without branching core behavior
-
-Use `defineReserbaseExtension` for host-owned entities, migrations, bounded validation hooks, namespaced routes, permissions, and administration entries. Extension routes live below `/extensions/<extension-name>`.
-
-An extension may reject an operation during bounded pre-commit validation. It may not replace tenant predicates, authorization, inventory locking, or database transactions. Network and other irreversible effects must not run inside a booking transaction.
-
-The [auto-service extension](../../examples/auto-service/src/extension.ts) demonstrates entity, migration, validation, route, permission, administration, and OpenAPI registration while keeping vehicle facts outside core tables.
-
-## Deployment checklist
-
-- Use Node.js `^22.13.0 || >=24.11.0` and the Node.js runtime, not the Edge runtime.
-- Use PostgreSQL or MySQL for a multi-instance production deployment.
-- Run migrations and disable schema synchronization.
-- Resolve identity through a host-owned `AuthAdapter`.
-- Enforce the active organization in trusted server context.
-- Keep booking transactions free of network calls.
-- Send a new idempotency key for each new logical mutation.
-- Treat examples as executable specifications, not production security or persistence configuration.
-- Treat the deterministic payment provider as contract and example infrastructure. It does not move real funds.
-- Treat the workspace as unreleased until installation tooling, operating diagnostics, complete example and database acceptance, benchmark evidence, and release packaging are present.
+Use PostgreSQL or MySQL for multi-process deployments and SQLite only for local or single-node use. [Operating guide](../../OPERATIONS.md).

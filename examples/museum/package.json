@@ -5,11 +5,11 @@
   "type": "module",
   "scripts": {
     "build": "next build",
-    "build-dependencies": "pnpm --filter @reserbase/core build && pnpm --filter @reserbase/typeorm build && pnpm --filter @reserbase/server build",
-    "prebuild": "pnpm --filter @reserbase/example-museum^... build",
+    "build-dependencies": "pnpm --filter @reserbase/example-museum^... --workspace-concurrency=1 --if-present run build",
+    "prebuild": "pnpm run build-dependencies",
     "start": "next start",
     "test": "pnpm run build-dependencies && vitest run --root . --config package.json test/reservation.test.ts",
-    "test:browser": "pnpm --filter @reserbase/testing build && node --experimental-strip-types test/browser/representative-flows.browser.ts",
+    "test:browser": "node --experimental-strip-types test/browser/representative-flows.browser.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "engines": {

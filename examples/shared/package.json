@@ -24,7 +24,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --config vitest.config.ts"
+    "test": "pnpm --filter @reserbase/example-shared^... --workspace-concurrency=1 --if-present run build && vitest run --config vitest.config.ts"
   },
   "engines": {
     "node": "^22.13.0 || >=24.11.0"
