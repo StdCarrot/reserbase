@@ -65,7 +65,7 @@ function portFromCompose(value) {
   return Number(match[1]);
 }
 
-async function assertClosed(port) {
+export async function assertClosed(port) {
   await new Promise((resolve, reject) => {
     const connection = createConnection({ host: "127.0.0.1", port });
     connection.setTimeout(2_000, () => { connection.destroy(); reject(new Error(`Listener ${port} did not settle`)); });
@@ -74,7 +74,7 @@ async function assertClosed(port) {
   });
 }
 
-async function waitForDatabase(compose, service, env) {
+async function waitForDatabase(compose, service, env, signal) {
   // Probe TCP, because first-start PostgreSQL/MySQL may temporarily accept
   // socket-only connections while provisioning an empty volume.
   const ping = service === "postgres"
@@ -82,20 +82,22 @@ async function waitForDatabase(compose, service, env) {
     : ["mysqladmin", "ping", "--protocol=tcp", "-h", "127.0.0.1", "--connect-timeout=2", "--silent"];
   const deadline = Date.now() + 150_000;
   while (Date.now() < deadline) {
+    signal?.throwIfAborted();
     try {
       output("docker", [...compose, "exec", "-T", service, ...ping], env);
       return;
     } catch {
-      await setTimeout(1_500);
+      await setTimeout(1_500, undefined, { signal });
     }
   }
   throw new Error(`Compatibility ${service} did not become ready on TCP`);
 }
 
-export async function withDatabases(targets, observe, run) {
+export async function withDatabases(targets, observe, run, options = {}) {
   const services = targets.filter((target) => target !== "sqlite");
   if (services.length === 0) return run({ environment: { ...runEnvironment } });
-  const project = `reserbase-release-${randomBytes(8).toString("hex")}`;
+  const project = options.project ?? `reserbase-release-${randomBytes(8).toString("hex")}`;
+  if (!/^reserbase-release-[0-9a-f]{16}$/u.test(project)) throw new Error("Invalid release fixture project");
   const compose = ["compose", "--file", composeFile, "--project-name", project];
   const env = {
     ...runEnvironment,
@@ -108,8 +110,15 @@ export async function withDatabases(targets, observe, run) {
   const containers = {};
   let failure;
   let result;
+  const resourceKinds = ["container", "volume", "network"];
+  const resources = (kind) => output("docker", [kind, "ls", ...(kind === "container" ? ["-a"] : []),
+    "-q", "--filter", `label=com.docker.compose.project=${project}`], env);
+  if (options.project !== undefined && resourceKinds.some((kind) => resources(kind) !== "")) {
+    throw new Error("Compatibility project already exists");
+  }
   await observe({ project, services, state: "starting" });
   try {
+    options.signal?.throwIfAborted();
     await command("docker", [...compose, "up", "--detach", ...services], env);
     for (const service of services) {
       const port = portFromCompose(output("docker", [...compose, "port", service, service === "postgres" ? "5432" : "3306"], env));
@@ -127,7 +136,7 @@ export async function withDatabases(targets, observe, run) {
       delete process.env[`${prefix}_PASSWORD`];
       delete runEnvironment[`${prefix}_PASSWORD`];
       resourcePorts.push(port);
-      await waitForDatabase(compose, service, env);
+      await waitForDatabase(compose, service, env, options.signal);
       containers[service] = output("docker", [...compose, "ps", "--quiet", service], env);
       const version = output("docker", [...compose, "exec", "-T", service, service === "postgres" ? "postgres" : "mysqld", "--version"], env);
       await observe({ project, service, port, version, state: "ready" });
@@ -155,9 +164,8 @@ export async function withDatabases(targets, observe, run) {
   }
   try {
     await command("docker", [...compose, "down", "--volumes", "--remove-orphans"], env);
-    for (const kind of ["container", "volume", "network"]) {
-      const args = [kind, "ls", ...(kind === "container" ? ["-a"] : []), "-q", "--filter", `label=com.docker.compose.project=${project}`];
-      if (output("docker", args, env) !== "") throw new Error(`Compatibility ${kind} cleanup incomplete`);
+    for (const kind of resourceKinds) {
+      if (resources(kind) !== "") throw new Error(`Compatibility ${kind} cleanup incomplete`);
     }
     await Promise.all(resourcePorts.map(assertClosed));
     await observe({ project, state: "removed", closedPorts: resourcePorts });

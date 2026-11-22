@@ -1,4 +1,14 @@
-const verifier = new URL("../../../../scripts/verify-representative-scenarios.mjs", import.meta.url);
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
-process.argv.splice(2, 0, "--implementation", "museum", "--target", "postgres", "--surface", "browser");
-await import(verifier.href);
+const verifier = fileURLToPath(new URL("../../../../scripts/verify-representative-scenarios.mjs", import.meta.url));
+const result = spawnSync(process.execPath, [
+  verifier,
+  "--implementation", "museum",
+  "--target", "postgres",
+  "--surface", "browser",
+  ...process.argv.slice(2),
+], { stdio: "inherit" });
+
+if (result.error !== undefined) throw result.error;
+process.exitCode = result.status ?? 1;

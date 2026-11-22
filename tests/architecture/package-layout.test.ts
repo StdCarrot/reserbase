@@ -130,6 +130,7 @@ async function expectedPackageArchivePaths(packageRoot: string) {
   return [
     ...expectedDistPaths(sourcePaths),
     ...licensePaths,
+    "NOTICE",
     "package.json",
   ].sort();
 }

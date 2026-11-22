@@ -19,11 +19,18 @@ The repository currently contains:
 
 Reserbase will not ship a customer-facing booking interface. Host applications will build that experience against the public API.
 
-The packages remain at workspace version `0.0.0` and are not published to a package registry. Installation tooling, operating diagnostics, complete acceptance for all six representative examples, release database and benchmark evidence, and release packaging are not complete. The bundled payment provider is deterministic test and example infrastructure. It does not move real funds.
+The packages remain at workspace version `0.0.0` and are not published to a package registry. The bundled payment provider is deterministic test and example infrastructure. It does not move real funds.
 
 ## Documentation
 
 Start with the [Reserbase documentation](docs/README.md) for the project introduction, repository Quick Start, product integration guide, and example catalog.
+
+- [Installation](INSTALLATION.md)
+- [Operations](OPERATIONS.md)
+- [Migrations](MIGRATIONS.md)
+- [Backup and recovery](RECOVERY.md)
+- [Reference benchmarks](BENCHMARKS.md)
+- [Release policy](RELEASING.md)
 
 ## License
 

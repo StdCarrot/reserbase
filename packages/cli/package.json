@@ -2,6 +2,7 @@
   "name": "@reserbase/cli",
   "version": "0.0.0",
   "type": "module",
+  "license": "Apache-2.0",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
@@ -16,6 +17,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist"
   ],
   "scripts": {

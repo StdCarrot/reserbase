@@ -65,7 +65,7 @@ The current workspace implements:
 
 ## Development status
 
-The packages use workspace version `0.0.0` and are not presented as a registry release. The installation CLI, operating diagnostics, complete six-example acceptance matrix, release database matrix, PostgreSQL benchmark and MySQL comparison, and release packaging are pending. The bundled payment provider is a deterministic contract and example implementation and does not move real funds.
+The packages use workspace version `0.0.0` and are not presented as a registry release. The bundled payment provider is a deterministic contract and example implementation and does not move real funds.
 
 Choose the default identity implementation or supply a host-owned `AuthAdapter`, and use production database configuration when evaluating an application integration. Treat the authentication headers, in-memory SQLite databases, fixed identifiers, and scenario-specific public-operation adapters in the examples as test fixtures.
 
