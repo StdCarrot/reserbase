@@ -139,4 +139,4 @@ For catalog administration, extensions, or additional public operations, use the
 
 ## Operational checks
 
-The probe endpoints belong to the full server. For their paths and readiness behavior, see [Health and migration checks](../../OPERATIONS.md#health-and-migration-checks). A booking-only integration supplies process and database probes through its host.
+The probe endpoints belong to the full server. A booking-only integration supplies process and database probes through its host. The booking host defaults to TypeORM rate-limit storage. Schedule maintenance to prune expired buckets. [Health and migration checks](../../OPERATIONS.md#health-and-migration-checks) and [Scheduled jobs and delivery](../../OPERATIONS.md#scheduled-jobs-and-delivery).

@@ -56,6 +56,7 @@ import { resourceEntityName } from "../entities/resource.js";
 import { scheduleExceptionEntityName } from "../entities/schedule-exception.js";
 import { scheduleRuleEntityName } from "../entities/schedule-rule.js";
 import { serviceOfferingEntityName } from "../entities/service-offering.js";
+import { waitlistEntryEntityName } from "../entities/waitlist-entry.js";
 import {
   createTypeOrmBookingTransitionRepository,
 } from "./booking-transition-repository.js";
@@ -76,6 +77,7 @@ import {
 export interface TypeOrmBookingSeriesRepository extends BookingSeriesRepository {}
 
 export type TypeOrmBookingSeriesRepositoryOptions = Readonly<{
+  recordInventoryChange?(before: readonly Booking[], after: readonly Booking[]): Promise<void>;
   prepareReplacements?(
     bookings: readonly Booking[],
   ): Promise<readonly (Readonly<{
@@ -916,7 +918,9 @@ export function createTypeOrmBookingSeriesRepository(
         dataSource,
         activeManager,
       );
-      const current = await transitions.findById(context, selectedRow.bookingId);
+      const current = await transitions.findById(context, selectedRow.bookingId, {
+        deferInventoryLocks: input.replacement !== null,
+      });
       if (current === null) {
         throw tenantRecordNotFound();
       }
@@ -953,6 +957,10 @@ export function createTypeOrmBookingSeriesRepository(
           reason: "Booking series occurrence excluded.",
         }));
       }
+      await options.recordInventoryChange?.(
+        [current],
+        persistedReplacement === null ? [] : [persistedReplacement],
+      );
       const overrideRepository = activeManager.getRepository(
         bookingOccurrenceOverrideEntityName,
       );
@@ -1067,6 +1075,23 @@ export function createTypeOrmBookingSeriesRepository(
         bookingSeriesId: record.bookingSeriesId,
         bookingId: In(movedRows.map(({ bookingId }) => bookingId)),
       }, { bookingSeriesId: newBookingSeriesId });
+      const movedRecurrences = new Map<string, string[]>();
+      for (const { occurrenceId, recurrenceId } of movedRows) {
+        if (occurrenceId === null || recurrenceId === null) continue;
+        const recurrences = movedRecurrences.get(occurrenceId) ?? [];
+        recurrences.push(recurrenceId);
+        movedRecurrences.set(occurrenceId, recurrences);
+      }
+      const waitlist = activeManager.getRepository(waitlistEntryEntityName);
+      for (const [occurrenceId, recurrenceIds] of movedRecurrences) {
+        await waitlist.update({
+          organizationId: identity.organizationId,
+          bookingSeriesId: record.bookingSeriesId,
+          occurrenceId,
+          recurrenceId: In(recurrenceIds),
+          state: "WAITING",
+        }, { bookingSeriesId: newBookingSeriesId, updatedAt: databaseTime });
+      }
       await activeManager.getRepository(bookingSeriesEntityName).update({
         organizationId: identity.organizationId,
         bookingSeriesId: record.bookingSeriesId,
@@ -1127,7 +1152,9 @@ export function createTypeOrmBookingSeriesRepository(
       );
       const currentBookings = [];
       for (const [index, row] of rows.entries()) {
-        const current = await transitions.findById(context, row.bookingId);
+        const current = await transitions.findById(context, row.bookingId, {
+          deferInventoryLocks: true,
+        });
         const replacement = input.replacements[index];
         if (current === null || replacement === undefined) {
           throw tenantRecordNotFound();
@@ -1192,6 +1219,7 @@ export function createTypeOrmBookingSeriesRepository(
       for (const [index, replacement] of input.replacements.entries()) {
         await extensions?.[index]?.persist(replacement.bookingId);
       }
+      await options.recordInventoryChange?.(currentBookings, persisted);
       const update = await activeManager.getRepository(bookingSeriesEntityName)
         .update({
           organizationId: identity.organizationId,

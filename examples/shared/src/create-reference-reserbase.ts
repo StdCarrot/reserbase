@@ -322,33 +322,38 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
       ),
       async requestContext(auth, request) {
         await initializeReferenceCompositionDataSource();
-        const membership = await dataSource
-          .getRepository("ReserbaseMembership")
-          .findOneBy({
+        const runner = dataSource.createQueryRunner("master");
+        try {
+          const membership = await runner.manager
+            .getRepository("ReserbaseMembership")
+            .findOneBy({
+              organizationId: auth.organizationId,
+              principalId: auth.principalId,
+              state: "ACTIVE",
+            }) as Readonly<{ permissionIds?: unknown }> | null;
+          const permissionIds = membership?.permissionIds;
+          return Object.freeze({
+            locale: request.headers.get("accept-language")?.split(",")[0] ?? "en",
             organizationId: auth.organizationId,
-            principalId: auth.principalId,
-            state: "ACTIVE",
-          }) as Readonly<{ permissionIds?: unknown }> | null;
-        const permissionIds = membership?.permissionIds;
-        return Object.freeze({
-          locale: request.headers.get("accept-language")?.split(",")[0] ?? "en",
-          organizationId: auth.organizationId,
-          permissions: Object.freeze(
-            Array.isArray(permissionIds)
-              ? permissionIds
-                  .filter((value): value is string => typeof value === "string")
-                  .map((permissionId) => Object.freeze({ permissionId }))
-              : [],
-          ),
-          principal: Object.freeze({
-            kind: "principal" as const,
-            principalId: auth.principalId,
-          }),
-          requestId: request.headers.get("x-request-id")
-            ?? crypto.randomUUID(),
-          sessionId: auth.credentialId,
-          timeZone: "UTC",
-        });
+            permissions: Object.freeze(
+              Array.isArray(permissionIds)
+                ? permissionIds
+                    .filter((value): value is string => typeof value === "string")
+                    .map((permissionId) => Object.freeze({ permissionId }))
+                : [],
+            ),
+            principal: Object.freeze({
+              kind: "principal" as const,
+              principalId: auth.principalId,
+            }),
+            requestId: request.headers.get("x-request-id")
+              ?? crypto.randomUUID(),
+            sessionId: auth.credentialId,
+            timeZone: "UTC",
+          });
+        } finally {
+          await runner.release();
+        }
       },
       store: createTypeOrmCalendarRepository(dataSource),
     },

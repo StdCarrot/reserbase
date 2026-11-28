@@ -1,6 +1,7 @@
-import type { AuthAdapter, ReserbaseConfig } from "@reserbase/core";
 import type { DataSource } from "typeorm";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
+
+import { createTypeormOidcAdapter } from "../../../packages/auth/src/typeorm-oidc-adapter.js";
 
 import {
   destroyReferenceDataSource,
@@ -10,10 +11,11 @@ import {
 } from "../src/data-source.js";
 import { referenceReserbase } from "../src/reserbase.js";
 
-type ReferenceAuthComposition = typeof referenceReserbase & {
-  readonly authAdapter: AuthAdapter;
-  readonly coreConfig: ReserbaseConfig;
-};
+const credentialProtectionKey = vi.hoisted(() => {
+  const key = Buffer.alloc(32, 39);
+  vi.stubEnv("RESERBASE_CREDENTIAL_PROTECTION_KEY", key.toString("base64url"));
+  return key;
+});
 type BetterSqliteDriver = DataSource["driver"] & {
   databaseConnection?: unknown;
 };
@@ -27,13 +29,14 @@ function deferred() {
 }
 
 describe("reference default authentication persistence", () => {
+  afterAll(() => vi.unstubAllEnvs());
   afterEach(async () => {
     await destroyReferenceDataSource();
     vi.restoreAllMocks();
   });
 
   test("uses one lazy DataSource for core, server, provider, and protocol records", async () => {
-    const composition = referenceReserbase as ReferenceAuthComposition;
+    const composition = referenceReserbase;
     const authAdapter = composition.authAdapter;
 
     expect(authAdapter).toBeDefined();
@@ -56,36 +59,27 @@ describe("reference default authentication persistence", () => {
 
     const driver = referenceDataSource.driver as BetterSqliteDriver;
     const nativeConnection = driver.databaseConnection;
-    const createQueryRunner = referenceDataSource.createQueryRunner.bind(
-      referenceDataSource,
-    );
-    let deleteRecord: ReturnType<typeof vi.spyOn> | undefined;
-    const createTransactionalQueryRunner = vi.spyOn(
-      referenceDataSource,
-      "createQueryRunner",
-    ).mockImplementation((...arguments_) => {
-      const queryRunner = createQueryRunner(...arguments_);
-      deleteRecord = vi.spyOn(
-        queryRunner.manager.getRepository("ReserbaseProtocolRecord"),
-        "delete",
-      );
-      return queryRunner;
+    const principalId = "reference-session-principal";
+    await authAdapter.identity.createUser({ principalId });
+    const session = await authAdapter.identity.issueSession({
+      principalId, permissionVersion: 0, expiresInSeconds: 300, source: "PASSWORD",
     });
-    const getRepository = vi.spyOn(referenceDataSource, "getRepository");
+    const providerSessions = createTypeormOidcAdapter(referenceDataSource, credentialProtectionKey)("Session");
+    await providerSessions.upsert(session.sessionId, { accountId: principalId }, 300);
+    await expect(authAdapter.identity.resolveSession({ token: session.token }))
+      .resolves.toMatchObject({ principalId, sessionId: session.sessionId });
+    await expect(providerSessions.find(session.sessionId)).resolves.toMatchObject({ accountId: principalId });
+    const records = referenceDataSource.getRepository("ReserbaseProtocolRecord");
+    const stored = await records.findBy({ model: "Session" });
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ identifierKey: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u) });
+    expect(JSON.stringify(stored)).not.toContain(session.sessionId);
 
-    await authAdapter.revokeSession({ sessionId: "reference-session-1" });
+    await authAdapter.revokeSession({ sessionId: session.sessionId });
 
-    expect(getRepository).toHaveBeenCalledWith("ReserbaseProtocolRecord");
-    expect(createTransactionalQueryRunner).toHaveBeenCalledTimes(2);
-    expect(deleteRecord).toBeDefined();
-    expect(deleteRecord!).toHaveBeenCalledOnce();
-    expect(deleteRecord!).toHaveBeenCalledWith({
-      model: "Session",
-      identifierKey: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u),
-    });
-    expect(JSON.stringify(deleteRecord!.mock.calls)).not.toContain(
-      "reference-session-1",
-    );
+    await expect(authAdapter.identity.resolveSession({ token: session.token })).resolves.toBeUndefined();
+    await expect(providerSessions.find(session.sessionId)).resolves.toBeUndefined();
+    await expect(records.countBy({ model: "Session" })).resolves.toBe(0);
 
     expect(getReferenceDataSource()).toBe(referenceDataSource);
     expect(getReferenceDataSource().driver).toBe(driver);

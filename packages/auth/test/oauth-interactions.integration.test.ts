@@ -69,6 +69,19 @@ describe("OAuth interaction controller", () => {
       principalId: "principal-1",
       kind: "principal",
     });
+    await dataSource.getRepository("ReserbaseOrganization").insert({
+      organizationId: "organization-1",
+      displayName: "Organization One",
+      state: "ACTIVE",
+    });
+    await dataSource.getRepository("ReserbaseMembership").insert({
+      membershipId: "membership-1",
+      organizationId: "organization-1",
+      permissionIds: ["reserbase.booking.read"],
+      principalId: "principal-1",
+      roles: ["CUSTOMER"],
+      state: "ACTIVE",
+    });
   });
 
   afterEach(async () => {
@@ -101,6 +114,10 @@ describe("OAuth interaction controller", () => {
       interactionPath: "/api/reserbase/auth/interactions/consent",
       issuer,
       resourceAudience,
+      resolveInteractiveSession: async () => ({
+        principalId: "principal-1",
+        organizationId: "organization-1",
+      }),
       resourceScopes: ["api:read"],
     });
     const verifier = randomBytes(48).toString("base64url");
@@ -201,6 +218,25 @@ describe("OAuth interaction controller", () => {
     }
     expect(approvedRedirect?.searchParams.get("code"))
       .toEqual(expect.any(String));
+
+    const token = await protocol.handle(new Request(`${issuer}/token`, {
+      method: "POST",
+      body: new URLSearchParams({
+        client_id: "public-client",
+        code: approvedRedirect!.searchParams.get("code")!,
+        code_verifier: verifier,
+        grant_type: "authorization_code",
+        redirect_uri: `${clientOrigin}/callback`,
+      }),
+    }));
+    expect(token.status).toBe(200);
+    const issued = await token.json() as { access_token: string };
+    expect(JSON.parse(Buffer.from(
+      issued.access_token.split(".")[1]!, "base64url",
+    ).toString("utf8"))).toMatchObject({
+      sub: "principal-1",
+      active_organization: "organization-1",
+    });
 
     const deniedState = "denied-state";
     const deniedAuthorization = new URL(authorize);

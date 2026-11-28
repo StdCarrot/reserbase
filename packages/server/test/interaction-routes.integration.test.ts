@@ -59,13 +59,22 @@ function interactionService() {
       sessionId: "session-1",
       token: "session-token-marker",
     })),
+    resolveInteractiveSession: vi.fn<AuthInteractionService["resolveInteractiveSession"]>(
+      async () => ({
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        permissionVersion: 0,
+        principalId: "principal-1",
+        sessionId: "session-1",
+        source: "PASSWORD",
+      }),
+    ),
     resetPassword: vi.fn(async () => {}),
     beginTotp: vi.fn(async () => ({
       secret: "totp-secret-marker",
       uri: "otpauth://totp/example",
     })),
     confirmTotp: vi.fn(async () => ["recovery-code-marker"]),
-    recover: vi.fn(async () => undefined),
+    recover: vi.fn<AuthInteractionService["recover"]>(async () => undefined),
   };
 }
 
@@ -95,6 +104,7 @@ function principalContext() {
     timeZone: "UTC",
     permissions: Object.freeze([]),
     requestId: "interaction-request",
+    sessionId: "session-1",
   });
 }
 
@@ -111,12 +121,14 @@ function formRequest(
   values: Readonly<Record<string, string>>,
   requestOrigin = origin,
   cookieToken = csrfToken,
+  sessionToken?: string,
 ) {
   return new Request(`${origin}${path}`, {
     method: "POST",
     headers: {
       "content-type": "application/x-www-form-urlencoded",
-      cookie: `__Host-reserbase_csrf=${cookieToken}`,
+      cookie: `__Host-reserbase_csrf=${cookieToken}`
+        + (sessionToken === undefined ? "" : `; __Host-reserbase_session=${sessionToken}`),
       origin: requestOrigin,
     },
     body: new URLSearchParams({ csrfToken, ...values }),
@@ -313,10 +325,14 @@ describe("authentication interaction routes", () => {
       `${basePath}/password-reset`,
       resetCsrf,
       { password: "replacement-password" },
+      origin,
+      resetCsrf,
+      "session-token-marker",
     ));
 
     expect(resetService.resetPassword).toHaveBeenCalledWith({
       authenticatedPrincipalId: "principal-1",
+      interactiveSession: { sessionId: "session-1", source: "PASSWORD" },
       password: "replacement-password",
     });
     expect(reset?.status).toBe(303);
@@ -326,6 +342,51 @@ describe("authentication interaction routes", () => {
     expect(reset?.headers.getSetCookie()).toContain(
       "__Host-reserbase.csrf=; Path=/; Max-Age=0; Secure; SameSite=Lax",
     );
+  });
+
+  test("opens password recovery with a restricted interactive session", async () => {
+    const service = interactionService();
+    service.recover.mockResolvedValueOnce({
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      sessionId: "recovery-session-1",
+      token: "recovery-token-marker",
+    });
+    service.resolveInteractiveSession.mockResolvedValueOnce({
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      permissionVersion: 0,
+      principalId: "principal-1",
+      sessionId: "recovery-session-1",
+      source: "RECOVERY",
+    });
+    const { routes: interactionRoutes } = routes({ service });
+    const recoveryPath = `${basePath}/recovery`;
+    const resetPath = `${basePath}/password-reset`;
+    const recoveryView = await interactionRoutes.handle(new Request(`${origin}${recoveryPath}`));
+    const recovery = await interactionRoutes.handle(formRequest(
+      recoveryPath,
+      csrfFrom(recoveryView!),
+      { code: "recovery-code-marker", principalId: "principal-1" },
+    ));
+    expect(recovery?.status).toBe(303);
+    expect(recovery?.headers.get("location")).toBe(resetPath);
+    expect(recovery?.headers.get("set-cookie")).toContain("__Host-reserbase_session=recovery-token-marker;");
+
+    const resetView = await interactionRoutes.handle(new Request(`${origin}${resetPath}`));
+    const resetCsrf = csrfFrom(resetView!);
+    const reset = await interactionRoutes.handle(formRequest(
+      resetPath,
+      resetCsrf,
+      { password: "replacement-password" },
+      origin,
+      resetCsrf,
+      "recovery-token-marker",
+    ));
+    expect(reset?.status).toBe(303);
+    expect(service.resetPassword).toHaveBeenCalledWith({
+      authenticatedPrincipalId: "principal-1",
+      interactiveSession: { sessionId: "recovery-session-1", source: "RECOVERY" },
+      password: "replacement-password",
+    });
   });
 
   test("preserves OAuth login state and accepts only explicit consent decisions", async () => {
@@ -397,6 +458,9 @@ describe("authentication interaction routes", () => {
         decision: "unexpected",
         interaction: "oauth-consent-1",
       },
+      origin,
+      consentCsrf,
+      "session-token-marker",
     ));
 
     expect(invalidDecision?.status).toBe(400);
@@ -477,6 +541,9 @@ describe("authentication interaction routes", () => {
         decision: "approve",
         interaction: "replayed-interaction",
       },
+      origin,
+      csrf,
+      "session-token-marker",
     ));
     expect(replayedResponse?.status).toBe(400);
     expect(await replayedResponse?.text()).toBe("");

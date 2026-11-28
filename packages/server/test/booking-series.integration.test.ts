@@ -1,4 +1,5 @@
 import * as core from "@reserbase/core";
+import { createDatabaseFixture, type DatabaseFixture } from "@reserbase/testing";
 import * as typeormAdapter from "@reserbase/typeorm";
 import { DataSource, In } from "typeorm";
 import { afterEach, describe, expect, test } from "vitest";
@@ -79,14 +80,20 @@ type SeriesService = Readonly<{
 }>;
 
 const openDataSources = new Set<DataSource>();
+const openDatabaseFixtures = new Set<DatabaseFixture>();
 
 afterEach(async () => {
-  for (const dataSource of openDataSources) {
-    if (dataSource.isInitialized) {
-      await dataSource.destroy();
+  try {
+    for (const dataSource of openDataSources) {
+      if (dataSource.isInitialized) {
+        await dataSource.destroy();
+      }
     }
+  } finally {
+    openDataSources.clear();
+    for (const fixture of openDatabaseFixtures) await fixture.dispose();
+    openDatabaseFixtures.clear();
   }
-  openDataSources.clear();
 });
 
 function context(
@@ -469,11 +476,15 @@ function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
       ...arguments_: Parameters<typeof queryRunner.query>
     ) => {
       if (
-        arguments_[0]
-          === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS current_time"
+        arguments_[0] === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS current_time"
+        || arguments_[0] === 'SELECT CURRENT_TIMESTAMP AS "current_time"'
       ) {
         reads += 1;
         return [{ current_time: instant }];
+      }
+      if (arguments_[0] === "SELECT ROUND(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000) AS current_time_ms") {
+        reads += 1;
+        return [{ current_time_ms: Date.parse(instant) }];
       }
       return originalQuery(...arguments_);
     }) as typeof queryRunner.query;
@@ -482,15 +493,24 @@ function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
   return () => reads;
 }
 
-async function createFixture() {
-  const namespace = typeormAdapter.createDatabaseNamespace({
-    dialect: "sqlite",
-    tablePrefix: "booking_series_",
-  });
-  const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(
-    namespace,
+type WaitlistVariant = "postgres" | "mysql-database" | "mysql-prefix";
+
+async function createFixture(variant?: WaitlistVariant) {
+  const fixture = variant === undefined
+    ? undefined
+    : await createDatabaseFixture(variant === "postgres" ? "postgres" : "mysql");
+  if (fixture !== undefined) openDatabaseFixtures.add(fixture);
+  const namespace = typeormAdapter.createDatabaseNamespace(
+    variant === "postgres" ? { dialect: "postgres", schema: "booking_series" }
+      : variant === "mysql-database" && fixture !== undefined ? {
+        dialect: "mysql",
+        database: fixture.namespaceDatabaseName,
+      }
+      : variant === "mysql-prefix" ? { dialect: "mysql", tablePrefix: "booking_series_" }
+      : { dialect: "sqlite", tablePrefix: "booking_series_" },
   );
-  const dataSource = new DataSource({
+  const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(namespace);
+  const dataSource = fixture?.createDataSource(configuration) ?? new DataSource({
     type: "better-sqlite3",
     database: ":memory:",
     entities: [...configuration.entities],
@@ -875,7 +895,7 @@ describe("atomic booking series persistence", () => {
         targetKind: "RESOURCE",
         targetId: "classroom",
         resourceCount: 1,
-        capacityUnitsPerResource: 1,
+        capacityUnitsPerResource: 2,
         customerSelectionAllowed: true,
         deferredPoolCapacity: null,
         eligibleResourceIds: [],
@@ -927,6 +947,17 @@ describe("atomic booking series persistence", () => {
         resourceSelections: [],
         idempotencyKey: "public-series-exclusion",
       })).resolves.toMatchObject({ category: "VALUE" });
+    const release = await fixture.dataSource.getRepository("ReserbaseOutboxRecord")
+      .findOneByOrFail({ jobId: server.WAITLIST_PROMOTION_JOB_ID });
+    expect(JSON.parse(release.payload)).toMatchObject({
+      releasedQuantity: 2,
+      target: {
+        kind: "ON_DEMAND",
+        startInstant: "2026-07-20T10:00:00.000Z",
+        endInstant: "2026-07-20T11:00:00.000Z",
+        resourcePreferences: [{ targetKind: "RESOURCE", targetId: "classroom" }],
+      },
+    });
   }, 30_000);
 
   test("derives a public fixed-occurrence series from verified occurrences", async () => {
@@ -3638,14 +3669,18 @@ describe("atomic booking series persistence", () => {
     expect(audits).toHaveLength(6);
     const outbox = await fixture.dataSource.getRepository("ReserbaseOutboxRecord")
       .find({ order: { eventType: "ASC" } });
-    expect(outbox.map(({ eventType, aggregateId }) => ({ eventType, aggregateId })))
+    const releases = outbox.filter(({ jobId }) => jobId === server.WAITLIST_PROMOTION_JOB_ID);
+    expect(releases.map(({ payload }) => JSON.parse(payload).target.occurrenceId).sort())
+      .toEqual(["occurrence-2", "occurrence-3", "occurrence-4"]);
+    const seriesEvents = outbox.filter(({ jobId }) => jobId !== server.WAITLIST_PROMOTION_JOB_ID);
+    expect(seriesEvents.map(({ eventType, aggregateId }) => ({ eventType, aggregateId })))
       .toEqual([
         { eventType: "booking_series.created", aggregateId: plan.bookingSeriesId },
         { eventType: "booking_series.forward.edited", aggregateId: "series-edits-forward" },
         { eventType: "booking_series.occurrence.edited", aggregateId: plan.bookingSeriesId },
         { eventType: "booking_series.whole.edited", aggregateId: "series-edits-forward" },
       ]);
-    for (const row of outbox) {
+    for (const row of seriesEvents) {
       const payload = JSON.parse(row.payload) as Record<string, unknown>;
       expect(Object.keys(payload).sort()).toEqual([
         "bookingCount",
@@ -3730,6 +3765,86 @@ test("persists the finite CalDAV series in the booking transaction and leaves it
   expect(rejected?.status).toBe(403);
   expect((await store.list(calendar))[0]).toEqual(current);
 });
+
+test("typed finite series creation reclaims expired holds for all members", async () => {
+  const { dataSource, activeContext } = await createFixture();
+  const single = server.createBookingService({ dataSource });
+  const series = serviceFactory()({ dataSource });
+  const plan = createPlan("typed-series-expiry", 2);
+  const command = createInput(plan, ["occurrence-1", "occurrence-2"]);
+  const members = command.bookings.map((member) => ({ ...member, partySize: 2, allocations: [] }));
+  for (const [index, member] of members.entries()) {
+    await single.create(activeContext, {
+      auditEntryId: `audit-typed-series-hold-${index}`,
+      idempotencyKey: `typed-series-hold-${index}`,
+      booking: {
+        ...member, bookingId: `typed-series-hold-${index}`, bookingSeriesId: null,
+        recurrenceId: null, holdExpiresInstant: "2026-07-16T00:01:00.000Z",
+      },
+    });
+  }
+  useFixedDatabaseTime(dataSource, "2026-07-16T00:01:00.000Z");
+  const result = await series.create(activeContext, { ...command, bookings: members });
+  expect(result.category).toBe("CREATED");
+  await expect(series.create(activeContext, { ...command, bookings: members })).resolves.toEqual(result);
+  await expect(dataSource.getRepository("ReserbaseAuditEntry")
+    .countBy({ action: "booking.hold.expired" })).resolves.toBe(2);
+});
+
+test.each(["occurrence", "whole"] as const)(
+  "typed %s series edit reclaims destination inventory",
+  async (kind) => {
+    const { dataSource, activeContext } = await createFixture();
+    const single = server.createBookingService({ dataSource });
+    const series = serviceFactory()({ dataSource });
+    const plan = createPlan(`typed-${kind}-expiry`, 1);
+    const command = createInput(plan, ["occurrence-1"]);
+    await series.create(activeContext, command);
+    const destination = createPlan(`typed-${kind}-hold-plan`, 1, "2026-08-10");
+    await single.create(activeContext, {
+      auditEntryId: "audit-destination-hold",
+      idempotencyKey: "destination-hold-key",
+      booking: {
+        ...booking(destination, 0, "occurrence-4"),
+        bookingId: "destination-hold",
+        bookingSeriesId: null,
+        recurrenceId: null,
+        partySize: 2,
+        allocations: [],
+        holdExpiresInstant: "2026-07-16T00:01:00.000Z",
+      },
+    });
+    useFixedDatabaseTime(dataSource, "2026-07-16T00:01:00.000Z");
+
+    const replacement = replacementBooking(
+      plan, 0, "destination-replacement", "occurrence-4", "2026-08-10T10:00:00.000Z",
+    );
+    const edit = {
+      auditEntryId: "audit-typed-series-move",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T00:02:00.000Z",
+      idempotencyKey: "typed-series-move",
+    };
+    const move = () => kind === "occurrence"
+      ? series.editOccurrence(activeContext, {
+          ...edit,
+          occurrenceAuditEntryId: "audit-typed-series-override",
+          overrideId: "typed-series-override",
+          recurrenceId: plan.occurrences[0]!.recurrenceId,
+          replacement,
+        })
+      : series.editWhole(activeContext, { ...edit, durationMinutes: 60, replacements: [replacement] });
+    const result = await move();
+    expect(result.category).toBe("VALUE");
+    await expect(move()).resolves.toEqual(result);
+    await expect(dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({ bookingId: "destination-hold" }))
+      .resolves.toMatchObject({ status: "EXPIRED" });
+    await expect(dataSource.getRepository("ReserbaseOccurrence")
+      .findOneByOrFail({ occurrenceId: "occurrence-4" }))
+      .resolves.toMatchObject({ reservedQuantity: 1 });
+  },
+);
 
 test("finite series expiry and every member reservation commit or roll back together", async () => {
   const { dataSource, activeContext } = await createFixture();
@@ -3951,4 +4066,464 @@ test("prepares each new recurring booking transactionally and skips preparation 
     ...whole, extensionData: { fixture: "whole-reference" },
   })).resolves.toMatchObject({ category: "VALUE" });
   expect(await dataSource.query("SELECT * FROM fixture_booking_facts")).toHaveLength(5);
+});
+
+test.each([
+  ["series", "exclusion"],
+  ["ordinary", "exclusion"],
+  ["series", "move"],
+] as const)(
+  "promotes an eligible %s waitlist entry after a committed series %s",
+  async (queue, change) => {
+    const variant = process.env.RESERBASE_STAGE5_WAITLIST_VARIANT;
+    const { dataSource, activeContext } = await createFixture(
+      variant === "postgres" || variant === "mysql-database" || variant === "mysql-prefix"
+        ? variant
+        : undefined,
+    );
+    if (variant !== undefined) expect(dataSource.options.type).toBe(variant === "postgres" ? "postgres" : "mysql");
+    const plan = createPlan("series-waitlist-release", 1);
+    const service = serviceFactory()({ dataSource });
+    await service.create(activeContext, createInput(plan, ["occurrence-1"]));
+    const recurrenceId = plan.occurrences[0]!.recurrenceId;
+    const waitlist = typeormAdapter.createTypeOrmWaitlistRepository(dataSource);
+    const customer = context("participant");
+    const target = core.createFixedOccurrenceWaitlistTarget({
+      kind: "FIXED_OCCURRENCE",
+      serviceOfferingId: plan.serviceOfferingId,
+      scopeNodeId: plan.scopeNodeId,
+      occurrenceId: "occurrence-1",
+      capacityState: "FINITE",
+      bookingSeriesId: queue === "series" ? plan.bookingSeriesId : null,
+      recurrenceId: queue === "series" ? recurrenceId : null,
+    });
+    const entry = core.createWaitlistEntry({
+      organizationId: activeContext.organizationId,
+      waitlistEntryId: "series-release-entry",
+      createdByPrincipalId: "participant",
+      target,
+      quantity: 1,
+      promotionPolicy: "FIFO_HOLD",
+      state: "WAITING",
+      eligibility: { status: "ELIGIBLE" },
+      offerExpiresAt: null,
+      promotionClaim: null,
+      createdAt: "2026-07-16T00:00:00.000Z",
+      updatedAt: "2026-07-16T00:00:00.000Z",
+    });
+    await waitlist.insert(customer, entry);
+    const laterCustomer = context("outsider");
+    const laterTarget = core.createFixedOccurrenceWaitlistTarget({
+      ...target,
+      bookingSeriesId: queue === "series" ? null : plan.bookingSeriesId,
+      recurrenceId: queue === "series" ? null : recurrenceId,
+    });
+    await waitlist.insert(laterCustomer, core.createWaitlistEntry({
+      ...entry,
+      waitlistEntryId: "later-series-release-entry",
+      createdByPrincipalId: "outsider",
+      target: laterTarget,
+      createdAt: "2026-07-16T01:00:00.000Z",
+      updatedAt: "2026-07-16T01:00:00.000Z",
+    }));
+    const edit = {
+      auditEntryId: "audit-series-release",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T00:00:00.000Z",
+      idempotencyKey: "exclude-series-release",
+      occurrenceAuditEntryId: "audit-series-release-override",
+      overrideId: "series-release-override",
+      recurrenceId,
+      replacement: change === "move"
+        ? replacementBooking(
+          plan, 0, "series-release-replacement", "occurrence-2", "2026-07-27T10:00:00.000Z",
+        )
+        : null,
+    };
+    const outbox = dataSource.getRepository("ReserbaseOutboxRecord");
+    const jobId = server.WAITLIST_PROMOTION_JOB_ID;
+    const rollback = serviceFactory()({
+      dataSource,
+      transactionProbe() {
+        throw new Error("Series release rollback");
+      },
+    });
+    await expect(rollback.editOccurrence(activeContext, edit))
+      .rejects.toThrow("Series release rollback");
+    await expect(outbox.countBy({ jobId })).resolves.toBe(0);
+
+    const result = await service.editOccurrence(activeContext, edit);
+    await expect(service.editOccurrence(activeContext, edit)).resolves.toEqual(result);
+    await expect(outbox.countBy({ jobId })).resolves.toBe(1);
+    if (queue === "series") {
+      const claim = { target, availableQuantity: 1, claimId: "unrelated-series-claim" };
+      await expect(waitlist.claimNext(context("manager"), core.createWaitlistPromotionClaimInput(claim)))
+        .rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+      await expect(waitlist.claimById(context("manager"), core.createWaitlistPromotionClaimByIdInput({
+        ...claim,
+        waitlistEntryId: entry.waitlistEntryId,
+      }))).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    }
+
+    const runner = server.createJobRunner({
+      outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
+      registry: server.createJobRegistry([server.createWaitlistPromotionJob({
+        actorPrincipalId: "manager",
+        dataSource,
+      })]),
+    });
+    const run = () => runner.runOnce({
+      batchSize: 1,
+      attemptLimit: 1,
+      deadlineMilliseconds: 5_000,
+      leaseDurationSeconds: 10,
+      leaseOwner: "series-release-worker",
+      jobId,
+    });
+    await expect(run()).resolves.toMatchObject({ succeeded: 1 });
+    await expect(waitlist.findById(customer, "series-release-entry"))
+      .resolves.toMatchObject({ state: "OFFERED" });
+    await expect(waitlist.findById(laterCustomer, "later-series-release-entry"))
+      .resolves.toMatchObject({ state: "WAITING" });
+    await expect(run()).resolves.toMatchObject({ succeeded: 0 });
+  },
+  120_000,
+);
+
+test("does not publish promotions when a whole-series edit swaps occupied occurrences", async () => {
+  const { dataSource, activeContext } = await createFixture();
+  const plan = createPlan("series-swap-release", 2);
+  const service = serviceFactory()({ dataSource });
+  await service.create(activeContext, createInput(plan, ["occurrence-1", "occurrence-2"]));
+  await service.editWhole(activeContext, {
+    auditEntryId: "audit-series-swap-release",
+    bookingSeriesId: plan.bookingSeriesId,
+    changedInstant: "2026-07-16T00:00:00.000Z",
+    durationMinutes: 60,
+    idempotencyKey: "series-swap-release",
+    replacements: [
+      replacementBooking(
+        plan, 0, "swap-first", "occurrence-2", plan.occurrences[1]!.startInstant,
+      ),
+      replacementBooking(
+        plan, 1, "swap-second", "occurrence-1", plan.occurrences[0]!.startInstant,
+      ),
+    ],
+  });
+  await expect(dataSource.getRepository("ReserbaseOutboxRecord")
+    .countBy({ jobId: server.WAITLIST_PROMOTION_JOB_ID })).resolves.toBe(0);
+});
+
+test("promotes a party using seats freed by multiple recurrences at one occurrence", async () => {
+  const { dataSource, activeContext } = await createFixture();
+  const plan = createPlan("series-combined-release", 2);
+  const service = serviceFactory()({ dataSource });
+  await service.create(activeContext, createInput(plan, ["occurrence-1", "occurrence-2"]));
+  await service.editOccurrence(activeContext, {
+    auditEntryId: "audit-series-combined-move",
+    bookingSeriesId: plan.bookingSeriesId,
+    changedInstant: "2026-07-16T00:00:00.000Z",
+    idempotencyKey: "series-combined-move",
+    occurrenceAuditEntryId: "audit-series-combined-move-override",
+    overrideId: "series-combined-move",
+    recurrenceId: plan.occurrences[0]!.recurrenceId,
+    replacement: replacementBooking(plan, 0, "combined-at-second", "occurrence-2", plan.occurrences[1]!.startInstant),
+  });
+  const waitlist = typeormAdapter.createTypeOrmWaitlistRepository(dataSource);
+  const customer = context("participant");
+  await waitlist.insert(customer, core.createWaitlistEntry({
+    organizationId: activeContext.organizationId,
+    waitlistEntryId: "combined-release-party",
+    createdByPrincipalId: "participant",
+    target: core.createFixedOccurrenceWaitlistTarget({
+      kind: "FIXED_OCCURRENCE",
+      serviceOfferingId: plan.serviceOfferingId,
+      scopeNodeId: plan.scopeNodeId,
+      occurrenceId: "occurrence-2",
+      capacityState: "FINITE",
+      bookingSeriesId: null,
+      recurrenceId: null,
+    }),
+    quantity: 2,
+    promotionPolicy: "FIFO_HOLD",
+    state: "WAITING",
+    eligibility: { status: "ELIGIBLE" },
+    offerExpiresAt: null,
+    promotionClaim: null,
+    createdAt: "2026-07-16T00:00:00.000Z",
+    updatedAt: "2026-07-16T00:00:00.000Z",
+  }));
+  await service.editWhole(activeContext, {
+    auditEntryId: "audit-combined-release",
+    bookingSeriesId: plan.bookingSeriesId,
+    changedInstant: "2026-07-16T00:00:00.000Z",
+    durationMinutes: 60,
+    idempotencyKey: "combined-release",
+    replacements: [
+      replacementBooking(plan, 0, "combined-first", "occurrence-3", "2026-08-03T10:00:00.000Z"),
+      replacementBooking(plan, 1, "combined-second", "occurrence-4", "2026-08-10T10:00:00.000Z"),
+    ],
+  });
+  const jobId = server.WAITLIST_PROMOTION_JOB_ID;
+  await expect(dataSource.getRepository("ReserbaseOutboxRecord").countBy({ jobId })).resolves.toBe(2);
+  const runner = server.createJobRunner({
+    outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
+    registry: server.createJobRegistry([server.createWaitlistPromotionJob({ actorPrincipalId: "manager", dataSource })]),
+  });
+  await expect(runner.runOnce({
+    batchSize: 2,
+    attemptLimit: 1,
+    deadlineMilliseconds: 5_000,
+    leaseDurationSeconds: 10,
+    leaseOwner: "combined-release-worker",
+    jobId,
+  })).resolves.toMatchObject({ succeeded: 2 });
+  await expect(waitlist.findById(customer, "combined-release-party"))
+    .resolves.toMatchObject({ state: "OFFERED" });
+});
+
+test("promotes an existing recurrence queue after splitting and excluding its member", async () => {
+  const { dataSource, activeContext } = await createFixture();
+  const plan = createPlan("series-waitlist-split", 2);
+  const service = serviceFactory()({ dataSource });
+  await service.create(activeContext, createInput(plan, ["occurrence-1", "occurrence-2"]));
+  const recurrenceId = plan.occurrences[1]!.recurrenceId;
+  const waitlist = typeormAdapter.createTypeOrmWaitlistRepository(dataSource);
+  const customer = context("participant");
+  await waitlist.insert(customer, core.createWaitlistEntry({
+    organizationId: activeContext.organizationId,
+    waitlistEntryId: "split-release-entry",
+    createdByPrincipalId: "participant",
+    target: core.createFixedOccurrenceWaitlistTarget({
+      kind: "FIXED_OCCURRENCE",
+      serviceOfferingId: plan.serviceOfferingId,
+      scopeNodeId: plan.scopeNodeId,
+      occurrenceId: "occurrence-2",
+      capacityState: "FINITE",
+      bookingSeriesId: plan.bookingSeriesId,
+      recurrenceId,
+    }),
+    quantity: 1,
+    promotionPolicy: "FIFO_HOLD",
+    state: "WAITING",
+    eligibility: { status: "ELIGIBLE" },
+    offerExpiresAt: null,
+    promotionClaim: null,
+    createdAt: "2026-07-16T00:00:00.000Z",
+    updatedAt: "2026-07-16T00:00:00.000Z",
+  }));
+  const newBookingSeriesId = "series-waitlist-split-forward";
+  await service.editForward(activeContext, {
+    auditEntryId: "audit-series-waitlist-split",
+    bookingSeriesId: plan.bookingSeriesId,
+    newBookingSeriesId,
+    idempotencyKey: "series-waitlist-split",
+    occurrenceAuditEntryId: "audit-series-waitlist-split-override",
+    overrideId: "series-waitlist-split",
+    recurrenceId,
+  });
+  await service.editOccurrence(activeContext, {
+    auditEntryId: "audit-series-waitlist-split-exclusion",
+    bookingSeriesId: newBookingSeriesId,
+    changedInstant: "2026-07-16T00:00:00.000Z",
+    idempotencyKey: "series-waitlist-split-exclusion",
+    occurrenceAuditEntryId: "audit-series-waitlist-split-exclusion-override",
+    overrideId: "series-waitlist-split-exclusion",
+    recurrenceId,
+    replacement: null,
+  });
+  const jobId = server.WAITLIST_PROMOTION_JOB_ID;
+  const runner = server.createJobRunner({
+    outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
+    registry: server.createJobRegistry([server.createWaitlistPromotionJob({ actorPrincipalId: "manager", dataSource })]),
+  });
+  await expect(runner.runOnce({
+    batchSize: 1,
+    attemptLimit: 1,
+    deadlineMilliseconds: 5_000,
+    leaseDurationSeconds: 10,
+    leaseOwner: "split-release-worker",
+    jobId,
+  })).resolves.toMatchObject({ succeeded: 1 });
+  await expect(waitlist.findById(customer, "split-release-entry")).resolves.toMatchObject({
+    state: "OFFERED",
+    target: { bookingSeriesId: newBookingSeriesId, recurrenceId },
+  });
+});
+
+test("promotes a historical queue when one occurrence releases more than 64 recurrence interests", async () => {
+  const fixture = await createFixture();
+  const { dataSource, activeContext } = fixture;
+  const plan = createPlan("series-large-group-release", 65);
+  const service = serviceFactory()({ dataSource });
+  const originalIds = await insertPlanOccurrences(fixture, plan, "large-group-original");
+  const occurrences = dataSource.getRepository("ReserbaseOccurrence");
+  await occurrences.update({ occurrenceId: In(originalIds) }, {
+    capacityState: "UNLIMITED",
+    capacity: null,
+    reservedQuantity: null,
+  });
+  await occurrences.update({ occurrenceId: "occurrence-1" }, { capacity: 65 });
+  await typeormAdapter.createTypeOrmScheduleRepository(dataSource).replace(
+    activeContext,
+    core.createScheduleOwnerReference({ kind: "OFFERING", ownerId: plan.serviceOfferingId }),
+    schedule(1_051_200),
+  );
+  const input = createInput(plan, originalIds);
+  await service.create(activeContext, {
+    ...input,
+    bookings: input.bookings.map((member) => ({ ...member, allocations: [] })),
+  });
+  const edit = {
+    bookingSeriesId: plan.bookingSeriesId,
+    changedInstant: "2026-07-16T00:00:00.000Z",
+    durationMinutes: 60,
+  };
+  await service.editWhole(activeContext, {
+    ...edit,
+    auditEntryId: "audit-large-group-consolidate",
+    idempotencyKey: "large-group-consolidate",
+    replacements: plan.occurrences.map((_, index) => ({
+      ...replacementBooking(plan, index, `large-group-consolidate-${index}`, "occurrence-1", plan.occurrences[0]!.startInstant),
+      allocations: [],
+    })),
+  });
+
+  const customer = context("participant");
+  const waitlist = typeormAdapter.createTypeOrmWaitlistRepository(dataSource);
+  await waitlist.insert(customer, core.createWaitlistEntry({
+    organizationId: activeContext.organizationId,
+    waitlistEntryId: "large-group-last-interest",
+    createdByPrincipalId: "participant",
+    target: core.createFixedOccurrenceWaitlistTarget({
+      kind: "FIXED_OCCURRENCE",
+      serviceOfferingId: plan.serviceOfferingId,
+      scopeNodeId: plan.scopeNodeId,
+      occurrenceId: "occurrence-1",
+      capacityState: "FINITE",
+      bookingSeriesId: plan.bookingSeriesId,
+      recurrenceId: plan.occurrences[64]!.recurrenceId,
+    }),
+    quantity: 1,
+    promotionPolicy: "FIFO_HOLD",
+    state: "WAITING",
+    eligibility: { status: "ELIGIBLE" },
+    offerExpiresAt: null,
+    promotionClaim: null,
+    createdAt: "2026-07-16T00:00:00.000Z",
+    updatedAt: "2026-07-16T00:00:00.000Z",
+  }));
+  const releaseEdit = {
+    ...edit,
+    auditEntryId: "audit-large-group-release",
+    idempotencyKey: "large-group-release",
+    replacements: plan.occurrences.map((member, index) => ({
+      ...replacementBooking(plan, index, `large-group-release-${index}`, originalIds[index]!, member.startInstant),
+      allocations: [],
+    })),
+  };
+  const result = await service.editWhole(activeContext, releaseEdit);
+  await expect(service.editWhole(activeContext, releaseEdit)).resolves.toEqual(result);
+  await expect(service.editWhole(activeContext, {
+    ...releaseEdit,
+    replacements: [
+      ...releaseEdit.replacements.slice(0, 64),
+      { ...releaseEdit.replacements[64]!, bookingId: "large-group-changed-replay" },
+    ],
+  })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  const jobId = server.WAITLIST_PROMOTION_JOB_ID;
+  const records = await dataSource.getRepository("ReserbaseOutboxRecord").findBy({ jobId });
+  expect(records).toHaveLength(1);
+  expect(JSON.parse(records[0]!.payload)).toMatchObject({ releasedQuantity: 65 });
+  expect(Buffer.byteLength(records[0]!.payload)).toBeLessThan(1_024);
+  const runner = server.createJobRunner({
+    outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
+    registry: server.createJobRegistry([server.createWaitlistPromotionJob({ actorPrincipalId: "manager", dataSource })]),
+  });
+  await expect(runner.runOnce({
+    batchSize: 1,
+    attemptLimit: 1,
+    deadlineMilliseconds: 5_000,
+    leaseDurationSeconds: 10,
+    leaseOwner: "large-group-release-worker",
+    jobId,
+  })).resolves.toMatchObject({ succeeded: 1 });
+  await expect(waitlist.findById(customer, "large-group-last-interest"))
+    .resolves.toMatchObject({ state: "OFFERED" });
+});
+
+test("series release includes earlier matching history and excludes other series and physical times", async () => {
+  const { dataSource, activeContext } = await createFixture();
+  const plan = createPlan("series-physical-fifo", 2);
+  const otherSeries = createPlan("unrelated-physical-fifo", 1);
+  const service = serviceFactory()({ dataSource });
+  await service.create(activeContext, createInput(plan, ["occurrence-1", "occurrence-2"]));
+  await service.create(activeContext, createInput(otherSeries, ["occurrence-1"]));
+  const customer = context("participant");
+  const waitlist = typeormAdapter.createTypeOrmWaitlistRepository(dataSource);
+  const join = (waitlistEntryId: string, series: SeriesPlan, occurrenceId: string, createdAt: string) => (
+    waitlist.insert(customer, core.createWaitlistEntry({
+      organizationId: activeContext.organizationId,
+      waitlistEntryId,
+      createdByPrincipalId: "participant",
+      target: core.createFixedOccurrenceWaitlistTarget({
+        kind: "FIXED_OCCURRENCE",
+        serviceOfferingId: series.serviceOfferingId,
+        scopeNodeId: series.scopeNodeId,
+        occurrenceId,
+        capacityState: "FINITE",
+        bookingSeriesId: series.bookingSeriesId,
+        recurrenceId: series.occurrences[0]!.recurrenceId,
+      }),
+      quantity: 1,
+      promotionPolicy: "FIFO_HOLD",
+      state: "WAITING",
+      eligibility: { status: "ELIGIBLE" },
+      offerExpiresAt: null,
+      promotionClaim: null,
+      createdAt,
+      updatedAt: createdAt,
+    }))
+  );
+  const move = (index: number, newOccurrenceNumber: 1 | 3 | 4, startInstant: string) => {
+    const moveId = `physical-fifo-move-${index}-${newOccurrenceNumber}`;
+    return service.editOccurrence(activeContext, {
+      auditEntryId: `audit-${moveId}`,
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T00:00:00.000Z",
+      idempotencyKey: moveId,
+      occurrenceAuditEntryId: `audit-override-${moveId}`,
+      overrideId: moveId,
+      recurrenceId: plan.occurrences[index]!.recurrenceId,
+      replacement: replacementBooking(plan, index, moveId, `occurrence-${newOccurrenceNumber}`, startInstant),
+    });
+  };
+  await join("other-series-older-entry", otherSeries, "occurrence-1", "2026-07-15T00:00:00.000Z");
+  await join("matching-history-entry", plan, "occurrence-1", "2026-07-15T00:03:00.000Z");
+  await move(0, 3, "2026-08-03T10:00:00.000Z");
+  await join("other-time-older-entry", plan, "occurrence-3", "2026-07-15T00:01:00.000Z");
+  await move(1, 1, plan.occurrences[0]!.startInstant);
+  const jobId = server.WAITLIST_PROMOTION_JOB_ID;
+  const runner = server.createJobRunner({
+    outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
+    registry: server.createJobRegistry([server.createWaitlistPromotionJob({ actorPrincipalId: "manager", dataSource })]),
+  });
+  const run = () => runner.runOnce({
+    batchSize: 2,
+    attemptLimit: 1,
+    deadlineMilliseconds: 5_000,
+    leaseDurationSeconds: 10,
+    leaseOwner: "physical-fifo-release-worker",
+    jobId,
+  });
+  await expect(run()).resolves.toMatchObject({ succeeded: 2 });
+  await expect(waitlist.findById(customer, "matching-history-entry"))
+    .resolves.toMatchObject({ state: "WAITING" });
+  await move(1, 4, "2026-08-10T10:00:00.000Z");
+  await expect(run()).resolves.toMatchObject({ succeeded: 1 });
+  await expect(waitlist.findById(customer, "matching-history-entry"))
+    .resolves.toMatchObject({ state: "OFFERED" });
+  for (const id of ["other-series-older-entry", "other-time-older-entry"]) {
+    await expect(waitlist.findById(customer, id)).resolves.toMatchObject({ state: "WAITING" });
+  }
 });

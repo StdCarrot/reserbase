@@ -165,28 +165,33 @@ export function createAuthAdapter(
     scopes?: readonly string[],
   ) => {
     if (organizationId === undefined) return Object.freeze([]);
-    const membership = await dataSource
-      .getRepository("ReserbaseMembership")
-      .findOneBy({
-        organizationId,
-        principalId,
-        state: "ACTIVE",
-      });
-    if (membership === null) return Object.freeze([]);
-    const permissionIds = (
-      membership as { permissionIds?: unknown }
-    ).permissionIds;
-    if (
-      !Array.isArray(permissionIds)
-      || permissionIds.some((value) => typeof value !== "string")
-    ) {
-      return Object.freeze([]);
+    const runner = dataSource.createQueryRunner("master");
+    try {
+      const membership = await runner.manager
+        .getRepository("ReserbaseMembership")
+        .findOneBy({
+          organizationId,
+          principalId,
+          state: "ACTIVE",
+        });
+      if (membership === null) return Object.freeze([]);
+      const permissionIds = (
+        membership as { permissionIds?: unknown }
+      ).permissionIds;
+      if (
+        !Array.isArray(permissionIds)
+        || permissionIds.some((value) => typeof value !== "string")
+      ) {
+        return Object.freeze([]);
+      }
+      return Object.freeze((permissionIds as string[])
+        .filter((permissionId) => (
+          scopes === undefined || scopeAllows(permissionId, scopes)
+        ))
+        .map((permissionId) => Object.freeze({ permissionId })));
+    } finally {
+      await runner.release();
     }
-    return Object.freeze((permissionIds as string[])
-      .filter((permissionId) => (
-        scopes === undefined || scopeAllows(permissionId, scopes)
-      ))
-      .map((permissionId) => Object.freeze({ permissionId })));
   };
   let oauthProvider: ReturnType<typeof createOAuthOidcProvider> | undefined;
   const initializeOAuthProvider = async () => {
@@ -241,6 +246,19 @@ export function createAuthAdapter(
           : { publicOrigin }),
         resourceAudience,
         resourceScopes,
+        ...(permissionVersion === undefined ? {} : { permissionVersion }),
+        async resolveInteractiveSession(cookie) {
+          const token = sessionCookie(new Request(issuer, { headers: { cookie } }));
+          if (token === undefined) return undefined;
+          const session = await identity.resolveSession({ token });
+          if (session === undefined
+            || (session.source !== "PASSWORD" && session.source !== "EXTERNAL")
+            || (permissionVersion !== undefined
+              && await permissionVersion(session) !== session.permissionVersion)) {
+            return undefined;
+          }
+          return session;
+        },
       });
   };
   const resolveOAuthProvider = () => {
@@ -288,7 +306,7 @@ export function createAuthAdapter(
       const token = bearer === undefined ? sessionCookie(request) : undefined;
       if (token !== undefined) {
         const session = await identity.resolveSession({ token });
-        if (session !== undefined) {
+        if (session !== undefined && session.source !== "RECOVERY") {
           if (permissionVersion !== undefined) {
             const currentPermissionVersion = await permissionVersion({
               ...(session.organizationId === undefined

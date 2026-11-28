@@ -25,6 +25,7 @@ import {
 } from "../http/rate-limit.js";
 
 const csrfCookieName = "__Host-reserbase_csrf";
+const totpFactorProofCookieName = "__Host-reserbase_totp_proof";
 const [sessionCookieName] = BROWSER_SESSION_COOKIE_NAMES;
 const maximumBodyBytes = 16_384;
 
@@ -47,7 +48,8 @@ export interface AuthInteractionRouteConfig {
   readonly basePath: string;
   readonly publicOrigin: string;
   readonly renderer: AuthInteractionRenderer;
-  readonly service: AuthInteractionService;
+  readonly service: Omit<AuthInteractionService, "resolveInteractiveSession">
+    & Partial<Pick<AuthInteractionService, "resolveInteractiveSession">>;
   readonly oauth?: OAuthInteractionCommands;
 }
 
@@ -128,6 +130,7 @@ function clearSessionCookies() {
   return [
     `${sessionCookieName}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
     restCsrfCookie("", 0),
+    totpFactorProofCookie("", 0),
   ];
 }
 
@@ -135,7 +138,11 @@ function restCsrfCookie(token: string, maximumAge: number) {
   return `${REST_CSRF_COOKIE_NAME}=${token}; Path=/; Max-Age=${maximumAge}; Secure; SameSite=Lax`;
 }
 
-function sessionCookies(token: string, expiresAt: string) {
+function totpFactorProofCookie(token: string, maximumAge: number) {
+  return `${totpFactorProofCookieName}=${token}; Path=/; Max-Age=${maximumAge}; Secure; HttpOnly; SameSite=Lax`;
+}
+
+function sessionCookies(token: string, expiresAt: string, factorProof?: string) {
   const expires = new Date(expiresAt);
   if (Number.isNaN(expires.getTime())) {
     throw new TypeError("Authentication session expiry is invalid.");
@@ -147,6 +154,7 @@ function sessionCookies(token: string, expiresAt: string) {
   return [
     `${sessionCookieName}=${token}; Path=/; Max-Age=${maximumAge}; Secure; HttpOnly; SameSite=Lax`,
     restCsrfCookie(freshCsrf(), maximumAge),
+    ...(factorProof === undefined ? [] : [totpFactorProofCookie(factorProof, Math.min(maximumAge, 300))]),
   ];
 }
 
@@ -375,7 +383,9 @@ export function createAuthInteractionRoutes(input: Readonly<{
       try {
         interactionId = optionalValue(values, "interaction", 64);
         if (kind === "SIGN_IN") {
+          const verificationCode = optionalValue(values, "verificationCode", 23);
           const session = await input.config.service.signIn({
+            ...(verificationCode === undefined ? {} : { verificationCode }),
             organizationId: optionalValue(values, "organizationId", 64),
             password: value(values, "password", 1_024),
             principalId: value(values, "principalId", 64),
@@ -398,12 +408,12 @@ export function createAuthInteractionRoutes(input: Readonly<{
               principalId: value(values, "principalId", 64),
               request,
             });
-            for (const cookie of sessionCookies(session.token, session.expiresAt)) {
+            for (const cookie of sessionCookies(session.token, session.expiresAt, session.factorProof)) {
               response.headers.append("set-cookie", cookie);
             }
             return withSecurity(response);
           }
-          return redirect(returnTo, sessionCookies(session.token, session.expiresAt));
+          return redirect(returnTo, sessionCookies(session.token, session.expiresAt, session.factorProof));
         }
 
         if (kind === "RECOVERY") {
@@ -418,18 +428,34 @@ export function createAuthInteractionRoutes(input: Readonly<{
                 errorCode: "INVALID_RECOVERY_CODE",
                 returnTo,
               })
-            : redirect(returnTo, sessionCookies(session.token, session.expiresAt));
+            : redirect(`${basePath}/password-reset`, sessionCookies(session.token, session.expiresAt));
         }
 
-        if (principalId === undefined) {
+        const token = cookie(request, sessionCookieName);
+        const session = token === undefined || request.headers.has("authorization")
+          ? undefined
+          : await input.config.service.resolveInteractiveSession?.({ kind, token });
+        if (
+          session === undefined
+          || (session.source !== "RECOVERY" && (
+            session.principalId !== principalId
+            || session.sessionId !== context.sessionId
+            || session.organizationId !== context.organizationId
+          ))
+          || (session.source === "RECOVERY" && kind !== "PASSWORD_RESET")
+          || (session.source === "EXTERNAL" && kind !== "OAUTH_CONSENT")
+          || session.source === "SERVICE"
+        ) {
           return redirect(
             `${basePath}/sign-in?returnTo=${encodeURIComponent(url.pathname)}`,
           );
         }
-        if (kind === "PASSWORD_RESET") {
+        if (kind === "PASSWORD_RESET"
+          && (session.source === "PASSWORD" || session.source === "RECOVERY")) {
           await input.config.service.resetPassword({
-            authenticatedPrincipalId: principalId,
+            authenticatedPrincipalId: session.principalId,
             password: value(values, "password", 1_024),
+            interactiveSession: { sessionId: session.sessionId, source: session.source },
           });
           return redirect(`${basePath}/sign-in`, clearSessionCookies());
         }
@@ -442,16 +468,27 @@ export function createAuthInteractionRoutes(input: Readonly<{
             });
           }
           if (intent === "begin") {
+            const accountProof = optionalValue(values, "accountProof", 23);
+            const factorProof = cookie(request, totpFactorProofCookieName);
             const enrollment = await input.config.service.beginTotp({
-              accountLabel: principalId,
-              authenticatedPrincipalId: principalId,
+              accountLabel: session.principalId,
+              ...(accountProof === undefined ? {} : { accountProof }),
+              ...(factorProof === undefined ? {} : { factorProof }),
+              authenticatedPrincipalId: session.principalId,
               issuer: new URL(publicOrigin).hostname,
+              sessionId: session.sessionId,
             });
+            if (enrollment === undefined) {
+              return render(kind, request, { errorCode: "AUTHENTICATOR_PROOF_REQUIRED", returnTo });
+            }
             return render(kind, request, { enrollment, returnTo });
           }
+          const challenge = optionalValue(values, "challenge", 2_048);
           const recoveryCodes = await input.config.service.confirmTotp({
-            authenticatedPrincipalId: principalId,
+            authenticatedPrincipalId: session.principalId,
+            ...(challenge === undefined ? {} : { challenge }),
             code: value(values, "code", 16),
+            sessionId: session.sessionId,
           });
           return recoveryCodes === undefined
             ? render(kind, request, {
@@ -471,7 +508,7 @@ export function createAuthInteractionRoutes(input: Readonly<{
           return withSecurity(await input.config.oauth.finish({
             approved: decision === "approve",
             interactionId: value(values, "interaction", 64),
-            principalId,
+            principalId: session.principalId,
             request,
           }));
         }

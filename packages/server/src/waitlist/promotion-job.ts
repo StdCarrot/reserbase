@@ -108,15 +108,25 @@ function requestTarget(event: OutboxClaimedRecord) {
     || event.aggregate.type !== "booking"
   ) return invalidEvent();
   const payload = record(event.payload);
+  const seriesRelease = payload.seriesRelease === true;
   if (
-    !hasExactKeys(payload, ["releasedQuantity", "sourceEventId", "target"])
+    !hasExactKeys(payload, seriesRelease
+      ? ["releasedQuantity", "sourceEventId", "target", "seriesRelease"]
+      : ["releasedQuantity", "sourceEventId", "target"])
     || !Number.isSafeInteger(payload.releasedQuantity)
     || (payload.releasedQuantity as number) < 1
   ) return invalidEvent();
   identifier(event.aggregate.id);
   identifier(event.scope.organizationId);
   identifier(payload.sourceEventId);
-  return target(payload.target as JsonCompatibleValue);
+  const promotionTarget = target(payload.target as JsonCompatibleValue);
+  if (seriesRelease && (
+    promotionTarget.kind !== "FIXED_OCCURRENCE" || promotionTarget.bookingSeriesId === null
+  )) return invalidEvent();
+  return {
+    target: promotionTarget,
+    releasedSeats: seriesRelease ? payload.releasedQuantity as number : undefined,
+  };
 }
 
 export function createWaitlistPromotionJob(config: Readonly<{
@@ -139,7 +149,7 @@ export function createWaitlistPromotionJob(config: Readonly<{
   return Object.freeze<RegisteredJob>({
     jobId: WAITLIST_PROMOTION_JOB_ID,
     async run(event: OutboxClaimedRecord) {
-      const promotionTarget = requestTarget(event);
+      const request = requestTarget(event);
       const organizationId = event.scope.organizationId as string;
       const context = requireOrganizationContext({
         principal: { kind: "principal", principalId: actorPrincipalId },
@@ -150,9 +160,9 @@ export function createWaitlistPromotionJob(config: Readonly<{
         requestId: `waitlist-promotion-job:${event.eventId}`,
       });
       await service.promote(context, {
-        target: promotionTarget,
+        target: request.target,
         idempotencyKey: event.eventId,
-      });
+      }, request.releasedSeats);
     },
   });
 }

@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 
 import {
   createAdminPublicClient,
@@ -54,6 +54,7 @@ import {
   referenceNextReserbase,
   referenceReserbase,
 } from "../src/reserbase.js";
+import { resolveReferenceIdentityConfiguration } from "../src/public-origin.js";
 import { createReferenceWebhookSecretStore } from "../src/webhook-secret-store.js";
 
 const permissions = Object.freeze([
@@ -1198,29 +1199,44 @@ describe("reference delivery administration", () => {
       roles: ["ORG_ADMIN"],
       state: "ACTIVE",
     });
-    const session = await referenceReserbase.authAdapter.identity.issueSession({
-      expiresInSeconds: 300,
-      organizationId,
-      permissionVersion: 0,
-      principalId,
-      source: "PASSWORD",
-    });
+    const password = randomBytes(24).toString("base64url");
+    await referenceReserbase.authAdapter.identity.setPassword({ principalId, password });
+    const origin = resolveReferenceIdentityConfiguration().publicOrigin;
+    const signInUrl = `${origin}/api/reserbase/auth/interactions/sign-in`;
+    const form = await referenceNextReserbase.GET(new Request(signInUrl));
+    expect(form.status).toBe(200);
+    const formCookie = form.headers.getSetCookie()
+      .find((cookie) => cookie.startsWith("__Host-reserbase_csrf="))
+      ?.split(";", 1)[0];
+    if (formCookie === undefined) throw new Error("Sign-in form proof is absent.");
+    await form.body?.cancel();
+    const signIn = await referenceNextReserbase.POST(new Request(signInUrl, {
+      method: "POST",
+      headers: { origin, cookie: formCookie },
+      body: new URLSearchParams({
+        principalId, organizationId, password,
+        csrfToken: formCookie.slice(formCookie.indexOf("=") + 1),
+      }),
+    }));
+    expect(signIn.status).toBe(303);
+    const cookies = signIn.headers.getSetCookie().map((cookie) => cookie.split(";", 1)[0]!);
+    const restProof = cookies.find((cookie) => cookie.startsWith("__Host-reserbase.csrf="));
+    if (restProof === undefined) throw new Error("REST mutation proof is absent.");
     const authenticatedFetch = async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
-      const authenticated = new Request(request, {
-        headers: new Headers([
-          ...request.headers,
-          ["cookie", `reserbase_session=${session.token}`],
-        ]),
-      });
+      const headers = new Headers(request.headers);
+      headers.set("cookie", cookies.join("; "));
+      headers.set("origin", origin);
+      const authenticated = new Request(request, { headers });
       const handler = referenceNextReserbase[
         request.method as "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
       ];
       return handler(authenticated);
     };
     const client = createAdminPublicClient({
-      apiBaseUrl: "https://example.test/api/reserbase/v1",
+      apiBaseUrl: `${origin}/api/reserbase/v1`,
       organizationId,
+      csrfToken: restProof.slice(restProof.indexOf("=") + 1),
       fetch: authenticatedFetch,
       createIdempotencyKey: () => "reference-delivery-administration-mutation",
     });

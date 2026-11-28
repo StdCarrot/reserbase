@@ -22,8 +22,8 @@ catalogs:
       specifier: 19.2.2
       version: 19.2.2
     argon2:
-      specifier: 0.45.2
-      version: 0.45.2
+      specifier: 0.44.0
+      version: 0.44.0
     better-sqlite3:
       specifier: 12.11.1
       version: 12.11.1
@@ -604,7 +604,7 @@ importers:
         version: link:../core
       argon2:
         specifier: 'catalog:'
-        version: 0.45.2
+        version: 0.44.0
       oidc-provider:
         specifier: 'catalog:'
         version: 9.9.1
@@ -2065,8 +2065,8 @@ packages:
     resolution: {integrity: sha512-BJ8/l4R5LRE7hW9WdSuGYrLSHi2ynxeFpDFbH0K/CgNeY/tyhk+vO6TYxXC5r5CpUhNVX310xzPsN/H9lCdfOA==}
     engines: {node: '>=14'}
 
-  argon2@0.45.2:
-    resolution: {integrity: sha512-41gOiSQBpQf+7H7HyLZbUqRZxrNk5ps39TsJKILjWuOyAOialUkztuIVL/Y/l+n5iSA2C4/jFg3FUYso/cX7TA==}
+  argon2@0.44.0:
+    resolution: {integrity: sha512-zHPGN3S55sihSQo0dBbK0A5qpi2R31z7HZDZnry3ifOyj8bZZnpZND2gpmhnRGO1V/d555RwBqIK5W4Mrmv3ig==}
     engines: {node: '>=16.17.0'}
 
   assertion-error@2.0.1:
@@ -4612,7 +4612,7 @@ snapshots:
 
   ansis@4.3.1: {}
 
-  argon2@0.45.2:
+  argon2@0.44.0:
     dependencies:
       '@phc/format': 1.0.0
       cross-env: 10.1.0

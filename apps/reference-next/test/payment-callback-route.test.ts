@@ -32,6 +32,7 @@ function callbackHarness(
 function callbackRequest(input: Readonly<{
   body?: BodyInit | null;
   contentLength?: string;
+  signal?: AbortSignal;
 }> = {}) {
   return new Request(CALLBACK_URL, {
     method: "POST",
@@ -42,6 +43,7 @@ function callbackRequest(input: Readonly<{
       [SIGNATURE_HEADER]: "valid-signature",
     },
     ...(input.body === undefined ? {} : { body: input.body }),
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
     ...(input.body instanceof ReadableStream ? { duplex: "half" } : {}),
   } as RequestInit & { duplex?: "half" });
 }
@@ -96,6 +98,20 @@ describe("reference payment callback route", () => {
     await expectCallbackError(response);
     expect(harness.resolveRuntime).not.toHaveBeenCalled();
     expect(harness.accept).not.toHaveBeenCalled();
+  });
+
+  test("rejects a cancelled callback before resolving the delivery runtime", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const harness = callbackHarness();
+
+    const response = await harness.post(callbackRequest({
+      body: new Uint8Array([1]),
+      signal: controller.signal,
+    }));
+
+    await expectCallbackError(response);
+    expect(harness.resolveRuntime).not.toHaveBeenCalled();
   });
 
   test("forwards exactly 65,536 bytes once as one isolated Uint8Array", async () => {

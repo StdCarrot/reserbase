@@ -13,6 +13,7 @@ import {
 import {
   PASSWORD_HASH_PARAMETERS,
   createAuthAdapter,
+  createAuthInteractionService,
   createDefaultIdentityService,
   hashPassword,
   verifyPassword,
@@ -193,10 +194,12 @@ describe("default credentials and sessions", () => {
     );
   });
 
-  test("authenticates an existing password with the legacy Argon2id parameter order", async () => {
+  test.each([
+    ["0.45.1", "m=19456,p=1,t=2"],
+    ["0.45.2", "m=19456,t=2,p=1"],
+  ])("authenticates a password persisted by Argon2 %s", async (_version, parameters) => {
     const password = "Reserbase continuity fixture";
-    // Generated with argon2 0.45.1 and the Reserbase password parameters.
-    const legacyHash = "$argon2id$v=19$m=19456,p=1,t=2"
+    const persistedHash = `$argon2id$v=19$${parameters}`
       + "$cmVzZXJiYXNlLXRlc3QwMQ$DTNMPw+HfFOxuxFH+D74Pggc79w1r8AtI6Avj1Xp2vA";
     const service = createDefaultIdentityService({
       credentialProtectionKey,
@@ -206,7 +209,7 @@ describe("default credentials and sessions", () => {
     const credentials = dataSource.getRepository("ReserbasePrincipalCredential");
     const credential = { principalId, kind: "PASSWORD" };
     await service.setPassword({ principalId, password });
-    await credentials.update(credential, { secretHash: legacyHash });
+    await credentials.update(credential, { secretHash: persistedHash });
 
     const rateLimitKey = "signin:principal-1:127.0.0.1";
     await expect(service.verifyPassword({
@@ -220,7 +223,7 @@ describe("default credentials and sessions", () => {
       rateLimitKey,
     })).resolves.toBe(false);
     await expect(credentials.findOneBy(credential)).resolves.toMatchObject({
-      secretHash: legacyHash,
+      secretHash: persistedHash,
     });
   });
 
@@ -258,6 +261,57 @@ describe("default credentials and sessions", () => {
       { expiresAt: new Date("2000-01-01T00:00:00.000Z") },
     );
     await expect(service.resolveSession({ token: expired.token })).resolves.toBeUndefined();
+  });
+
+  test("uses the database clock for recent sessions and ends recovery authority after a reset", async () => {
+    const service = createDefaultIdentityService({ credentialProtectionKey, dataSource });
+    const parameters = {
+      principalId: "principal-1",
+      permissionVersion: 0,
+      expiresInSeconds: 300,
+    };
+    const recent = await service.issueSession({ ...parameters, source: "PASSWORD" });
+    await expect(service.resolveRecentSession({ token: recent.token }))
+      .resolves.toMatchObject({ sessionId: recent.sessionId, source: "PASSWORD" });
+
+    await dataSource.getRepository("ReserbaseAuthSession").update(
+      { sessionId: recent.sessionId },
+      { createdAt: new Date("2000-01-01T00:00:00.000Z") },
+    );
+    await expect(service.resolveSession({ token: recent.token }))
+      .resolves.toMatchObject({ sessionId: recent.sessionId });
+    await expect(service.resolveRecentSession({ token: recent.token }))
+      .resolves.toBeUndefined();
+
+    const recovery = await service.issueSession({ ...parameters, source: "RECOVERY" });
+    await expect(service.resolveRecentSession({ token: recovery.token }))
+      .resolves.toMatchObject({ sessionId: recovery.sessionId, source: "RECOVERY" });
+    const authenticator = await service.enrollTotp({
+      accountLabel: parameters.principalId,
+      issuer: "Reserbase",
+      principalId: parameters.principalId,
+    });
+    await expect(service.verifyTotp({
+      code: totpCode(authenticator.secret),
+      principalId: parameters.principalId,
+    })).resolves.toBe(true);
+    await service.issueRecoveryCodes({ count: 2, principalId: parameters.principalId });
+    await service.resetPassword({
+      password: "new account password",
+      principalId: parameters.principalId,
+      interactiveSession: { sessionId: recovery.sessionId, source: "RECOVERY" },
+    });
+    await expect(service.resolveRecentSession({ token: recovery.token }))
+      .resolves.toBeUndefined();
+    await expect(service.verifyPassword({
+      password: "new account password",
+      principalId: parameters.principalId,
+      rateLimitKey: "account-recovery",
+    })).resolves.toBe(true);
+    await expect(service.hasActiveTotp({ principalId: parameters.principalId }))
+      .resolves.toBe(true);
+    await expect(service.readMultiFactor({ principalId: parameters.principalId }))
+      .resolves.toMatchObject({ recoveryCodesRemaining: 2 });
   });
 
   test("issues hashed sessions, enforces organization context, and revokes password sessions on reset", async () => {
@@ -466,6 +520,93 @@ describe("default credentials and sessions", () => {
     ]);
   });
 
+  test("keeps the current authenticator and backup codes until one replacement commits", async () => {
+    const identity = createDefaultIdentityService({ credentialProtectionKey, dataSource });
+    const principalId = "principal-1";
+    const password = "fixture password for MFA";
+    await identity.setPassword({ password, principalId });
+    const old = await identity.enrollTotp({
+      accountLabel: principalId, issuer: "Reserbase", principalId,
+    });
+    await expect(identity.verifyTotp({ code: totpCode(old.secret), principalId }))
+      .resolves.toBe(true);
+    const [signInCode, spareCode] = await identity.issueRecoveryCodes({ count: 2, principalId });
+    const interaction = createAuthInteractionService({
+      identity,
+      interactionBasePath: "/auth/interactions",
+      permissionVersion: async () => 0,
+    });
+    const session = await interaction.signIn({
+      password, principalId, rateLimitKey: "mfa-sign-in", verificationCode: signInCode,
+    });
+    expect(session?.factorProof).toEqual(expect.any(String));
+    const sessionId = session!.sessionId;
+    const begin = { issuer: "Reserbase", principalId, sessionId };
+    const abandoned = await identity.beginInteractiveTotp({ ...begin, accountProof: spareCode });
+    expect(abandoned?.challenge).toEqual(expect.any(String));
+    const replacement = await identity.beginInteractiveTotp({ ...begin, factorProof: session!.factorProof });
+    expect(replacement?.challenge).toEqual(expect.any(String));
+    await expect(identity.confirmInteractiveTotp({
+      principalId, sessionId, challenge: replacement!.challenge, code: "12345",
+    })).resolves.toBeUndefined();
+    await expect(identity.readMultiFactor({ principalId }))
+      .resolves.toMatchObject({ totpEnabled: true, recoveryCodesRemaining: 1 });
+
+    const first = { challenge: abandoned!.challenge, code: totpCode(abandoned!.secret) };
+    const second = { challenge: replacement!.challenge, code: totpCode(replacement!.secret) };
+    const outcomes = await Promise.all([first, second].map((candidate) => (
+      identity.confirmInteractiveTotp({ principalId, sessionId, ...candidate })
+    )));
+    expect(outcomes.filter((codes) => codes !== undefined)).toHaveLength(1);
+    expect(outcomes.find((codes) => codes !== undefined)).toHaveLength(10);
+    await expect(identity.readMultiFactor({ principalId }))
+      .resolves.toMatchObject({ totpEnabled: true, recoveryCodesRemaining: 10 });
+    await expect(identity.beginInteractiveTotp({ ...begin, factorProof: session!.factorProof }))
+      .resolves.toBeUndefined();
+  });
+
+  test("uses a final backup code for sign-in and finishes replacement with the bound factor proof", async () => {
+    const identity = createDefaultIdentityService({ credentialProtectionKey, dataSource });
+    const principalId = "principal-1";
+    const password = "fixture password for MFA";
+    await identity.setPassword({ password, principalId });
+    const active = await identity.enrollTotp({
+      accountLabel: principalId, issuer: "Reserbase", principalId,
+    });
+    await expect(identity.verifyTotp({ code: totpCode(active.secret), principalId }))
+      .resolves.toBe(true);
+    const [lastCode] = await identity.issueRecoveryCodes({ count: 1, principalId });
+    await expect(identity.issueInteractivePasswordSession({
+      expiresInSeconds: 0,
+      password,
+      permissionVersion: 0,
+      principalId,
+      rateLimitKey: "mfa-sign-in",
+      verificationCode: lastCode,
+    })).rejects.toThrow("Session expiry is invalid.");
+    await expect(identity.readMultiFactor({ principalId }))
+      .resolves.toMatchObject({ recoveryCodesRemaining: 1 });
+    const interaction = createAuthInteractionService({
+      identity,
+      interactionBasePath: "/auth/interactions",
+      permissionVersion: async () => 0,
+    });
+    const session = await interaction.signIn({
+      password, principalId, rateLimitKey: "mfa-sign-in", verificationCode: lastCode,
+    });
+    const begin = {
+      issuer: "Reserbase", principalId, sessionId: session!.sessionId, factorProof: session!.factorProof,
+    };
+    const enrollment = await identity.beginInteractiveTotp(begin);
+    expect(enrollment).toBeDefined();
+    await expect(identity.confirmInteractiveTotp({
+      principalId,
+      sessionId: begin.sessionId,
+      challenge: enrollment!.challenge,
+      code: totpCode(enrollment!.secret),
+    })).resolves.toHaveLength(10);
+  });
+
   test("encrypts TOTP seeds, rejects replay, and consumes hashed recovery codes once", async () => {
     const service = createDefaultIdentityService({
       credentialProtectionKey,
@@ -490,6 +631,13 @@ describe("default credentials and sessions", () => {
       principalId: "principal-1",
       code,
     })).resolves.toBe(true);
+    await expect(service.enrollTotp({
+      principalId: "principal-1",
+      issuer: "Reserbase",
+      accountLabel: "principal-1",
+      requireInactive: true,
+    })).rejects.toThrow("An active authenticator is already enrolled.");
+    await expect(service.hasActiveTotp({ principalId: "principal-1" })).resolves.toBe(true);
     await expect(service.verifyTotp({
       principalId: "principal-1",
       code,

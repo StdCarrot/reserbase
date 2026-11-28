@@ -4,6 +4,8 @@ export type DefaultSessionSource =
   | "RECOVERY"
   | "SERVICE";
 
+export const recentInteractiveSessionSeconds = 5 * 60;
+
 export type IssuedSession = Readonly<{
   expiresAt: string;
   sessionId: string;

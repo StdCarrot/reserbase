@@ -13,6 +13,8 @@ Create an `Organization` for each tenant. Within it, use `ScopeNode` records for
 
 A product can combine modes. The museum’s [admission model](../../examples/museum/src/admission.ts) covers flexible and scheduled admission. The academy’s [host](../../examples/academy/src/reserbase.ts) composes fixed classes and finite series. Keep vertical data in host-owned entities. The [auto-service extension](../../examples/auto-service/src/extension.ts) shows how vehicle data participates through extension registration.
 
+When a series edit excludes or moves an occurrence, the booking transaction accounts for capacity the replacement bookings retain before recording the release. The waitlist worker uses the net release. For a finite fixed occurrence, eligible entries for the occurrence and entries for the edited series compete in queue order. A series entry must match a stored recurrence for the same occurrence, offering, and scope.
+
 ## Compose public operations
 
 Build one server and one namespaced TypeORM `DataSource` per application process. Include host and extension entities and migrations in that same source when their writes must participate in booking transactions. Apply migrations during deployment before enabling traffic. Runtime initialization opens the connection. [Migration workflow](../../MIGRATIONS.md).

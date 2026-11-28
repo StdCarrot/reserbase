@@ -9,6 +9,8 @@ import {
   createApplicationResult,
   createAuditAppendInput,
   createBookingLifecyclePolicySnapshot,
+  createIdempotencyClaimInput,
+  createInheritedValue,
   createInventoryAllocationInputs,
   createOrganizationOperationScope,
   requireIdentifier,
@@ -70,12 +72,17 @@ import {
   type PublicBookingTerminalCommand,
   type PublicResourceSelection,
 } from "../operations/commands/booking-command.js";
+import { reclaimFixedBookingHolds } from "./fixed-hold-reclamation.js";
 
 type MutationIdentity = Readonly<{
   auditEntryId: string;
   bookingId: string;
   idempotencyKey: string | null;
 }>;
+
+function snapshotAllocations(allocations: readonly InventoryAllocationInput[]) {
+  return createInheritedValue({ state: "VALUE", value: allocations }).value;
+}
 
 export interface BookingCreateInput {
   readonly auditEntryId: string;
@@ -640,6 +647,7 @@ export function createBookingService(config: Readonly<{
     throw new TypeError("Booking service configuration is invalid.");
   }
   const dataSource = config.dataSource;
+  const prepare = config.preparePublicCreation;
   const expiredHoldActorPrincipalId = config.expiredHoldActorPrincipalId === undefined
     ? undefined
     : requireIdentifier(config.expiredHoldActorPrincipalId);
@@ -805,7 +813,7 @@ export function createBookingService(config: Readonly<{
             )),
           });
           const extension = await preparePublicBookingExtension({
-            prepare: config.preparePublicCreation,
+            prepare,
             context,
             manager,
             offering: source.offering,
@@ -1233,48 +1241,68 @@ export function createBookingService(config: Readonly<{
       });
     },
 
-    create(context, input) {
+    async create(context, suppliedInput) {
       const principalId = authenticatedPrincipalId(context);
       const organizationId = requireTrustedOrganizationId(context);
+      const { auditEntryId, booking: suppliedBooking, idempotencyKey } = suppliedInput;
+      const requestValue = createIdempotencyClaimInput({
+        operationId: "booking.create",
+        key: idempotencyKey,
+        requestValue: suppliedBooking,
+      }).requestValue;
+      const transition = startBooking(suppliedBooking);
+      const { booking } = transition;
+      const input = {
+        ...requestValue as BookingStartInput,
+        policySnapshot: booking.policySnapshot,
+      };
       return mutate(context, {
         action: "booking.created",
-        auditEntryId: input.auditEntryId,
-        bookingId: input.booking.bookingId,
-        idempotencyKey: input.idempotencyKey,
+        auditEntryId,
+        bookingId: booking.bookingId,
+        idempotencyKey,
         operation: "booking.create",
-        requestValue: input.booking,
+        requestValue,
         async run(repository, manager) {
           if (
-            input.booking.organizationId !== organizationId
-            || input.booking.createdByPrincipalId !== principalId
+            booking.organizationId !== organizationId
+            || booking.createdByPrincipalId !== principalId
           ) {
             throw tenantRecordNotFound();
           }
-          const extension = config.preparePublicCreation === undefined
+          const extension = prepare === undefined
             ? undefined
             : await preparePublicBookingExtension({
-                prepare: config.preparePublicCreation,
+                prepare,
                 context,
                 manager,
                 offering: (await createTypeOrmBookingCommandSourceRepository(dataSource, manager)
                   .load(createOrganizationOperationScope(context), {
-                    serviceOfferingId: input.booking.serviceOfferingId,
+                    serviceOfferingId: booking.serviceOfferingId,
                     occurrenceId: null,
                     requestedResourceIds: [],
                   })).offering,
                 extensionData: undefined,
               });
-          const booking = await repository.apply(context, startBooking({
-            ...input.booking,
-            externalIdentifiers: extension?.externalIdentifiers ?? input.booking.externalIdentifiers,
-          }));
-          await extension?.persist(booking.bookingId);
-          return booking;
+          await reclaimFixedBookingHolds(
+            dataSource, manager, context, expiredHoldActorPrincipalId ?? principalId, [booking],
+          );
+          const created = await repository.apply(context, extension === undefined
+            ? transition
+            : startBooking({ ...input, externalIdentifiers: extension.externalIdentifiers }));
+          await extension?.persist(created.bookingId);
+          return created;
         },
       }, true);
     },
 
-    approve(context, input) {
+    async approve(context, suppliedInput) {
+      const input = {
+        ...suppliedInput,
+        replacementAllocations: suppliedInput.replacementAllocations === undefined
+          ? undefined
+          : snapshotAllocations(suppliedInput.replacementAllocations),
+      };
       return mutate(context, {
         action: "booking.approved",
         auditEntryId: input.auditEntryId,
@@ -1326,7 +1354,11 @@ export function createBookingService(config: Readonly<{
       });
     },
 
-    assign(context, input) {
+    async assign(context, suppliedInput) {
+      const input = {
+        ...suppliedInput,
+        replacementAllocations: snapshotAllocations(suppliedInput.replacementAllocations),
+      };
       return mutate(context, {
         action: "booking.assigned",
         auditEntryId: input.auditEntryId,
@@ -1374,7 +1406,11 @@ export function createBookingService(config: Readonly<{
       });
     },
 
-    reassign(context, input) {
+    async reassign(context, suppliedInput) {
+      const input = {
+        ...suppliedInput,
+        replacementAllocations: snapshotAllocations(suppliedInput.replacementAllocations),
+      };
       return mutate(context, {
         action: "booking.reassigned",
         auditEntryId: input.auditEntryId,
@@ -1414,7 +1450,11 @@ export function createBookingService(config: Readonly<{
       });
     },
 
-    reschedule(context, input) {
+    async reschedule(context, suppliedInput) {
+      const input = {
+        ...suppliedInput,
+        allocations: snapshotAllocations(suppliedInput.allocations),
+      };
       return mutate(context, {
         action: "booking.rescheduled",
         auditEntryId: input.auditEntryId,
@@ -1456,7 +1496,11 @@ export function createBookingService(config: Readonly<{
       });
     },
 
-    changePartySize(context, input) {
+    async changePartySize(context, suppliedInput) {
+      const input = {
+        ...suppliedInput,
+        allocations: snapshotAllocations(suppliedInput.allocations),
+      };
       return mutate(context, {
         action: "booking.party_size.changed",
         auditEntryId: input.auditEntryId,
@@ -1470,32 +1514,33 @@ export function createBookingService(config: Readonly<{
           partySize: input.partySize,
         },
         async run(repository, manager) {
-          await expireFixedPartyGrowthHoldsInTransaction(dataSource, manager, {
-            organizationId: context.organizationId,
-            bookingId: input.bookingId,
-            partySize: input.partySize,
-            actorPrincipalId: expiredHoldActorPrincipalId ?? authenticatedPrincipalId(context),
-            requestId: context.requestId,
+          const booking = await find(repository, context, input.bookingId, {
+            deferInventoryLocks: true,
           });
-          const booking = await find(repository, context, input.bookingId);
           await requireParticipantOrManager(
             repository,
             context,
             booking,
             resourceIds([...booking.allocations, ...input.allocations]),
           );
-          const changed = await repository.apply(
-            context,
-            changeBookingPartySize(booking, {
-              allocations: input.allocations,
-              changedInstant: input.changedInstant,
-              partySize: input.partySize,
-            }),
-            {
-              allowOperationalSelection: true,
-              operation: "PARTY_SIZE",
-            },
-          );
+          const transition = changeBookingPartySize(booking, {
+            allocations: input.allocations,
+            changedInstant: input.changedInstant,
+            partySize: input.partySize,
+          });
+          if (transition.booking.partySize > booking.partySize) {
+            await reclaimFixedBookingHolds(
+              dataSource,
+              manager,
+              context,
+              expiredHoldActorPrincipalId ?? authenticatedPrincipalId(context),
+              [booking],
+            );
+          }
+          const changed = await repository.apply(context, transition, {
+            allowOperationalSelection: true,
+            operation: "PARTY_SIZE",
+          });
           await appendWaitlistPromotionRequest(dataSource, manager, {
             booking,
             releasedQuantity: releasedQuantity(booking, changed),
@@ -1506,7 +1551,8 @@ export function createBookingService(config: Readonly<{
       });
     },
 
-    cancel(context, input) {
+    async cancel(context, suppliedInput) {
+      const input = { ...suppliedInput };
       const principalId = authenticatedPrincipalId(context);
       return mutate(context, {
         action: "booking.cancelled",
@@ -1542,7 +1588,8 @@ export function createBookingService(config: Readonly<{
       });
     },
 
-    reject(context, input) {
+    async reject(context, suppliedInput) {
+      const input = { ...suppliedInput };
       return mutate(context, {
         action: "booking.rejected",
         auditEntryId: input.auditEntryId,
@@ -1568,7 +1615,8 @@ export function createBookingService(config: Readonly<{
       });
     },
 
-    complete(context, input) {
+    async complete(context, suppliedInput) {
+      const input = { ...suppliedInput };
       const principalId = authenticatedPrincipalId(context);
       return mutate(context, {
         action: "booking.completed",
@@ -1595,7 +1643,8 @@ export function createBookingService(config: Readonly<{
       });
     },
 
-    markNoShow(context, input) {
+    async markNoShow(context, suppliedInput) {
+      const input = { ...suppliedInput };
       return mutate(context, {
         action: "booking.no_show.marked",
         auditEntryId: input.auditEntryId,

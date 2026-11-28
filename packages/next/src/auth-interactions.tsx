@@ -54,6 +54,14 @@ function SignIn(props: Readonly<{ view: AuthInteractionViewData }>) {
             type="password"
           />
         </label>
+        <label>
+          Authenticator or recovery code (if enrolled)
+          <input
+            autoComplete="one-time-code"
+            maxLength={23}
+            name="verificationCode"
+          />
+        </label>
         <button type="submit">Sign in</button>
       </form>
       {props.view.externalProviders.length === 0 ? null : (
@@ -114,6 +122,10 @@ function TotpEnrollment(props: Readonly<{
       <form action={props.view.action} method="post">
         <HiddenFields view={props.view} />
         <input name="intent" type="hidden" value="begin" />
+        <label>
+          Current authenticator or recovery code (if replacing)
+          <input autoComplete="one-time-code" maxLength={23} name="accountProof" />
+        </label>
         <button type="submit">Start authenticator setup</button>
       </form>
     );
@@ -129,6 +141,9 @@ function TotpEnrollment(props: Readonly<{
       <form action={props.view.action} method="post">
         <HiddenFields view={props.view} />
         <input name="intent" type="hidden" value="confirm" />
+        {props.view.enrollment.challenge === undefined ? null : (
+          <input name="challenge" type="hidden" value={props.view.enrollment.challenge} />
+        )}
         <label>
           Verification code
           <input
@@ -268,6 +283,7 @@ function renderedInteraction(view: AuthInteractionViewData) {
     }<label>Principal identifier<input autocomplete="username"${focus} maxlength="64" name="principalId" required></label>`
       + '<label>Organization identifier<input autocomplete="organization" maxlength="64" name="organizationId"></label>'
       + '<label>Password<input autocomplete="current-password" maxlength="1024" name="password" required type="password"></label>'
+      + '<label>Authenticator or recovery code (if enrolled)<input autocomplete="one-time-code" maxlength="23" name="verificationCode"></label>'
       + `<button type="submit">Sign in</button></form>${providers}`;
   }
   if (view.kind === "PASSWORD_RESET") {
@@ -294,6 +310,7 @@ function renderedInteraction(view: AuthInteractionViewData) {
     if (view.enrollment === undefined) {
       return `<form action="${html(view.action)}" method="post">${common}`
         + '<input name="intent" type="hidden" value="begin">'
+        + '<label>Current authenticator or recovery code (if replacing)<input autocomplete="one-time-code" maxlength="23" name="accountProof"></label>'
         + '<button type="submit">Start authenticator setup</button></form>';
     }
     return `<p>Add this key to your authenticator: <code>${
@@ -301,6 +318,8 @@ function renderedInteraction(view: AuthInteractionViewData) {
     }</code></p><p><code>${html(view.enrollment.uri)}</code></p>`
       + `<form action="${html(view.action)}" method="post">${common}`
       + '<input name="intent" type="hidden" value="confirm">'
+      + (view.enrollment.challenge === undefined ? "" :
+        `<input name="challenge" type="hidden" value="${html(view.enrollment.challenge)}">`)
       + '<label>Verification code<input autocomplete="one-time-code" inputmode="numeric" maxlength="8" name="code" required></label>'
       + '<button type="submit">Confirm authenticator</button></form>';
   }

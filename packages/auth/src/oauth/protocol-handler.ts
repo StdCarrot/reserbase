@@ -24,6 +24,13 @@ import {
   createOAuthInteractionController,
 } from "./interaction-controller.js";
 import type { OAuthInteractionController } from "./interaction-contract.js";
+import {
+  createOAuthGrantBindings,
+  hasActiveOAuthMembership,
+  type OAuthGrantLifecycle,
+  type OAuthInteractiveIdentityResolver,
+  type OAuthPermissionVersionResolver,
+} from "./grant-binding.js";
 
 export interface CreateOAuthOidcProviderOptions {
   readonly accountClaims: OAuthAccountClaimsResolver;
@@ -35,6 +42,8 @@ export interface CreateOAuthOidcProviderOptions {
   readonly publicOrigin?: string;
   readonly resourceAudience: string;
   readonly resourceScopes: readonly string[];
+  readonly resolveInteractiveSession?: OAuthInteractiveIdentityResolver;
+  readonly permissionVersion?: OAuthPermissionVersionResolver;
 }
 
 function requireIssuer(value: string) {
@@ -198,6 +207,15 @@ export async function createOAuthOidcProvider(
     dataSource,
     credentialProtectionKey,
   );
+  const grantLifecycle: OAuthGrantLifecycle | undefined =
+    options.resolveInteractiveSession === undefined ? undefined : {
+      bindings: createOAuthGrantBindings(dataSource, credentialProtectionKey),
+      resolveInteractiveIdentity: options.resolveInteractiveSession,
+      permissionVersion: options.permissionVersion ?? (async () => 0),
+      hasActiveMembership: (principalId, organizationId) => (
+        hasActiveOAuthMembership(dataSource, principalId, organizationId)
+      ),
+    };
   const loadSnapshot = () => providerSnapshotTransaction(
     dataSource,
     async (manager) => {
@@ -230,11 +248,12 @@ export async function createOAuthOidcProvider(
         : { interactionPath }),
       resourceAudience,
       resourceScopes,
+      ...(grantLifecycle === undefined ? {} : { grantLifecycle }),
     });
     const provider = new Provider(issuer, { ...configuration, adapter });
     return Object.freeze({
       handle: createOAuthFetchHandler(provider, issuer),
-      interactions: createOAuthInteractionController(provider, issuer),
+      interactions: createOAuthInteractionController(provider, issuer, grantLifecycle),
       provider,
       version: snapshot.version,
     });

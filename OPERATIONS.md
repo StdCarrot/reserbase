@@ -36,13 +36,29 @@ Verify authenticated discovery, a calendar read, and any enabled write through t
 
 Revoke a compromised API credential in the host that issued it. Bearer access tokens obtained through that credential's exchange are rejected after revocation by the default verifier, including tokens issued before the upgrade. Existing tokens from active credentials retain their expiry. Exchange a replacement credential to resume access. Host-owned authentication adapters must enforce their own credential revocation policy.
 
+## Interactive account and OAuth upgrades
+
+Password reset and TOTP setup, including recovery-code issuance, require a matching password-authenticated session created within the last five minutes. Ask users with an older session to sign in again. Accounts with an active authenticator sign in with a password and either a current authenticator code or an unused recovery code.
+
+The recovery form accepts a single-use recovery code and opens password reset with a separate five-minute session limited to that operation. Successful reset consumes the recovery session and sends the user back to sign-in. The active authenticator and remaining recovery codes continue to work.
+
+Replacing an active authenticator requires proof of the existing factor. A fresh sign-in with an authenticator code or recovery code carries that proof for up to five minutes, including when sign-in consumes the last recovery code. The setup form can also accept a current authenticator code or unused recovery code. Setup issues a protected five-minute challenge tied to the account, session, and current authenticator. The old authenticator stays active until a valid code from the new authenticator confirms setup. Confirmation replaces the factor, consumes any recovery code supplied during setup, and invalidates the old recovery codes. Save the new recovery codes when they are displayed.
+
+OAuth consent accepts a matching interactive password or external sign-in session. Resource bearer credentials cannot submit account-security or consent forms. A custom interaction service must implement `resolveInteractiveSession` if it supplies these forms. A custom renderer for the bundled routes must submit the sign-in factor as `verificationCode`, accept `accountProof` for existing-factor proof on TOTP setup, and return the setup `challenge` unmodified with the new authenticator code at confirmation.
+
+User authorizations for organization-scoped REST or CalDAV access require a verified active organization. The grant binds that organization to the account and client at consent. Code exchange and refresh preserve the original organization and check that its membership remains active. To access another organization or continue organization access from a grant issued before binding was introduced, select the intended organization in the host and complete authorization again. OpenID Connect sign-in without a resource and Client Credentials continue to work without an active organization. The upgrade uses the existing protocol storage.
+
 ## Scheduled jobs and delivery
 
 Configure bounded job execution for the operations the host uses. Invoke the configured server's `jobExecution.runOnce` from a host-owned scheduler. Give each run a bounded batch and deadline. For outbox processing, supply the registered job ID, attempt limit, lease duration and worker identity. Allow for retried delivery and use provider idempotency where applicable.
 
-Schedule `maintenance.audit-retention` to prune expired database rate-limit buckets. The job uses the remaining batch capacity after processing audit and idempotency records. An existing audit-retention schedule also covers this cleanup.
+When requests use TypeORM rate-limit storage, schedule `maintenance.audit-retention` with `createTypeOrmMaintenanceJobRepository` from `@reserbase/typeorm`. For a full server, configure the repository through `jobExecution.maintenanceStore`. For a booking-only host, pass the repository to `createBoundedJobExecution` from `@reserbase/server` and call its `runOnce` from the host scheduler. Use the host's initialized DataSource and supply the maintenance actor's principal ID when creating the repository.
+
+Run the job with `kind: "MAINTENANCE"`, `jobId: "maintenance.audit-retention"`, a bounded `batchSize` and `deadlineMilliseconds`, and the host's `auditRetentionSeconds` and `idempotencyRetentionSeconds`. The TypeORM store uses the remaining batch capacity after processing audit and idempotency records to prune expired rate-limit buckets. An existing schedule using this store also covers bucket cleanup after upgrading.
 
 Monitor job outcomes, outbox lag and dead letters, payment and refund reconciliation age, and inventory retries. Use the authorized dead-letter operations to inspect the failure, repair its cause, and explicitly replay the event when safe. Check effects against the downstream provider before replaying an ambiguous result. The bundled payment provider is for deterministic examples and tests. Configure a production provider if the host moves funds.
+
+Upgrade waitlist workers before enabling booking writes on upgraded processes. The updated worker accepts existing release events and fixed-occurrence release events with the new `seriesRelease` marker. Those events use stored booking history to match eligible series entries against the released occurrence.
 
 Restrict webhook worker egress to approved HTTPS destinations. The bundled webhook network policy checks resolved addresses, and the bundled transport connects to the approved address without following redirects. Keep access to private and local addresses disabled unless the host explicitly authorizes a required destination. Supply equivalent destination and redirect controls if you replace the network policy or transport. Apply destination controls separately to scheduling, SMTP, payment providers, and other host-owned integrations.
 

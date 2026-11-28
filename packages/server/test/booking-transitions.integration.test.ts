@@ -2070,6 +2070,50 @@ describe("transactional booking transitions", () => {
       .resolves.toMatchObject({ reservedQuantity: 4 });
   });
 
+  test("typed fixed booking creation reclaims expired holds before reserving", async () => {
+    const { customer, dataSource, service } = await createFixture();
+    const fixed = { serviceOfferingId: "offering-fixed", occurrenceId: "occurrence-one",
+      partySize: 4, allocations: [] };
+    await service.create(customer, {
+      booking: booking("typed-expiring-hold", {
+        ...fixed, holdExpiresInstant: "2026-07-16T00:01:00.000Z",
+      }),
+      auditEntryId: "audit-typed-expiring-hold", idempotencyKey: "typed-expiring-hold",
+    });
+    useFixedDatabaseTime(dataSource, "2026-07-16T00:01:00.000Z");
+    const command = {
+      booking: booking("typed-after-expiry", fixed),
+      auditEntryId: "audit-typed-after-expiry", idempotencyKey: "typed-after-expiry",
+    };
+    const result = await service.create(customer, command);
+    expect(result).toMatchObject({ category: "CREATED", payload: { partySize: 4 } });
+    await expect(service.create(customer, command)).resolves.toEqual(result);
+    await expect(dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({ bookingId: "typed-expiring-hold" }))
+      .resolves.toMatchObject({ status: "EXPIRED" });
+    await expect(dataSource.getRepository("ReserbaseAuditEntry")
+      .countBy({ action: "booking.hold.expired", targetId: "typed-expiring-hold" }))
+      .resolves.toBe(1);
+  });
+
+  test("typed create captures nested booking input at entry", async () => {
+    const { customer, dataSource, service } = await createFixture();
+    const metadata = { reference: "original" };
+    const command = {
+      booking: { ...booking("typed-snapshot"), metadata },
+      auditEntryId: "audit-typed-snapshot", idempotencyKey: "typed-snapshot",
+    };
+    const pending = service.create(customer, command);
+    metadata.reference = "changed";
+    const result = await pending;
+    const stored = await dataSource.getRepository("ReserbaseBooking")
+      .findOneByOrFail({ bookingId: "typed-snapshot" });
+    expect(JSON.parse(stored.metadata)).toEqual({ reference: "original" });
+    await expect(service.create(customer, {
+      ...command, booking: { ...command.booking, metadata: { reference: "original" } },
+    })).resolves.toEqual(result);
+  });
+
   test("direct occurrence reservations reuse expired fixed inventory", async () => {
     const fixture = await createFixture();
     await fixture.service.create(fixture.customer, {

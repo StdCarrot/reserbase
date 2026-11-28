@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { randomBytes } from "node:crypto";
-import { createDefaultIdentityService } from "@reserbase/auth";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  createDefaultIdentityService,
+  createOAuthManagementStore,
+} from "@reserbase/auth";
+import { createReferenceReserbase } from "@reserbase/example-shared/reference";
 
 import {
   destroyReferenceDataSource,
@@ -70,6 +74,266 @@ describe("reference OAuth endpoints", () => {
       token_endpoint: "http://localhost:3000/api/reserbase/auth/token",
       userinfo_endpoint: "http://localhost:3000/api/reserbase/auth/me",
     });
+  });
+
+  test("uses the approved OAuth organization for REST, CalDAV, and refresh", async () => {
+    const origin = "http://localhost:3000";
+    const issuer = `${origin}/api/reserbase/auth`;
+    const callback = `${origin}/auth/callback`;
+    const dataSource = await initializeReferenceDataSource();
+    const credentialProtectionKey = randomBytes(32);
+    const { authAdapter: { identity }, server } = createReferenceReserbase({
+      checkReadiness: async () => ({ components: [] }),
+      credentialProtectionKey,
+      dataSource,
+      identityConfiguration: resolveReferenceIdentityConfiguration({}),
+      initializeDataSource: initializeReferenceDataSource,
+    });
+    const principalId = "oauth-resource-principal";
+    const password = "OAuth-resource-test-password-01";
+    await identity.createUser({ principalId });
+    await identity.setPassword({ principalId, password });
+    for (const suffix of ["a", "b"]) {
+      const organizationId = `oauth-organization-${suffix}`;
+      await dataSource.getRepository("ReserbaseOrganization").insert({
+        displayName: organizationId,
+        organizationId,
+        state: "ACTIVE",
+      });
+      await dataSource.getRepository("ReserbaseMembership").insert({
+        membershipId: `oauth-membership-${suffix}`,
+        organizationId,
+        permissionIds: ["reserbase.organization.read"],
+        principalId,
+        roles: ["CUSTOMER"],
+        state: "ACTIVE",
+      });
+    }
+
+    const cookies = new Map<string, string>();
+    async function browserRequest(url: string, fields?: Record<string, string>) {
+      const headers = new Headers({
+        cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join("; "),
+      });
+      if (fields !== undefined) headers.set("origin", origin);
+      const response = await server.handle(new Request(url, {
+        headers,
+        ...(fields === undefined ? {} : {
+          body: new URLSearchParams(fields),
+          method: "POST",
+        }),
+      }));
+      for (const cookie of response.headers.getSetCookie()) {
+        const [pair] = cookie.split(";", 1);
+        const separator = pair!.indexOf("=");
+        const name = pair!.slice(0, separator);
+        const value = pair!.slice(separator + 1);
+        if (value === "") cookies.delete(name);
+        else cookies.set(name, value);
+      }
+      return response;
+    }
+
+    function redirect(response: Response) {
+      expect(response.status).toBe(303);
+      return new URL(response.headers.get("location")!, origin);
+    }
+
+    async function signIn(organizationId: string, interaction?: string) {
+      const path = `${issuer}/interactions/sign-in`;
+      if (interaction === undefined) {
+        expect((await browserRequest(path)).status).toBe(200);
+      }
+      return browserRequest(path, {
+        csrfToken: cookies.get("__Host-reserbase_csrf")!,
+        ...(interaction === undefined ? {} : { interaction }),
+        organizationId,
+        password,
+        principalId,
+      });
+    }
+
+    function requestTokens(fields: Record<string, string>) {
+      return server.handle(new Request(`${issuer}/token`, {
+        body: new URLSearchParams({
+          client_id: "reserbase-reference-public",
+          ...fields,
+        }),
+        method: "POST",
+      }));
+    }
+
+    async function authorize(scope: string, options: Readonly<{
+      loginOrganizationId?: string;
+      resourceAudience?: boolean;
+      silent?: boolean;
+    }> = {}) {
+      const { loginOrganizationId, resourceAudience = true, silent = false } = options;
+      const verifier = randomBytes(48).toString("base64url");
+      const authorizeUrl = new URL(`${issuer}/auth`);
+      authorizeUrl.search = new URLSearchParams({
+        client_id: "reserbase-reference-public",
+        code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+        code_challenge_method: "S256",
+        ...(silent ? { prompt: "none" }
+          : loginOrganizationId !== undefined || !resourceAudience ? { prompt: "consent" } : {}),
+        redirect_uri: callback,
+        ...(resourceAudience ? { resource: `${origin}/api/reserbase/v1` } : {}),
+        response_type: "code",
+        scope,
+      }).toString();
+      let returned = redirect(await browserRequest(authorizeUrl.href));
+      if (!silent) {
+        let prompt = returned;
+        expect((await browserRequest(prompt.href)).status).toBe(200);
+        if (loginOrganizationId !== undefined) {
+          const signedIn = await signIn(
+            loginOrganizationId, prompt.searchParams.get("interaction")!,
+          );
+          prompt = redirect(await browserRequest(redirect(signedIn).href));
+          expect((await browserRequest(prompt.href)).status).toBe(200);
+        }
+        const approved = await browserRequest(`${issuer}/interactions/consent`, {
+          csrfToken: cookies.get("__Host-reserbase_csrf")!,
+          decision: "approve",
+          interaction: prompt.searchParams.get("interaction")!,
+        });
+        returned = redirect(await browserRequest(redirect(approved).href));
+      }
+      expect(returned.pathname).toBe("/auth/callback");
+      const tokenResponse = await requestTokens({
+        code: returned.searchParams.get("code")!,
+        code_verifier: verifier,
+        grant_type: "authorization_code",
+        redirect_uri: callback,
+      });
+      expect(tokenResponse.status).toBe(200);
+      return await tokenResponse.json() as { access_token: string; refresh_token: string };
+    }
+
+    function resource(path: string, token: string, method = "GET") {
+      return server.handle(new Request(`${origin}${path}`, {
+        headers: { authorization: `Bearer ${token}` },
+        method,
+      }));
+    }
+
+    const restPath = "/api/reserbase/v1/organization";
+    const davPath = "/reserbase/dav";
+    const a = await authorize("openid offline_access api:read calendar:read", {
+      loginOrganizationId: "oauth-organization-a",
+    });
+    expect(a.refresh_token).toEqual(expect.any(String));
+    const organizationA = await resource(restPath, a.access_token);
+    expect(organizationA.status).toBe(200);
+    expect(await organizationA.text()).toContain("oauth-organization-a");
+    const davA = await resource(davPath, a.access_token, "PROPFIND");
+    expect(davA.status).toBe(207);
+    expect(await davA.text()).toContain(principalId);
+
+    expect((await signIn("oauth-organization-b")).status).toBe(303);
+    const b = await authorize("openid api:read");
+    const organizationB = await resource(restPath, b.access_token);
+    expect(organizationB.status).toBe(200);
+    expect(await organizationB.text()).toContain("oauth-organization-b");
+    expect((await resource(davPath, b.access_token, "PROPFIND")).status).toBe(401);
+
+    const refresh = (refreshToken: string) => requestTokens({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+    });
+    const firstRefresh = await refresh(a.refresh_token);
+    expect(firstRefresh.status).toBe(200);
+    const rotated = await firstRefresh.json() as typeof a;
+    expect(rotated.refresh_token).toEqual(expect.any(String));
+    expect(rotated.refresh_token).not.toBe(a.refresh_token);
+    const secondRefresh = await refresh(rotated.refresh_token);
+    expect(secondRefresh.status).toBe(200);
+    const next = await secondRefresh.json() as typeof a;
+    expect(await (await resource(restPath, next.access_token)).text())
+      .toContain("oauth-organization-a");
+
+    await dataSource.getRepository("ReserbaseMembership").update(
+      { membershipId: "oauth-membership-a" },
+      { state: "INACTIVE" },
+    );
+    const inactive = await resource(restPath, next.access_token);
+    const anonymous = await referenceServerReserbase.handle(new Request(`${origin}${restPath}`));
+    expect(inactive.status).toBe(anonymous.status);
+    expect(inactive.ok).toBe(false);
+    expect((await resource(davPath, next.access_token, "PROPFIND")).status).toBe(401);
+    const removed = await refresh(next.refresh_token);
+    expect(removed.status).toBe(400);
+    expect(await removed.json()).toMatchObject({ error: "invalid_grant" });
+    expect((await resource(restPath, b.access_token)).status).toBe(200);
+
+    const reused = await authorize("openid api:read", { silent: true });
+    expect(await (await resource(restPath, reused.access_token)).text())
+      .toContain("oauth-organization-b");
+
+    const userinfo = await authorize("openid", { resourceAudience: false });
+    expect(userinfo.access_token.split(".")).toHaveLength(1);
+    const me = await resource("/api/reserbase/auth/me", userinfo.access_token);
+    expect(me.status).toBe(200);
+    const account = await me.json();
+    expect(account).toMatchObject({ sub: principalId });
+    expect(account).not.toHaveProperty("active_organization");
+
+    const { oauthClients } = createOAuthManagementStore({
+      credentialProtectionKey,
+      dataSource,
+    });
+    const { clientId, clientSecret } = await oauthClients.register({
+      clientId: "oauth-resource-service",
+      clientType: "CONFIDENTIAL",
+      grantTypes: ["client_credentials"],
+      redirectUris: [],
+      scopes: ["api:read"],
+    });
+    const clientCredentials = await server.handle(new Request(`${issuer}/token`, {
+      body: new URLSearchParams({
+        grant_type: "client_credentials",
+        resource: `${origin}/api/reserbase/v1`,
+        scope: "api:read",
+      }),
+      headers: {
+        authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`,
+      },
+      method: "POST",
+    }));
+    expect(clientCredentials.status).toBe(200);
+    const serviceTokens = await clientCredentials.json() as { access_token: string };
+    const serviceClaims = JSON.parse(Buffer.from(
+      serviceTokens.access_token.split(".")[1]!, "base64url",
+    ).toString("utf8"));
+    expect(serviceClaims).toMatchObject({ sub: clientId });
+    expect(serviceClaims).not.toHaveProperty("active_organization");
+
+    const grantClaims = JSON.parse(Buffer.from(
+      reused.access_token.split(".")[1]!, "base64url",
+    ).toString("utf8")) as { oauth_grant_id: string };
+    // Keep the grant and refresh token in the format persisted before grant binding.
+    const bindingRemoval = await dataSource.getRepository("ReserbaseProtocolRecord").delete({
+      grantId: grantClaims.oauth_grant_id,
+      model: "ReserbaseOAuthGrantBinding",
+    });
+    expect(bindingRemoval.affected).toBe(1);
+    const legacy = await refresh(reused.refresh_token);
+    expect(legacy.status).toBe(400);
+    expect(await legacy.json()).toMatchObject({ error: "invalid_grant" });
+
+    const renewed = await authorize("openid api:read");
+    expect((await resource(restPath, renewed.access_token)).status).toBe(200);
+    const revoke = await server.handle(new Request(`${issuer}/token/revocation`, {
+      body: new URLSearchParams({
+        client_id: "reserbase-reference-public",
+        token: renewed.refresh_token,
+        token_type_hint: "refresh_token",
+      }),
+      method: "POST",
+    }));
+    expect(revoke.status).toBe(200);
+    expect((await resource(restPath, renewed.access_token)).ok).toBe(false);
   });
 
   test("rejects unconfigured cross-origin protocol requests", async () => {

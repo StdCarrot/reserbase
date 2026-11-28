@@ -132,6 +132,22 @@ test("rejects a host missing the administration package imported by generated ro
   })).resolves.toMatchObject({ ok: false, missingEnvironment: [], compatibility: expected });
 });
 
+test("reports the default OIDC provider's LTS requirement independently of Node compatibility", async () => {
+  const root = await fixture();
+  const warnings = process.release.lts === undefined ? ["OIDC_PROVIDER_NON_LTS"] : [];
+  const node = { supported: true, warnings };
+  await expect(compatibility(root)).resolves.toMatchObject({
+    ok: true,
+    node,
+  });
+  await expect(check(root, {
+    env: { BOOKING_DB_FILE: "path", BOOKING_SECRET: "configured" },
+  })).resolves.toMatchObject({
+    ok: true,
+    compatibility: { node },
+  });
+});
+
 test("rejects an escaped adapter or linked configuration without reporting its content", async () => {
   const root = await fixture();
   const config = join(root, "reserbase.config.json");

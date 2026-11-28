@@ -1,5 +1,6 @@
 import type Provider from "oidc-provider";
 
+import type { OAuthGrantLifecycle } from "./grant-binding.js";
 import { executeOAuthInteractionCommand } from "./fetch-handler.js";
 import type {
   OAuthInteractionController,
@@ -88,6 +89,7 @@ function consentScopes(details: Awaited<
 export function createOAuthInteractionController(
   provider: Provider,
   issuerValue: string,
+  lifecycle?: OAuthGrantLifecycle,
 ): OAuthInteractionController {
   const issuer = new URL(issuerValue).href.replace(/\/$/u, "");
 
@@ -169,11 +171,14 @@ export function createOAuthInteractionController(
           if (interaction.prompt.name !== "consent") {
             throw new TypeError("OAuth interaction prompt is unsupported.");
           }
-          if (
-            interaction.session?.accountId !== undefined
-            && interaction.session.accountId !== input.principalId
-          ) {
+          if (interaction.session?.accountId !== input.principalId) {
             throw new TypeError("OAuth interaction principal does not match.");
+          }
+          const identity = await lifecycle?.resolveInteractiveIdentity(
+            input.request.headers.get("cookie") ?? "",
+          );
+          if (lifecycle !== undefined && identity?.principalId !== input.principalId) {
+            throw new TypeError("A verified interactive session is required.");
           }
           if (!input.approved) {
             await provider.interactionFinished(
@@ -194,8 +199,30 @@ export function createOAuthInteractionController(
                 clientId,
               })
             : await provider.Grant.find(interaction.grantId);
-          if (grant === undefined) {
+          if (grant?.accountId !== input.principalId || grant.clientId !== clientId) {
             throw new TypeError("OAuth interaction grant is unavailable.");
+          }
+          const resourceOrganizationId = interaction.prompt.details.reserbaseOrganizationId;
+          let bindOrganizationId: string | undefined;
+          if (lifecycle !== undefined && interaction.params.resource !== undefined) {
+            const organizationId = identity?.organizationId;
+            if (organizationId === undefined
+              || !await lifecycle.hasActiveMembership(input.principalId, organizationId)) {
+              throw new TypeError("OAuth organization membership is unavailable.");
+            }
+            if (resourceOrganizationId !== organizationId) {
+              throw new TypeError("OAuth interaction organization has changed.");
+            }
+            if (interaction.grantId === undefined) {
+              bindOrganizationId = organizationId;
+            } else {
+              const binding = await lifecycle.bindings.find(
+                interaction.grantId, input.principalId, clientId,
+              );
+              if (binding?.organizationId !== organizationId) {
+                throw new TypeError("OAuth interaction organization has changed.");
+              }
+            }
           }
           const prompt = interaction.prompt.details as Readonly<{
             missingOIDCClaims?: unknown;
@@ -230,10 +257,17 @@ export function createOAuthInteractionController(
               grant.addResourceScope(resource, values.join(" "));
             }
           }
+          const grantId = await grant.save();
+          if (lifecycle !== undefined && bindOrganizationId !== undefined) {
+            await lifecycle.bindings.save(grantId, clientId, {
+              organizationId: bindOrganizationId,
+              principalId: input.principalId,
+            });
+          }
           await provider.interactionFinished(
             incoming,
             outgoing,
-            { consent: { grantId: await grant.save() } },
+            { consent: { grantId } },
             { mergeWithLastSubmission: true },
           );
         },

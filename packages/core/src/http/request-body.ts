@@ -25,6 +25,7 @@ export async function readBoundedRequestBody(
   request: Request,
   maximumBytes: number,
   deadlineMilliseconds = requestBodyDeadlineMilliseconds,
+  options: Readonly<{ invalidContentLength?: "reject" | "ignore" }> = {},
 ): Promise<Uint8Array<ArrayBuffer>> {
   const declared = request.headers.get("content-length");
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -49,8 +50,11 @@ export async function readBoundedRequestBody(
     if (request.bodyUsed) throw new RequestBodyError("REQUEST_BODY_INVALID");
     reader = request.body?.getReader();
     if (declared !== null) {
-      if (!/^\d+$/u.test(declared)) throw new RequestBodyError("REQUEST_BODY_INVALID");
-      if (Number(declared) > maximumBytes) throw new RequestBodyError("REQUEST_BODY_TOO_LARGE");
+      if (/^\d+$/u.test(declared)) {
+        if (Number(declared) > maximumBytes) throw new RequestBodyError("REQUEST_BODY_TOO_LARGE");
+      } else if (options.invalidContentLength !== "ignore") {
+        throw new RequestBodyError("REQUEST_BODY_INVALID");
+      }
     }
     if (request.signal.aborted) throw new RequestBodyError("REQUEST_BODY_ABORTED");
     if (reader === undefined) return new Uint8Array(0);

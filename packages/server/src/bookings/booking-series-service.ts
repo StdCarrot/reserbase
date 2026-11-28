@@ -6,6 +6,7 @@ import {
   createAuditAppendInput,
   createApplicationResult,
   createBookingSeriesReplacementInput,
+  createIdempotencyClaimInput,
   createOrganizationOperationScope,
   createWeeklyBookingSeriesPlan,
   requireCreatedBookingSeriesPlan,
@@ -37,6 +38,7 @@ import {
 } from "@reserbase/typeorm";
 import { In, type DataSource, type EntityManager } from "typeorm";
 
+import { reclaimFixedBookingHolds } from "./fixed-hold-reclamation.js";
 import { createAuditService } from "../audit/audit-service.js";
 import {
   preparePublicBookingExtension,
@@ -56,6 +58,7 @@ import {
   type PublicBookingSeriesOccurrenceEditCommand,
   type PublicBookingSeriesWholeEditCommand,
 } from "../operations/commands/booking-series-command.js";
+import { appendSeriesInventoryReleaseRequests } from "../waitlist/promotion-outbox.js";
 
 export interface BookingSeriesCreateInput {
   readonly auditEntryId: string;
@@ -183,6 +186,32 @@ function digestValue(value: unknown) {
   return createHash("sha256")
     .update(canonicalJson(value), "utf8")
     .digest("hex");
+}
+
+function wholeEditRequestValue(
+  input: BookingSeriesWholeEditInput,
+  replacements: readonly BookingSeriesReplacementInput[],
+) {
+  const claim = {
+    operationId: "bookingSeries.editWhole",
+    key: input.idempotencyKey,
+  };
+  try {
+    return createIdempotencyClaimInput({
+      ...claim,
+      requestValue: { ...input, replacements },
+    }).requestValue;
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    // Preserve existing fingerprints for requests that fit the bounded JSON format.
+    return createIdempotencyClaimInput({
+      ...claim,
+      requestValue: {
+        ...input,
+        replacements: { digest: digestValue(["booking-series-whole-edit-replacements", replacements]) },
+      },
+    }).requestValue;
+  }
 }
 
 function snapshotSeriesBookings(
@@ -528,8 +557,12 @@ export function createBookingSeriesService(config: Readonly<{
     context: TrustedOrganizationContext,
     extensionData: PublicBookingSeriesCreateCommand["extensionData"],
     occurrenceId?: string,
+    replacements?: readonly BookingSeriesReplacementInput[],
   ): MutationPlan["prepareRepositoryOptions"] {
-    if (prepare === undefined && extensionData === undefined && occurrenceId === undefined) {
+    if (
+      prepare === undefined && extensionData === undefined && occurrenceId === undefined
+      && !replacements?.some(({ occurrenceId }) => occurrenceId !== null)
+    ) {
       return undefined;
     }
     return async (manager) => ({
@@ -538,6 +571,9 @@ export function createBookingSeriesService(config: Readonly<{
         const sourceRepository = createTypeOrmBookingCommandSourceRepository(dataSource, manager);
         const scope = createOrganizationOperationScope(context);
         for (const booking of bookings) {
+          if (prepare === undefined && extensionData === undefined && occurrenceId === undefined) {
+            continue;
+          }
           const source = await sourceRepository.load(scope, {
             serviceOfferingId: booking.serviceOfferingId,
             occurrenceId: occurrenceId ?? null,
@@ -554,6 +590,29 @@ export function createBookingSeriesService(config: Readonly<{
           if (source.occurrence?.capacityState === "FINITE" && occurrenceId !== booking.occurrenceId) {
             await expireTargetHolds(manager, context, source, source.occurrence.occurrenceId);
           }
+        }
+        if (replacements !== undefined) {
+          const quantityByOccurrence = new Map<string, number>();
+          function addQuantity(id: string | null, quantity: number) {
+            if (id !== null) {
+              quantityByOccurrence.set(id, (quantityByOccurrence.get(id) ?? 0) + quantity);
+            }
+          }
+          for (const [index, booking] of bookings.entries()) {
+            addQuantity(booking.occurrenceId, -booking.partySize);
+            addQuantity(replacements[index]!.occurrenceId, booking.partySize);
+          }
+          const targets = bookings.flatMap((booking, index) => {
+            const replacement = replacements[index]!;
+            return replacement.occurrenceId !== null
+              && (quantityByOccurrence.get(replacement.occurrenceId) ?? 0) > 0
+              ? [{ ...replacement, serviceOfferingId: booking.serviceOfferingId, scopeNodeId: booking.scopeNodeId }]
+              : [];
+          });
+          if (context.principal.kind !== "principal") throw tenantRecordNotFound();
+          await reclaimFixedBookingHolds(
+            dataSource, manager, context, expiredHoldActorPrincipalId ?? context.principal.principalId, targets,
+          );
         }
         return extensions;
       },
@@ -584,7 +643,16 @@ export function createBookingSeriesService(config: Readonly<{
         const repository = createTypeOrmBookingSeriesRepository(
           dataSource,
           manager,
-          repositoryOptions,
+          {
+            ...repositoryOptions,
+            recordInventoryChange: (before, after) => appendSeriesInventoryReleaseRequests(
+              dataSource,
+              manager,
+              plan.auditEntryId,
+              before,
+              after,
+            ),
+          },
         );
         const persisted = await plan.run(repository, manager);
         if (config.calendarBasePath !== undefined) {
@@ -1012,20 +1080,20 @@ export function createBookingSeriesService(config: Readonly<{
         operation: "bookingSeries.create",
         requestValue: { requestFingerprint: authenticated.requestFingerprint },
         async prepareRepositoryOptions(manager) {
+          const { series } = authenticated;
+          if (context.principal.kind !== "principal"
+            || series.organizationId !== organizationId
+            || series.createdByPrincipalId !== context.principal.principalId
+            || authenticated.bookings.some((booking) => (
+              booking.organizationId !== series.organizationId
+              || booking.createdByPrincipalId !== series.createdByPrincipalId
+              || booking.serviceOfferingId !== series.serviceOfferingId
+              || booking.scopeNodeId !== series.scopeNodeId
+              || booking.bookingSeriesId !== series.bookingSeriesId
+            ))) {
+            throw tenantRecordNotFound();
+          }
           if (prepare !== undefined) {
-            const { series } = authenticated;
-            if (context.principal.kind !== "principal"
-              || series.organizationId !== organizationId
-              || series.createdByPrincipalId !== context.principal.principalId
-              || bookings.some((booking) => (
-                booking.organizationId !== series.organizationId
-                || booking.createdByPrincipalId !== series.createdByPrincipalId
-                || booking.serviceOfferingId !== series.serviceOfferingId
-                || booking.scopeNodeId !== series.scopeNodeId
-                || booking.bookingSeriesId !== series.bookingSeriesId
-              ))) {
-              throw tenantRecordNotFound();
-            }
             const source = await createTypeOrmBookingCommandSourceRepository(dataSource, manager)
               .load(createOrganizationOperationScope(context), {
                 serviceOfferingId: authenticated.series.serviceOfferingId,
@@ -1052,6 +1120,9 @@ export function createBookingSeriesService(config: Readonly<{
             bookings = preparedBookings;
             extensions = preparedExtensions;
           }
+          await reclaimFixedBookingHolds(
+            dataSource, manager, context, expiredHoldActorPrincipalId ?? context.principal.principalId, bookings,
+          );
           return prepareTypeOrmBookingSeriesCreate(dataSource, manager, organizationId, bookings);
         },
         async run(repository) {
@@ -1064,7 +1135,8 @@ export function createBookingSeriesService(config: Readonly<{
       });
     },
 
-    editOccurrence(context, input) {
+    editOccurrence(context, suppliedInput) {
+      const input = { ...suppliedInput };
       const bookingSeriesId = requireIdentifier(input.bookingSeriesId);
       const replacement = input.replacement === null
         ? null
@@ -1082,7 +1154,9 @@ export function createBookingSeriesService(config: Readonly<{
           overrideId: input.overrideId,
           recurrenceId: input.recurrenceId,
         },
-        prepareRepositoryOptions: replacementPreparation(context, undefined),
+        prepareRepositoryOptions: replacementPreparation(
+          context, undefined, undefined, replacement === null ? undefined : [replacement],
+        ),
         run(repository) {
           return repository.recordOccurrenceOverride(context, {
             bookingSeriesId,
@@ -1095,7 +1169,8 @@ export function createBookingSeriesService(config: Readonly<{
       });
     },
 
-    editForward(context, input) {
+    editForward(context, suppliedInput) {
+      const input = { ...suppliedInput };
       const bookingSeriesId = requireIdentifier(input.bookingSeriesId);
       return mutate(context, {
         action: "booking_series.forward.edited",
@@ -1121,7 +1196,8 @@ export function createBookingSeriesService(config: Readonly<{
       });
     },
 
-    editWhole(context, input) {
+    editWhole(context, suppliedInput) {
+      const input = { ...suppliedInput };
       const bookingSeriesId = requireIdentifier(input.bookingSeriesId);
       if (!Array.isArray(input.replacements)) {
         throw new TypeError("Whole-series replacements must be an array.");
@@ -1135,8 +1211,8 @@ export function createBookingSeriesService(config: Readonly<{
         bookingSeriesId,
         idempotencyKey: input.idempotencyKey,
         operation: "bookingSeries.editWhole",
-        requestValue: { ...input, replacements },
-        prepareRepositoryOptions: replacementPreparation(context, undefined),
+        requestValue: wholeEditRequestValue(input, replacements),
+        prepareRepositoryOptions: replacementPreparation(context, undefined, undefined, replacements),
         run(repository) {
           return repository.editWhole(context, {
             bookingSeriesId,

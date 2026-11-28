@@ -10,7 +10,11 @@ interface VersionRequirement {
 
 export interface CompatibilityReport {
   readonly ok: boolean;
-  readonly node: Readonly<{ supported: boolean; version?: string }>;
+  readonly node: Readonly<{
+    supported: boolean;
+    version?: string;
+    warnings: readonly "OIDC_PROVIDER_NON_LTS"[];
+  }>;
   readonly packages: readonly Readonly<{
     name: string;
     status: "SUPPORTED" | "MISSING" | "UNSUPPORTED";
@@ -88,6 +92,8 @@ export async function checkCompatibility(
     (version[0] === 22 && meetsMinimum(version, [22, 13, 0]))
     || meetsMinimum(version, [24, 11, 0])
   );
+  const warnsAboutOidc = supported && nodeVersion === process.versions.node
+    && process.release.lts === undefined;
   const packages = await Promise.all(
     [...dependencies, drivers[config.database.namespace.dialect]].map(async (dependency: VersionRequirement) => {
       const metadata = await packageVersion(root, dependency.packageName);
@@ -109,6 +115,7 @@ export async function checkCompatibility(
     node: Object.freeze({
       supported,
       ...(version === undefined ? {} : { version: version.join(".") }),
+      warnings: Object.freeze(warnsAboutOidc ? ["OIDC_PROVIDER_NON_LTS"] as const : []),
     }),
     packages: Object.freeze(packages),
   });

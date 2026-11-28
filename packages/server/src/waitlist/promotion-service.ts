@@ -57,6 +57,7 @@ export interface WaitlistPromotionService {
   promote(
     context: TrustedOrganizationContext,
     input: WaitlistPromoteInput,
+    releasedSeats?: number,
   ): Promise<ApplicationResult>;
 }
 
@@ -209,8 +210,15 @@ export function createWaitlistPromotionService(config: Readonly<{
   }
   const dataSource = config.dataSource;
   return Object.freeze<WaitlistPromotionService>({
-    promote(context, supplied) {
+    promote(context, supplied, releasedSeats) {
       const input = promotionInput(supplied);
+      if (releasedSeats !== undefined && (!("target" in input)
+        || input.target?.kind !== "FIXED_OCCURRENCE"
+        || input.target.bookingSeriesId === null
+        || !Number.isSafeInteger(releasedSeats)
+        || releasedSeats < 1)) {
+        throw new TypeError("Fixed-occurrence series release is invalid.");
+      }
       return retryInventoryTransaction(() => (
         runTypeOrmBookingTransitionTransaction(dataSource, async (manager) => {
           let outcome: "NO_CANDIDATE" | "OFFERED" | "PROMOTED" | undefined;
@@ -223,7 +231,7 @@ export function createWaitlistPromotionService(config: Readonly<{
           const executed = await executor.execute(operationScope, {
             operationId: "waitlist.promote",
             idempotencyKey: input.idempotencyKey,
-            requestValue: input,
+            requestValue: releasedSeats === undefined ? input : { ...input, releasedSeats },
             async run() {
               const waitlist = createTypeOrmWaitlistRepository(dataSource, manager);
               const selected = "waitlistEntryId" in input
@@ -264,6 +272,11 @@ export function createWaitlistPromotionService(config: Readonly<{
                 context.organizationId,
                 input.idempotencyKey,
               );
+              const claimInput = createWaitlistPromotionClaimInput({
+                target: requestedTarget,
+                availableQuantity: capacity,
+                claimId,
+              });
               const claim = "waitlistEntryId" in input
                 ? await waitlist.claimById(context, createWaitlistPromotionClaimByIdInput({
                     target: requestedTarget,
@@ -271,11 +284,9 @@ export function createWaitlistPromotionService(config: Readonly<{
                     availableQuantity: capacity,
                     claimId,
                   }))
-                : await waitlist.claimNext(context, createWaitlistPromotionClaimInput({
-                    target: requestedTarget,
-                    availableQuantity: capacity,
-                    claimId,
-                  }));
+                : releasedSeats === undefined
+                  ? await waitlist.claimNext(context, claimInput)
+                  : await waitlist.claimNextAfterSeriesRelease(context, claimInput, releasedSeats);
               if (claim === null) {
                 outcome = "NO_CANDIDATE";
                 return { category: "ACCEPTED" as const, payload: { state: "NO_CANDIDATE" } };
@@ -407,11 +418,14 @@ export function createWaitlistPromotionService(config: Readonly<{
                 attemptLimit: 8,
               });
               if (target.kind === "FIXED_OCCURRENCE") {
-                const remainingQuantity = await availableQuantity(
+                const available = await availableQuantity(
                   manager,
                   context.organizationId,
                   target,
                 );
+                const remainingQuantity = releasedSeats === undefined
+                  ? available
+                  : Math.min(available, releasedSeats - claim.entry.quantity);
                 if (remainingQuantity > 0) {
                   await appendWaitlistPromotionTargetRequest(
                     dataSource,
@@ -421,7 +435,8 @@ export function createWaitlistPromotionService(config: Readonly<{
                       organizationId: context.organizationId,
                       releasedQuantity: remainingQuantity,
                       sourceEventId: eventId,
-                      target,
+                      target: releasedSeats === undefined ? target : requestedTarget,
+                      seriesRelease: releasedSeats === undefined ? undefined : true,
                     },
                   );
                 }

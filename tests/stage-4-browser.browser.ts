@@ -15,10 +15,12 @@ const approveRequestId = "stage-4-1-approve";
 const denyRequestId = "stage-4-1-deny";
 const password = `Stage4!${randomBytes(18).toString("base64url")}`;
 const replacementPassword = `Stage4!${randomBytes(18).toString("base64url")}`;
+const recoveredPassword = `Stage4!${randomBytes(18).toString("base64url")}`;
 const wrongPassword = `Wrong!${randomBytes(18).toString("base64url")}`;
 const sensitiveValues = Object.freeze([
   password,
   replacementPassword,
+  recoveredPassword,
   wrongPassword,
 ]);
 const redact = (value: string) => sensitiveValues.reduce(
@@ -244,10 +246,21 @@ const assertSignInLabels = `(() => {
   return true;
 })()`;
 
-const fillCurrentTotp = `(async () => {
-  const secret = document.querySelector('main > p code')?.textContent?.trim();
-  const input = document.querySelector('input[name=code]');
-  if (!secret || !(input instanceof HTMLInputElement)) throw new Error('TOTP enrollment state is unavailable');
+function fillCurrentTotp(mode: "enrollment" | "oauth") {
+  return `(async () => {
+  const storageKey = 'stage-4-1-totp-enrollment';
+  const mode = ${JSON.stringify(mode)};
+  const enrollment = mode === 'enrollment';
+  const saved = enrollment ? null : JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
+  const secret = enrollment ? document.querySelector('main > p code')?.textContent?.trim() : saved?.secret;
+  const input = document.querySelector(enrollment ? 'input[name=code]' : 'input[name=verificationCode]');
+  if (!secret || !(input instanceof HTMLInputElement)) throw new Error('TOTP state is unavailable');
+  if (!enrollment) {
+    sessionStorage.removeItem(storageKey);
+    const delay = Math.max(0, (saved.counter + 1) * 30000 + 250 - Date.now());
+    if (delay > 32000) throw new Error('The enrollment counter is ahead of the browser clock');
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+  }
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
   let bits = '';
   for (const character of secret) bits += alphabet.indexOf(character).toString(2).padStart(5, '0');
@@ -257,12 +270,15 @@ const fillCurrentTotp = `(async () => {
   const message = new Uint8Array(8);
   new DataView(message.buffer).setBigUint64(0, BigInt(counter));
   const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+  keyBytes.fill(0);
   const digest = new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
   const offset = digest[digest.length - 1] & 15;
   const binary = ((digest[offset] & 127) << 24) | (digest[offset + 1] << 16) | (digest[offset + 2] << 8) | digest[offset + 3];
   input.value = String(binary % 1000000).padStart(6, '0');
+  if (enrollment) sessionStorage.setItem(storageKey, JSON.stringify({ secret, counter }));
   return true;
 })()`;
+}
 
 function fillRecoveryCode() {
   return `(() => {
@@ -277,6 +293,7 @@ function fillRecoveryCode() {
 function defaultInteractionCommands(
   origin: string,
   resetSession: PreparedCookie,
+  approveAuthorization: PreparedAuthorization,
 ) {
   return [
     ["open", `${origin}/reserbase/auth/sign-in`],
@@ -292,7 +309,7 @@ function defaultInteractionCommands(
     ["fill", "input[name=password]", password],
     ["click", "button[type=submit]"],
     ["wait", "300"],
-    ["eval", `(() => { if (location.pathname !== '/') throw new Error('correct password did not sign in'); if (document.cookie !== '') throw new Error('interaction cookies were script-readable'); return true; })()`],
+    ["eval", `(() => { if (location.pathname !== '/') throw new Error('correct password did not sign in'); const cookies = document.cookie.split(';').map((entry) => entry.trim().split('=', 1)[0]); if (cookies.length !== 1 || cookies[0] !== '__Host-reserbase.csrf') throw new Error('Only the REST mutation proof should be script-readable'); return true; })()`],
     ["cookies", "get"],
     cookieCommands(resetSession, origin),
     ["open", `${origin}/reserbase/auth/password-reset`],
@@ -315,25 +332,31 @@ function defaultInteractionCommands(
     ["click", "button[type=submit]"],
     ["wait", "input[name=code]"],
     ["eval", `(() => { const input = document.querySelector('input[name=code]'); if (!(input instanceof HTMLInputElement) || input.labels?.[0]?.textContent?.trim() !== 'Verification code') throw new Error('TOTP accessible label was unavailable'); return true; })()`],
-    ["eval", fillCurrentTotp],
+    ["eval", fillCurrentTotp("enrollment")],
     ["click", "button[type=submit]"],
     ["wait", "#recovery-codes-title"],
     ["eval", `(() => { const codes = [...document.querySelectorAll('ol code')].map((node) => node.textContent?.trim()).filter(Boolean); if (codes.length !== 10) throw new Error('Recovery codes were not issued'); sessionStorage.setItem('stage-4-1-recovery-code', codes[0]); return true; })()`],
+    ...oauthCommands(origin, approveAuthorization, "approve"),
+    ["cookies", "get"],
     ["open", `${origin}/reserbase/auth/recovery`],
     ["eval", `(() => { const labels = [...document.querySelectorAll('label')].map((node) => node.textContent?.trim()); if (!labels.includes('Principal identifier') || !labels.includes('Organization identifier') || !labels.includes('Recovery code')) throw new Error('Recovery accessible labels were unavailable'); return true; })()`],
     ["fill", "input[name=principalId]", principalId],
     ["fill", "input[name=organizationId]", organizationId],
     ["eval", fillRecoveryCode()],
     ["click", "button[type=submit]"],
-    ["wait", "300"],
-    ["eval", `(() => { if (location.pathname !== '/') throw new Error('Recovery code did not sign in'); return true; })()`],
+    ["wait", "input[name=password]"],
+    ["eval", `(() => { if (!location.pathname.endsWith('/password-reset')) throw new Error('Recovery did not reach the scoped password reset form'); return true; })()`],
+    ["fill", "input[name=password]", recoveredPassword],
+    ["click", "button[type=submit]"],
+    ["wait", "input[name=principalId]"],
+    ["eval", `(() => { if (!location.pathname.endsWith('/sign-in')) throw new Error('Completed recovery did not return to sign-in'); return true; })()`],
     ["open", `${origin}/reserbase/auth/recovery`],
     ["fill", "input[name=principalId]", principalId],
     ["fill", "input[name=organizationId]", organizationId],
     ["eval", fillRecoveryCode()],
     ["click", "button[type=submit]"],
     ["wait", "[role=alert]"],
-    ["eval", `(() => { if (document.querySelector('[role=alert]')?.textContent !== 'INVALID_RECOVERY_CODE') throw new Error('Recovery-code reuse was not rejected'); return true; })()`],
+    ["eval", `(() => { if (document.querySelector('[role=alert]')?.textContent !== 'INVALID_RECOVERY_CODE') throw new Error('Recovery-code reuse was not rejected'); sessionStorage.removeItem('stage-4-1-recovery-code'); return true; })()`],
     ["open", origin],
   ] as const;
 }
@@ -350,7 +373,8 @@ function oauthCommands(
     ["eval", assertSignInLabels],
     ["fill", "input[name=principalId]", principalId],
     ["fill", "input[name=organizationId]", organizationId],
-    ["fill", "input[name=password]", replacementPassword],
+    ["fill", "input[name=password]", decision === "approve" ? replacementPassword : password],
+    ...(decision === "approve" ? [["eval", fillCurrentTotp("oauth")]] : []),
     ["click", "button[type=submit]"],
     ["wait", "button[name=decision]"],
     ["eval", `(() => { const text = document.querySelector('main')?.textContent ?? ''; if (!text.includes('openid') || !text.includes('api:read')) throw new Error('Consent scopes were not visible'); return true; })()`],
@@ -407,14 +431,14 @@ function assertPersistedIdentityState(databasePath: string) {
       `SELECT source, revoked_at FROM ${table("auth_session")}`,
     ).all() as readonly { revoked_at: string | null; source: string }[];
     const passwordSessions = sessions.filter(({ source }) => source === "PASSWORD");
+    const recoverySessions = sessions.filter(({ source }) => source === "RECOVERY");
     if (
       passwordSessions.length < 5
-      || passwordSessions.filter(({ revoked_at: revokedAt }) => revokedAt !== null).length < 4
-      || !sessions.some(({ revoked_at: revokedAt, source }) => (
-        source === "RECOVERY" && revokedAt === null
-      ))
+      || passwordSessions.some(({ revoked_at: revokedAt }) => revokedAt === null)
+      || recoverySessions.length !== 1
+      || recoverySessions[0]?.revoked_at === null
     ) {
-      throw new Error("Password reset did not revoke the seeded password sessions");
+      throw new Error("Password recovery did not revoke the prior password and recovery sessions");
     }
     const totp = database.prepare(
       `SELECT status, revoked_at FROM ${table("principal_credential")} WHERE kind = 'TOTP'`,
@@ -454,16 +478,18 @@ function collectCookieRecords(value: unknown): Record<string, unknown>[] {
 function assertBrowserCookieEvidence(value: unknown) {
   const cookies = collectCookieRecords(value);
   const now = Date.now() / 1_000;
-  for (const [name, maximumLifetime] of [
-    ["__Host-reserbase_csrf", 600],
-    ["__Host-reserbase_session", 43_200],
+  for (const [name, maximumLifetime, httpOnly] of [
+    ["__Host-reserbase_csrf", 600, true],
+    ["__Host-reserbase_session", 43_200, true],
+    ["__Host-reserbase.csrf", 43_200, false],
+    ["__Host-reserbase_totp_proof", 300, true],
   ] as const) {
     const cookie = cookies.find((candidate) => candidate.name === name);
     const expires = Number(cookie?.expires);
     if (
       cookie?.value !== "[REDACTED_COOKIE_VALUE]"
       || cookie.secure !== true
-      || cookie.httpOnly !== true
+      || cookie.httpOnly !== httpOnly
       || cookie.sameSite !== "Lax"
       || cookie.path !== "/"
       || !Number.isFinite(expires)
@@ -535,29 +561,6 @@ async function runDefaultRenderer() {
       assertInteractionResponse(response, path);
       await response.body?.cancel();
     }
-    const interactionBrowser = await runAgentBrowserSmoke({
-      environment: { AGENT_BROWSER_DEFAULT_TIMEOUT: "10000" },
-      origin: host.origin,
-      expectedSnapshotText: "Reserbase reference host",
-      interactionCommands: defaultInteractionCommands(
-        host.origin,
-        resetTransaction.cookie,
-      ),
-      sensitiveValues: runSensitiveValues,
-      sessionPrefix: "reserbase-stage-4-identity",
-    });
-    const approveBrowser = await runAgentBrowserSmoke({
-      environment: { AGENT_BROWSER_DEFAULT_TIMEOUT: "10000" },
-      origin: host.origin,
-      expectedSnapshotText: "Reserbase reference host",
-      interactionCommands: oauthCommands(
-        host.origin,
-        approveAuthorization,
-        "approve",
-      ),
-      sensitiveValues: runSensitiveValues,
-      sessionPrefix: "reserbase-stage-4-oauth-approve",
-    });
     const denyBrowser = await runAgentBrowserSmoke({
       environment: { AGENT_BROWSER_DEFAULT_TIMEOUT: "10000" },
       origin: host.origin,
@@ -570,20 +573,32 @@ async function runDefaultRenderer() {
       sensitiveValues: runSensitiveValues,
       sessionPrefix: "reserbase-stage-4-oauth-deny",
     });
+    const interactionBrowser = await runAgentBrowserSmoke({
+      environment: { AGENT_BROWSER_DEFAULT_TIMEOUT: "40000" },
+      origin: host.origin,
+      expectedSnapshotText: "Reserbase reference host",
+      interactionCommands: defaultInteractionCommands(
+        host.origin,
+        resetTransaction.cookie,
+        approveAuthorization,
+      ),
+      sensitiveValues: runSensitiveValues,
+      sessionPrefix: "reserbase-stage-4-identity",
+    });
     const cookieEvidence = assertBrowserCookieEvidence(
       interactionBrowser.batch.value,
     );
-    const replayEvidence = collectSafeEvidence(approveBrowser.batch.value).find(
+    const replayEvidence = collectSafeEvidence(interactionBrowser.batch.value).find(
       ({ caseId }) => caseId === "M4.1-T03-OAUTH-REPLAY",
     );
     const approveCreatedEvidence = collectSafeEvidence(
-      approveBrowser.batch.value,
+      interactionBrowser.batch.value,
     ).find(({ caseId }) => caseId === approveAuthorization.caseId);
     const denyCreatedEvidence = collectSafeEvidence(
       denyBrowser.batch.value,
     ).find(({ caseId }) => caseId === denyAuthorization.caseId);
     const approveConsentEvidence = collectSafeEvidence(
-      approveBrowser.batch.value,
+      interactionBrowser.batch.value,
     ).find(({ caseId }) => caseId === approveAuthorization.consentCaseId);
     const denyConsentEvidence = collectSafeEvidence(
       denyBrowser.batch.value,
@@ -618,28 +633,23 @@ async function runDefaultRenderer() {
       ],
       sessions: [
         interactionBrowser.session,
-        approveBrowser.session,
         denyBrowser.session,
       ],
       origin: interactionBrowser.origin,
       snapshots: [
         interactionBrowser.snapshot,
-        approveBrowser.snapshot,
         denyBrowser.snapshot,
       ],
       console: [
         interactionBrowser.console,
-        approveBrowser.console,
         denyBrowser.console,
       ],
       pageErrors: [
         interactionBrowser.pageErrors,
-        approveBrowser.pageErrors,
         denyBrowser.pageErrors,
       ],
       close: [
         interactionBrowser.close.value,
-        approveBrowser.close.value,
         denyBrowser.close.value,
       ],
     });

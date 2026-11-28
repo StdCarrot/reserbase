@@ -1,4 +1,6 @@
 import type { DefaultIdentityService } from "../default-identity-service.js";
+import { validateRecoveryCode } from "../credentials/recovery-code.js";
+import { recentInteractiveSessionSeconds, type IssuedSession } from "../sessions/session-service.js";
 import {
   createAuthInteractionViewData,
   type AuthInteractionKind,
@@ -14,7 +16,18 @@ type IdentityCommands = Pick<
   | "verifyTotp"
   | "issueRecoveryCodes"
   | "consumeRecoveryCode"
->;
+> & Partial<Pick<
+  DefaultIdentityService,
+  | "beginInteractiveTotp"
+  | "confirmInteractiveTotp"
+  | "hasActiveTotp"
+  | "issueInteractivePasswordSession"
+  | "issueInteractiveRecoverySession"
+  | "resolveRecentSession"
+  | "resolveSession"
+>>;
+
+type InteractiveOperation = "PASSWORD_RESET" | "TOTP_ENROLLMENT" | "OAUTH_CONSENT";
 
 function identifier(value: string, label: string) {
   if (
@@ -87,7 +100,9 @@ export function createAuthInteractionService(options: Readonly<{
       principalId: input.principalId,
     });
     return options.identity.issueSession({
-      expiresInSeconds: 12 * 60 * 60,
+      expiresInSeconds: input.source === "RECOVERY"
+        ? recentInteractiveSessionSeconds
+        : 12 * 60 * 60,
       ...(input.organizationId === undefined
         ? {}
         : { organizationId: input.organizationId }),
@@ -98,6 +113,31 @@ export function createAuthInteractionService(options: Readonly<{
   }
 
   return Object.freeze({
+    async resolveInteractiveSession(input: Readonly<{
+      kind: InteractiveOperation;
+      token: string;
+    }>) {
+      const session = input.kind === "OAUTH_CONSENT"
+        ? await options.identity.resolveSession?.({ token: input.token })
+        : await options.identity.resolveRecentSession?.({ token: input.token });
+      if (session === undefined) return undefined;
+      if (
+        input.kind !== "OAUTH_CONSENT"
+        && session.source === "PASSWORD"
+        && typeof options.identity.hasActiveTotp !== "function"
+      ) return undefined;
+      if (
+        session.source !== "PASSWORD"
+        && !(session.source === "RECOVERY" && input.kind === "PASSWORD_RESET")
+        && !(session.source === "EXTERNAL" && input.kind === "OAUTH_CONSENT")
+      ) return undefined;
+      const currentVersion = await options.permissionVersion({
+        principalId: session.principalId,
+        ...(session.organizationId === undefined ? {} : { organizationId: session.organizationId }),
+      });
+      return currentVersion === session.permissionVersion ? session : undefined;
+    },
+
     view(input: Readonly<{
       csrfToken: string;
       kind: AuthInteractionKind;
@@ -138,14 +178,45 @@ export function createAuthInteractionService(options: Readonly<{
       password: string;
       principalId: string;
       rateLimitKey: string;
-    }>) {
+      verificationCode?: string;
+    }>): Promise<(IssuedSession & Readonly<{ factorProof?: string }>) | undefined> {
       const principalId = identifier(input.principalId, "Principal identifier");
+      if (options.identity.issueInteractivePasswordSession !== undefined) {
+        const organizationId = input.organizationId === undefined
+          ? undefined
+          : identifier(input.organizationId, "Organization identifier");
+        const sessionContext = {
+          principalId, ...(organizationId === undefined ? {} : { organizationId }),
+        };
+        return options.identity.issueInteractivePasswordSession({
+          ...input,
+          ...sessionContext,
+          expiresInSeconds: 12 * 60 * 60,
+          permissionVersion: await options.permissionVersion(sessionContext),
+        });
+      }
       if (!await options.identity.verifyPassword({
         password: input.password,
         principalId,
         rateLimitKey: input.rateLimitKey,
       })) {
         return undefined;
+      }
+      if (await options.identity.hasActiveTotp?.({ principalId })) {
+        const code = input.verificationCode;
+        if (code === undefined) return undefined;
+        const verified = validateRecoveryCode(code) === undefined
+          ? await options.identity.verifyTotp({
+            activeOnly: true,
+            code,
+            principalId,
+          })
+          : await options.identity.consumeRecoveryCode({
+            code,
+            principalId,
+            rateLimitKey: input.rateLimitKey,
+          });
+        if (!verified) return undefined;
       }
       return issueSession({
         ...(input.organizationId === undefined
@@ -164,9 +235,13 @@ export function createAuthInteractionService(options: Readonly<{
     async resetPassword(input: Readonly<{
       authenticatedPrincipalId: string;
       password: string;
+      interactiveSession?: Parameters<DefaultIdentityService["resetPassword"]>[0]["interactiveSession"];
     }>) {
       await options.identity.resetPassword({
         password: input.password,
+        ...(input.interactiveSession === undefined
+          ? {}
+          : { interactiveSession: input.interactiveSession }),
         principalId: identifier(
           input.authenticatedPrincipalId,
           "Principal identifier",
@@ -176,12 +251,25 @@ export function createAuthInteractionService(options: Readonly<{
 
     async beginTotp(input: Readonly<{
       accountLabel: string;
+      accountProof?: string;
+      factorProof?: string;
       authenticatedPrincipalId: string;
       issuer: string;
+      sessionId?: string;
     }>) {
+      if (input.sessionId !== undefined) {
+        return options.identity.beginInteractiveTotp?.({
+          ...(input.accountProof === undefined ? {} : { accountProof: input.accountProof }),
+          ...(input.factorProof === undefined ? {} : { factorProof: input.factorProof }),
+          issuer: input.issuer,
+          principalId: input.authenticatedPrincipalId,
+          sessionId: input.sessionId,
+        });
+      }
       return options.identity.enrollTotp({
         accountLabel: input.accountLabel,
         issuer: input.issuer,
+        requireInactive: true,
         principalId: identifier(
           input.authenticatedPrincipalId,
           "Principal identifier",
@@ -191,12 +279,22 @@ export function createAuthInteractionService(options: Readonly<{
 
     async confirmTotp(input: Readonly<{
       authenticatedPrincipalId: string;
+      challenge?: string;
       code: string;
+      sessionId?: string;
     }>) {
       const principalId = identifier(
         input.authenticatedPrincipalId,
         "Principal identifier",
       );
+      if (input.sessionId !== undefined) {
+        return input.challenge === undefined ? undefined : options.identity.confirmInteractiveTotp?.({
+          challenge: input.challenge,
+          code: input.code,
+          principalId,
+          sessionId: input.sessionId,
+        });
+      }
       if (!await options.identity.verifyTotp({
         code: input.code,
         principalId,
@@ -213,6 +311,19 @@ export function createAuthInteractionService(options: Readonly<{
       rateLimitKey: string;
     }>) {
       const principalId = identifier(input.principalId, "Principal identifier");
+      if (options.identity.issueInteractiveRecoverySession !== undefined) {
+        const organizationId = input.organizationId === undefined
+          ? undefined
+          : identifier(input.organizationId, "Organization identifier");
+        const sessionContext = {
+          principalId, ...(organizationId === undefined ? {} : { organizationId }),
+        };
+        return options.identity.issueInteractiveRecoverySession({
+          ...input,
+          ...sessionContext,
+          permissionVersion: await options.permissionVersion(sessionContext),
+        });
+      }
       if (!await options.identity.consumeRecoveryCode({
         code: input.code,
         principalId,

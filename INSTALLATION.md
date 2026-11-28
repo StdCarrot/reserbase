@@ -2,6 +2,8 @@
 
 Use Node.js 22.13.0 or later in the 22.x line, or Node.js 24.11.0 or later. The commands below use pnpm 10.34.5. The Next.js adapter has peers Next.js `^16.4.5`, React `^19.2.0`, and React DOM `^19.2.0`. Select matching Reserbase package versions from the same distribution. The repository [Quick Start](docs/en/quick-start.md) covers working directly from source.
 
+Use an LTS release within that range for the bundled OAuth and OpenID Connect provider. On a non-LTS runtime within the range, `reserbase compatibility` reports the informational `OIDC_PROVIDER_NON_LTS` warning.
+
 ## Pack the packages
 
 The Reserbase packages are currently available from this repository as local archives. To produce a matching set, run these commands from the repository root with `PACKS_DIR` set to an absolute output directory:
@@ -35,7 +37,7 @@ Before installing on SQLite, allow pnpm to run the native driver build script. M
 
 If your project uses `allowBuilds` in `pnpm-workspace.yaml`, set `better-sqlite3: true` in that map instead. If the host uses Reserbase password authentication, also allow `argon2` in the same build configuration. Install the platform's native build toolchain if a prebuilt binary is unavailable. Run `pnpm install` from the host root.
 
-The default password adapter uses Argon2 0.45.2. It continues to verify password hashes created with 0.45.1. Deployments upgrading the packages can retain their existing password hashes.
+The default password adapter uses Argon2 0.44.0 for compatibility with Node.js 22.13.0. Deployments can retain existing password hashes created with Argon2 0.45.1 or 0.45.2.
 
 Add `"typeorm"` to `serverExternalPackages` in the host's Next.js configuration. Keep existing entries and other Next.js settings. This lets TypeORM resolve the installed database driver at runtime. In a new `next.config.mjs` the setting is:
 
@@ -80,3 +82,16 @@ Put credentials and connection values in the deployment secret store. Use `requi
 Review and [apply migrations](MIGRATIONS.md) on the target database before starting traffic. Set `RESERBASE_OPERATIONAL_PROBE_TOKEN` in the deployment secret store for the generated host. Build and start the host with its production Next.js commands, then verify [readiness and migration state](OPERATIONS.md#health-and-migration-checks) with the probe credential. For the three-operation customer API, see the [embedded booking host](docs/en/booking-host.md). See the [example catalog](docs/en/examples.md) for reference compositions.
 
 An existing generated shim can keep its host routes and add probe access through the host adapter. In the object returned from `createServerConfig`, add `operationalProbeAccess: createOperationalProbeBearerAccess(process.env.RESERBASE_OPERATIONAL_PROBE_TOKEN)` and import the helper from `@reserbase/server`. The installer preserves an existing managed shim, so upgrading the packages alone does not add this configuration.
+
+Review [interactive account and OAuth changes](OPERATIONS.md#interactive-account-and-oauth-upgrades) before upgrading a host that uses the bundled identity flows.
+
+## OpenNext AWS builds
+
+An independent pnpm host using OpenNext AWS 4.2.1 needs the workspace's scoped Terser override at the consuming project root. Merge the entry into the host's existing `pnpm-workspace.yaml` overrides.
+
+```yaml
+overrides:
+  "@node-minify/terser@10.5.0>terser": 5.51.4
+```
+
+The override keeps the OpenNext minifier on the Terser 5 API.

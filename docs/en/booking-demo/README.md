@@ -24,7 +24,7 @@ node scripts/use-local-packs.mjs "$PACKS_DIR"
 pnpm install
 ```
 
-Create local credentials and set the SQLite file and loopback origin. The file must be writable. Keep this environment file out of version control.
+Create local credentials and set the SQLite file and loopback origin. Use a writable directory and an available port. If you change the port, update the origin and the startup command together. Keep this environment file out of version control.
 
 ```sh
 umask 077
@@ -45,12 +45,12 @@ pnpm build
 pnpm exec next start --hostname 127.0.0.1 --port 3000
 ```
 
-The seed creates a customer, a tour and one seat for a date relative to the database clock. Seed once per fresh file. When Next.js reports ready, open a second terminal in the demo directory and run the proof.
+Migration preview reads the configuration offline. Apply and seed run before startup against the same SQLite file. The seed creates a customer, a tour and one seat for a date relative to the database clock. Seed once per fresh file. When Next.js reports ready, open a second terminal in the demo directory and run the proof.
 
 ```sh
 node --env-file=.env.local scripts/verify.mjs
 ```
 
-The script calls the loopback sign-in route with the customer's password. It checks that a wrong password and a foreign origin are rejected and uses the short-lived session and CSRF cookies returned by the host. It also checks that anonymous access and a mutation missing its CSRF token are denied. The SDK then reads availability, books the seat, retries with the same creation key, and cancels using a separate key. The script checks the booking row and capacity counter against both the booked and cancelled states. The session expires after five minutes. A successful run prints `Booking flow passed`.
+The script calls the loopback sign-in route with the customer's password. It checks that a wrong password and a foreign origin are rejected and uses the short-lived session and CSRF cookies returned by the host. It also checks that anonymous access and a mutation missing its CSRF token are denied. The SDK then reads availability, books the seat, and cancels the booking. It retries both mutations with their original keys and checks the booking row and capacity counter before and after cancellation. The session expires after five minutes. A successful run prints `Booking flow passed: authenticated, booked once, cancelled, capacity restored.`
 
 Stop Next.js with Ctrl+C. Remove the demo's `.env.local` and `demo.sqlite` files when finished. Delete any accompanying `demo.sqlite-wal` and `demo.sqlite-shm` files after the server stops.

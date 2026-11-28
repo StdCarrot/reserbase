@@ -229,6 +229,7 @@ async function requireStoredTarget(
   manager: EntityManager,
   organizationId: string,
   target: WaitlistTarget,
+  allowHistoricalMember = false,
 ) {
   const offering = await manager.getRepository(serviceOfferingEntityName)
     .findOneBy({
@@ -290,8 +291,10 @@ async function requireStoredTarget(
       series === null
       || series.serviceOfferingId !== target.serviceOfferingId
       || series.scopeNodeId !== target.scopeNodeId
-      || (target.recurrenceId as string) < series.firstRecurrenceId
-      || (target.recurrenceId as string) > series.lastRecurrenceId
+      || (!allowHistoricalMember && (
+        (target.recurrenceId as string) < series.firstRecurrenceId
+        || (target.recurrenceId as string) > series.lastRecurrenceId
+      ))
     ) {
       throw tenantRecordNotFound();
     }
@@ -304,10 +307,12 @@ async function requireStoredTarget(
         occurrenceId: target.occurrenceId,
         serviceOfferingId: target.serviceOfferingId,
         scopeNodeId: target.scopeNodeId,
-      })
-      .andWhere("booking.status IN (:...capacityBearingStatuses)", {
+      });
+    if (!allowHistoricalMember) {
+      bookingQuery.andWhere("booking.status IN (:...capacityBearingStatuses)", {
         capacityBearingStatuses: ["HOLD", "PENDING", "CONFIRMED"],
       });
+    }
     if (locksRows(manager)) {
       bookingQuery.setLock("pessimistic_read");
     }
@@ -320,6 +325,7 @@ async function requireStoredTarget(
 function applyTargetWhere(
   query: SelectQueryBuilder<WaitlistEntryRecord>,
   target: WaitlistTarget,
+  seriesRelease: boolean,
 ) {
   query.andWhere("entry.serviceOfferingId = :serviceOfferingId", {
     serviceOfferingId: target.serviceOfferingId,
@@ -335,6 +341,21 @@ function applyTargetWhere(
     if (target.bookingSeriesId === null) {
       query.andWhere("entry.bookingSeriesId IS NULL")
         .andWhere("entry.recurrenceId IS NULL");
+    } else if (seriesRelease) {
+      const historicalMember = query.subQuery()
+        .select("1")
+        .from(bookingEntityName, "member")
+        .where("member.organizationId = entry.organizationId")
+        .andWhere("member.bookingSeriesId = entry.bookingSeriesId")
+        .andWhere("member.recurrenceId = entry.recurrenceId")
+        .andWhere("member.occurrenceId = entry.occurrenceId")
+        .andWhere("member.serviceOfferingId = entry.serviceOfferingId")
+        .andWhere("member.scopeNodeId = entry.scopeNodeId")
+        .getQuery();
+      query.andWhere(`((entry.bookingSeriesId = :bookingSeriesId AND EXISTS ${historicalMember})`
+        + " OR (entry.bookingSeriesId IS NULL AND entry.recurrenceId IS NULL))", {
+        bookingSeriesId: target.bookingSeriesId,
+      });
     } else {
       query.andWhere("entry.bookingSeriesId = :bookingSeriesId", {
         bookingSeriesId: target.bookingSeriesId,
@@ -394,8 +415,9 @@ async function claimCandidate(
   actor: Actor,
   input: ReturnType<typeof validateClaimInput>,
   waitlistEntryId: string | null,
+  releasedSeats?: number,
 ): Promise<WaitlistPromotionClaimResult | null> {
-  await requireStoredTarget(manager, actor.organizationId, input.target);
+  await requireStoredTarget(manager, actor.organizationId, input.target, releasedSeats !== undefined);
   let query = manager.getRepository<WaitlistEntryRecord>(waitlistEntryEntityName)
     .createQueryBuilder("entry")
     .where("entry.organizationId = :organizationId", {
@@ -408,7 +430,7 @@ async function claimCandidate(
       + "entry.eligibilityReason = :partySizeReason))", {
       partySizeReason: "PARTY_SIZE_EXCEEDS_AVAILABLE_CAPACITY",
     });
-  query = applyTargetWhere(query, input.target);
+  query = applyTargetWhere(query, input.target, releasedSeats !== undefined);
   if (waitlistEntryId === null) {
     query.andWhere("entry.promotionPolicy <> 'MANUAL'");
   } else {
@@ -460,6 +482,7 @@ async function claimCandidate(
       }
       continue;
     }
+    if (releasedSeats !== undefined && row.quantity > releasedSeats) continue;
     let eligibleRow = row;
     if (row.eligibilityStatus === "INELIGIBLE") {
       const eligibilityUpdate = await repository.update({
@@ -506,17 +529,25 @@ async function claimCandidate(
   return null;
 }
 
+interface TypeOrmWaitlistRepository extends WaitlistRepository {
+  claimNextAfterSeriesRelease(
+    context: TrustedOrganizationContext,
+    input: WaitlistPromotionClaimInput,
+    releasedSeats: number,
+  ): Promise<WaitlistPromotionClaimResult | null>;
+}
+
 export function createTypeOrmWaitlistRepository(
   dataSource: DataSource,
   suppliedManager?: EntityManager,
-): WaitlistRepository {
+): TypeOrmWaitlistRepository {
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
   }
   const readManager = suppliedManager === undefined
     ? dataSource.manager
     : requireActiveTransactionManager(dataSource, suppliedManager);
-  return Object.freeze<WaitlistRepository>({
+  return Object.freeze<TypeOrmWaitlistRepository>({
     async insert(context, suppliedEntry) {
       const actor = requireActor(context);
       const entry = requireCreatedWaitlistEntry(suppliedEntry);
@@ -560,6 +591,24 @@ export function createTypeOrmWaitlistRepository(
         dataSource,
         suppliedManager,
         (manager) => claimCandidate(manager, actor, input, null),
+      );
+    },
+
+    async claimNextAfterSeriesRelease(context, suppliedInput, releasedSeats) {
+      const actor = requireActor(context);
+      const input = validateClaimInput(suppliedInput);
+      if (
+        input.target.kind !== "FIXED_OCCURRENCE"
+        || input.target.bookingSeriesId === null
+        || !Number.isSafeInteger(releasedSeats)
+        || releasedSeats < 1
+      ) {
+        throw new TypeError("Fixed-occurrence series release is invalid.");
+      }
+      return runWaitlistTransaction(
+        dataSource,
+        suppliedManager,
+        (manager) => claimCandidate(manager, actor, input, null, releasedSeats),
       );
     },
 

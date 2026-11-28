@@ -74,7 +74,12 @@ export * from "./operations/waitlist-service.js";
 export * from "./operations/webhook-subscription-service.js";
 export * from "./waitlist/promotion-service.js";
 export * from "./waitlist/promotion-job.js";
-export * from "./waitlist/promotion-outbox.js";
+export {
+  appendWaitlistPromotionRequest,
+  appendWaitlistPromotionTargetRequest,
+  WAITLIST_PROMOTION_JOB_ID,
+  WAITLIST_PROMOTION_REQUESTED_EVENT_TYPE,
+} from "./waitlist/promotion-outbox.js";
 export * from "./payments/payment-service.js";
 export * from "./payments/payment-provider-callback.js";
 export * from "./delivery/reference-delivery-runtime.js";

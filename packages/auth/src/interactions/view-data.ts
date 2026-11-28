@@ -27,6 +27,7 @@ export type AuthInteractionViewData = Readonly<{
     scopes: readonly string[];
   }>;
   enrollment?: Readonly<{
+    challenge?: string;
     secret: string;
     uri: string;
   }>;
@@ -152,6 +153,10 @@ export function createAuthInteractionViewData(input: Readonly<{
     && (
       typeof input.enrollment !== "object"
       || input.enrollment === null
+      || (input.enrollment.challenge !== undefined && (
+        typeof input.enrollment.challenge !== "string"
+        || !/^[A-Za-z0-9_.-]{1,2048}$/u.test(input.enrollment.challenge)
+      ))
       || typeof input.enrollment.secret !== "string"
       || !/^[A-Z2-7]{16,256}$/u.test(input.enrollment.secret)
       || typeof input.enrollment.uri !== "string"

@@ -439,10 +439,11 @@ async function assertProtectionDomain(
   }
 }
 
-async function upsertWithProtectionDomain(
+async function writeWithProtectionDomain(
   dataSource: DataSource,
   context: ProtectionContext,
   record: StoredProtocolRecord,
+  insertOnly: boolean,
 ) {
   await withDataSourceWriteLock(dataSource, async () => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -481,7 +482,20 @@ async function upsertWithProtectionDomain(
         } else if (existingGuard.protectionKeyId !== context.protectionKeyId) {
           persistenceFailure();
         }
-        await recordRepository.upsert(record, ["model", "identifierKey"]);
+        if (insertOnly) {
+          const existing = await recordRepository.findOneBy({
+            model: record.model,
+            identifierKey: record.identifierKey,
+          });
+          if (existing === null) {
+            await recordRepository.insert(record);
+          } else if (JSON.stringify(toAdapterPayload(existing, context))
+            !== JSON.stringify(toAdapterPayload(record, context))) {
+            persistenceFailure();
+          }
+        } else {
+          await recordRepository.upsert(record, ["model", "identifierKey"]);
+        }
         if (dataSource.options.type === "better-sqlite3") {
           await queryRunner.query("COMMIT");
         } else {
@@ -572,14 +586,20 @@ async function mutateWithinProtectionDomain(
 }
 
 async function findRecord(
-  repository: Repository<StoredProtocolRecord>,
-  guardRepository: Repository<ProtocolProtectionGuard>,
+  dataSource: DataSource,
   context: ProtectionContext,
   model: string,
   property: "identifierKey" | "userCodeKey" | "uidKey",
   value: string,
 ) {
+  const runner = dataSource.createQueryRunner("master");
   try {
+    const repository = runner.manager.getRepository<StoredProtocolRecord>(
+      protocolRecordEntityName,
+    );
+    const guardRepository = runner.manager.getRepository<ProtocolProtectionGuard>(
+      protocolProtectionGuardEntityName,
+    );
     await assertProtectionDomain(guardRepository, repository, context);
     return await repository
       .createQueryBuilder("record")
@@ -591,6 +611,8 @@ async function findRecord(
       .getOne();
   } catch {
     persistenceFailure();
+  } finally {
+    await runner.release();
   }
 }
 
@@ -598,16 +620,10 @@ function createAdapter(
   dataSource: DataSource,
   context: ProtectionContext,
   suppliedModel: string,
+  insertOnly: boolean,
 ): Adapter {
   assertInitializedMetadata(dataSource);
   const model = validateKey(suppliedModel, maximumModelLength);
-  const repository = dataSource.getRepository<StoredProtocolRecord>(
-    protocolRecordEntityName,
-  );
-  const guardRepository = dataSource.getRepository<ProtocolProtectionGuard>(
-    protocolProtectionGuardEntityName,
-  );
-
   const adapter: Adapter = Object.freeze({
     async upsert(id: string, suppliedPayload: AdapterPayload, expiresIn: number) {
       assertInitializedMetadata(dataSource);
@@ -645,7 +661,7 @@ function createAdapter(
         }),
       };
 
-      await upsertWithProtectionDomain(dataSource, context, record);
+      await writeWithProtectionDomain(dataSource, context, record, insertOnly);
     },
     async find(id: string) {
       assertInitializedMetadata(dataSource);
@@ -654,8 +670,7 @@ function createAdapter(
       }
       const identifier = id;
       const record = await findRecord(
-        repository,
-        guardRepository,
+        dataSource,
         context,
         model,
         "identifierKey",
@@ -672,8 +687,7 @@ function createAdapter(
       }
       const validatedUserCode = userCode;
       const record = await findRecord(
-        repository,
-        guardRepository,
+        dataSource,
         context,
         model,
         "userCodeKey",
@@ -695,8 +709,7 @@ function createAdapter(
       }
       const validatedUid = uid;
       const record = await findRecord(
-        repository,
-        guardRepository,
+        dataSource,
         context,
         model,
         "uidKey",
@@ -827,12 +840,13 @@ function assertInitializedMetadata(dataSource: DataSource) {
 export function createTypeormOidcAdapter(
   dataSource: DataSource,
   credentialProtectionKey: Uint8Array,
+  options?: Readonly<{ insertOnly: boolean }>,
 ): AdapterFactory {
   if (!hasRequiredMetadata(dataSource)) {
     configurationFailure();
   }
   const context = createProtectionContext(credentialProtectionKey);
-  return (model) => createAdapter(dataSource, context, model);
+  return (model) => createAdapter(dataSource, context, model, options?.insertOnly ?? false);
 }
 
 export function protocolAdapterDataSource(adapter: Adapter) {

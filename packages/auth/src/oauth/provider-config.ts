@@ -1,15 +1,21 @@
 import { randomBytes } from "node:crypto";
 
-import type {
-  ClientMetadata,
-  Configuration,
-  JWKS,
+import {
+  errors,
+  interactionPolicy,
+  type ClientMetadata,
+  type Configuration,
+  type JWKS,
 } from "oidc-provider";
 
 import {
   createAccountFinder,
   type OAuthAccountClaimsResolver,
 } from "./claims.js";
+import {
+  oauthGrantLifetimeSeconds,
+  type OAuthGrantLifecycle,
+} from "./grant-binding.js";
 import { requirePkceForPublicClient } from "./grant-policy.js";
 
 export interface OAuthProviderConfigurationInput {
@@ -19,6 +25,7 @@ export interface OAuthProviderConfigurationInput {
   readonly cookieKeys?: readonly string[];
   readonly jwks: JWKS;
   readonly interactionPath?: string;
+  readonly grantLifecycle?: OAuthGrantLifecycle;
   readonly resourceAudience: string;
   readonly resourceScopes: readonly string[];
 }
@@ -140,6 +147,46 @@ export function createOAuthProviderConfiguration(
   ) {
     throw new TypeError("OAuth cookie path is invalid.");
   }
+  const lifecycle = input.grantLifecycle;
+  async function requireActiveGrant(
+    grantId: string | undefined,
+    accountId: string,
+    clientId: string | undefined,
+  ) {
+    const grant = grantId === undefined || clientId === undefined
+      ? undefined
+      : await lifecycle?.bindings.find(grantId, accountId, clientId);
+    if (grant === undefined
+      || !await lifecycle?.hasActiveMembership(accountId, grant.organizationId)) {
+      throw new errors.InvalidGrant("The resource grant is unavailable.");
+    }
+    return grant;
+  }
+
+  const policy = interactionPolicy.base();
+  if (lifecycle !== undefined) {
+    policy.get("login")!.checks.add(new interactionPolicy.Check(
+      "reserbase_session_required",
+      "A verified interactive session is required.",
+      "login_required",
+      async (context) => {
+        if (Object.keys(context.oidc.resourceServers ?? {}).length === 0) return false;
+        const accountId = context.oidc.session?.accountId;
+        if (accountId === undefined) return false;
+        const identity = await lifecycle.resolveInteractiveIdentity(context.get("cookie"));
+        return identity?.principalId !== accountId;
+      },
+    ));
+    const consent = policy.get("consent")!;
+    const consentDetails = consent.details;
+    consent.details = async (context) => {
+      const details = await consentDetails?.(context);
+      if (Object.keys(context.oidc.resourceServers ?? {}).length === 0) return details ?? {};
+      const identity = await lifecycle.resolveInteractiveIdentity(context.get("cookie"));
+      return { ...details, reserbaseOrganizationId: identity?.organizationId ?? null };
+    };
+  }
+
   return {
     clients: [...input.clients],
     claims: {
@@ -197,9 +244,31 @@ export function createOAuthProviderConfiguration(
     },
     extraTokenClaims: () => ({}),
     findAccount: createAccountFinder(input.accountClaims),
+    ...(lifecycle === undefined ? {} : {
+      async loadExistingGrant(context) {
+        const { account, client, provider, resourceServers, result, session } = context.oidc;
+        if (account === undefined || client === undefined) return undefined;
+        const clientId = client.clientId;
+        const grantId = result?.consent?.grantId ?? session?.grantIdFor(clientId);
+        if (grantId === undefined) return undefined;
+        const grant = await provider.Grant.find(grantId);
+        if (grant?.accountId !== account.accountId || grant.clientId !== clientId) {
+          return undefined;
+        }
+        if (Object.keys(resourceServers ?? {}).length === 0) return grant;
+        const identity = await lifecycle.resolveInteractiveIdentity(context.get("cookie"));
+        const binding = await lifecycle.bindings.find(grantId, account.accountId, clientId);
+        if (identity?.principalId !== account.accountId || binding === undefined
+          || identity.organizationId !== binding.organizationId) return undefined;
+        if (!await lifecycle.hasActiveMembership(account.accountId, binding.organizationId)) {
+          return undefined;
+        }
+        return grant;
+      },
+    }),
     formats: {
       customizers: {
-        jwt(_context, token, jwt) {
+        async jwt(_context, token, jwt) {
           const candidate = token as unknown as {
             accountId?: string;
             clientId?: string;
@@ -208,11 +277,24 @@ export function createOAuthProviderConfiguration(
           jwt.payload.permission_version = 0;
           jwt.payload.credential_id = candidate.jti ?? jwt.payload.jti;
           jwt.payload.sub ??= candidate.accountId ?? candidate.clientId;
+          if (lifecycle !== undefined && token.kind === "AccessToken") {
+            const clientId = jwt.payload.client_id;
+            const binding = await requireActiveGrant(
+              token.grantId,
+              token.accountId,
+              typeof clientId === "string" ? clientId : undefined,
+            );
+            jwt.payload.permission_version = await lifecycle.permissionVersion(binding);
+            jwt.payload.active_organization = binding.organizationId;
+            jwt.payload.credential_type = "oauth_grant";
+            jwt.payload.oauth_grant_id = token.grantId;
+          }
           return jwt;
         },
       },
     },
     interactions: {
+      policy,
       url: (_context, interaction) => input.interactionPath === undefined
         ? `/interaction/${encodeURIComponent(interaction.uid)}`
         : `${interactionPath}?interaction=${
@@ -225,12 +307,19 @@ export function createOAuthProviderConfiguration(
     jwks: input.jwks,
     pkce: { required: requirePkceForPublicClient },
     responseTypes: ["code"],
-    rotateRefreshToken: true,
+    rotateRefreshToken: lifecycle === undefined ? true : async (context) => {
+      const token = context.oidc.entities.RefreshToken;
+      if (token?.resource !== undefined) {
+        // Check the grant before consuming a refresh token or writing its replacement.
+        await requireActiveGrant(token.grantId, token.accountId, context.oidc.client?.clientId);
+      }
+      return true;
+    },
     scopes: [...allScopes],
     ttl: {
       AccessToken: 15 * 60,
       ClientCredentials: 15 * 60,
-      Grant: 30 * 24 * 60 * 60,
+      Grant: oauthGrantLifetimeSeconds,
       IdToken: 15 * 60,
       Interaction: 10 * 60,
       RefreshToken: 30 * 24 * 60 * 60,

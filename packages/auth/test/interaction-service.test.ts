@@ -140,12 +140,48 @@ describe("authentication interaction service", () => {
       rateLimitKey: "recovery:principal-1",
     })).resolves.toMatchObject({ sessionId: "session-1" });
     expect(commands.issueSession).toHaveBeenLastCalledWith({
-      expiresInSeconds: 43_200,
+      expiresInSeconds: 300,
       permissionVersion: 9,
       principalId: "principal-1",
       source: "RECOVERY",
     });
     expect(JSON.stringify(service)).not.toContain(password);
+  });
+
+  test("verifies an enrolled authenticator during password sign-in", async () => {
+    const commands = { ...identity(), hasActiveTotp: vi.fn(async () => true) };
+    const service = createAuthInteractionService({
+      identity: commands,
+      interactionBasePath: "/auth/interactions",
+      permissionVersion: async () => 0,
+    });
+    const credentials = {
+      password: "known-password",
+      principalId: "principal-1",
+      rateLimitKey: "signin:principal-1",
+    };
+    await expect(service.signIn(credentials)).resolves.toBeUndefined();
+    expect(commands.issueSession).not.toHaveBeenCalled();
+    await expect(service.signIn({ ...credentials, verificationCode: "123456" }))
+      .resolves.toMatchObject({ sessionId: "session-1" });
+    expect(commands.verifyTotp).toHaveBeenCalledWith({
+      activeOnly: true,
+      code: "123456",
+      principalId: "principal-1",
+    });
+    const recovery = {
+      ...credentials,
+      verificationCode: "AAAAA-BBBBB-CCCCC-DDDDD",
+    };
+    commands.verifyPassword.mockResolvedValueOnce(false);
+    await expect(service.signIn(recovery)).resolves.toBeUndefined();
+    expect(commands.consumeRecoveryCode).not.toHaveBeenCalled();
+    await expect(service.signIn(recovery)).resolves.toMatchObject({ sessionId: "session-1" });
+    expect(commands.consumeRecoveryCode).toHaveBeenCalledWith({
+      code: recovery.verificationCode,
+      principalId: "principal-1",
+      rateLimitKey: credentials.rateLimitKey,
+    });
   });
 
   test("resets only the authenticated principal and completes TOTP before issuing recovery codes", async () => {

@@ -27,6 +27,10 @@ import {
   equalCredentialDigest,
 } from "./credential-protection.js";
 import { readDatabaseTime } from "../database-time.js";
+import {
+  createOAuthGrantBindings,
+  hasActiveOAuthMembership,
+} from "../oauth/grant-binding.js";
 import { createOAuthSigningKeyService } from "../oauth/signing-keys.js";
 
 const accessTokenLifetimeSeconds = 900;
@@ -364,6 +368,24 @@ export async function verifyBearerAccessToken(
       organizationId,
       payload.sub,
     );
+  }
+  if (payload.credential_type === "oauth_grant") {
+    if (organizationId === undefined || typeof payload.oauth_grant_id !== "string"
+      || typeof payload.client_id !== "string") {
+      throw new TypeError("Bearer resource grant claims are invalid.");
+    }
+    const binding = await createOAuthGrantBindings(
+      options.dataSource,
+      options.credentialProtectionKey,
+    ).find(
+      payload.oauth_grant_id,
+      payload.sub,
+      payload.client_id,
+    );
+    if (binding?.organizationId !== organizationId
+      || !await hasActiveOAuthMembership(options.dataSource, payload.sub, organizationId)) {
+      throw new TypeError("Bearer resource grant is unavailable.");
+    }
   }
   if (options.permissionVersion !== undefined) {
     const current = await options.permissionVersion({
