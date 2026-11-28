@@ -1,5 +1,8 @@
+import { readBoundedRequestBody, RequestBodyError } from "@reserbase/core";
+
 import { davErrorResponse } from "./dav-error.js";
 import {
+  maximumCalendarObjectBytes,
   parseDavCalendarMutation,
   type DavCalendarMutation,
 } from "../resources/calendar-collection.js";
@@ -221,12 +224,8 @@ function hasScope(
   return auth.scopes.includes(scope);
 }
 
-async function reportBody(request: Request) {
-  const value = await request.text();
-  if (new TextEncoder().encode(value).byteLength > maximumReportBytes) {
-    throw new TypeError("CalDAV report is too large.");
-  }
-  return value;
+async function readDavBody(request: Request, maximumBytes: number) {
+  return new TextDecoder().decode(await readBoundedRequestBody(request, maximumBytes));
 }
 
 function namespaceDeclarations(attributes: string) {
@@ -468,9 +467,9 @@ export function createDavRouter(input: Readonly<{
         }
         let selection: DavPropertySelection;
         try {
-          selection = parsePropfindBody(await reportBody(request));
-        } catch {
-          return response(null, 400);
+          selection = parsePropfindBody(await readDavBody(request, maximumReportBytes));
+        } catch (error) {
+          return response(null, error instanceof RequestBodyError ? error.status : 400);
         }
         if (target.kind === "ROOT") {
           return multistatus([
@@ -521,10 +520,10 @@ export function createDavRouter(input: Readonly<{
         let body: string;
         let report: ReturnType<typeof parseReport>;
         try {
-          body = await reportBody(request);
+          body = await readDavBody(request, maximumReportBytes);
           report = parseReport(body);
-        } catch {
-          return response(null, 400);
+        } catch (error) {
+          return response(null, error instanceof RequestBodyError ? error.status : 400);
         }
         if (report.kind === "sync-collection") {
           try {
@@ -590,6 +589,13 @@ export function createDavRouter(input: Readonly<{
         ) {
           return response(null, 415);
         }
+        let content: string;
+        try {
+          content = await readDavBody(request, maximumCalendarObjectBytes);
+        } catch (error) {
+          if (error instanceof RequestBodyError) return response(null, error.status);
+          throw error;
+        }
         return input.store.withObjectLock({
           ...storeContext,
           href: target.href,
@@ -609,7 +615,6 @@ export function createDavRouter(input: Readonly<{
               return preconditionFailed();
             }
           }
-          const content = await request.text();
           let mutation: DavCalendarMutation;
           try {
             mutation = parseDavCalendarMutation(content);

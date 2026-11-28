@@ -95,13 +95,15 @@ function resourceSelections(component: ICAL.Component) {
   }));
 }
 
+export const maximumCalendarObjectBytes = 1_048_576;
+
 export function parseDavCalendarMutation(
   source: string,
 ): DavCalendarMutation {
   if (
     typeof source !== "string"
     || source.length === 0
-    || new TextEncoder().encode(source).byteLength > 1_048_576
+    || new TextEncoder().encode(source).byteLength > maximumCalendarObjectBytes
   ) {
     throw new TypeError("CalDAV calendar object is invalid.");
   }

@@ -26,6 +26,7 @@ import {
 } from "../../typeorm/src/index.js";
 import {
   createExternalIdentityService,
+  verifyBearerAccessToken,
 } from "../src/index.js";
 import { createOAuthClientRegistry } from "../src/oauth/client-registry.js";
 import { createOAuthOidcProvider } from "../src/oauth/protocol-handler.js";
@@ -521,6 +522,17 @@ describe("OAuth and OpenID Connect conformance", () => {
       sub: "principal-1",
     });
     expect(access.payload.exp).toEqual(expect.any(Number));
+    expect(access.payload.credential_id).toBe(access.payload.jti);
+    await expect(verifyBearerAccessToken(tokens.access_token!, {
+      audience: resourceAudience,
+      credentialProtectionKey,
+      dataSource,
+      issuer,
+    })).resolves.toMatchObject({
+      principalId: "principal-1",
+      scope: "api:read",
+      sessionOrCredentialId: access.payload.jti,
+    });
     expect(id.payload).toMatchObject({
       aud: "public-client",
       credential_id: "oauth-login-credential-1",

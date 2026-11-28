@@ -1,4 +1,8 @@
-import type { ReserbaseRequestContext } from "@reserbase/core";
+import {
+  readBoundedRequestBody,
+  RequestBodyError,
+  type ReserbaseRequestContext,
+} from "@reserbase/core";
 
 import {
   hashRateLimitKey,
@@ -96,20 +100,9 @@ async function parseInput(request: Request) {
   ) {
     throw new TypeError("JSON is required.");
   }
-  const contentLength = request.headers.get("content-length");
-  if (
-    contentLength !== null
-    && (
-      !/^[0-9]+$/u.test(contentLength)
-      || Number(contentLength) > 2_048
-    )
-  ) {
-    throw new TypeError("Credential exchange input is invalid.");
-  }
-  const body = await request.text();
-  if (Buffer.byteLength(body, "utf8") > 2_048) {
-    throw new TypeError("Credential exchange input is invalid.");
-  }
+  const body = new TextDecoder().decode(
+    await readBoundedRequestBody(request, 2_048),
+  );
   let value: unknown;
   try {
     value = JSON.parse(body) as unknown;
@@ -246,7 +239,13 @@ export function createCredentialExchangeRoutes(input: Readonly<{
         );
         response.headers.set("x-ratelimit-reset", limited.resetAt);
         return response;
-      } catch {
+      } catch (error) {
+        if (error instanceof RequestBodyError) {
+          return json({
+            error: "invalid_request",
+            error_description: error.message,
+          }, error.status, origin);
+        }
         return json({
           error: "invalid_grant",
           error_description: "The API credential is invalid.",

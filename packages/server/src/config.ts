@@ -1,5 +1,9 @@
 import { resolveDiagnostics, type ReserbaseDiagnostics } from "./diagnostics/request.js";
 import {
+  resolveOperationalProbeAccess,
+  type OperationalProbeAccess,
+} from "./diagnostics/probe-access.js";
+import {
   resolveMigrationDiagnostics,
   type MigrationDiagnosticsConfig,
 } from "./diagnostics/migrations.js";
@@ -83,6 +87,7 @@ export interface ReserbaseServerConfig<
   readonly caldav?: CalDavServerConfig;
   readonly diagnostics?: ReserbaseDiagnostics;
   readonly migrationDiagnostics?: MigrationDiagnosticsConfig;
+  readonly operationalProbeAccess?: OperationalProbeAccess;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
   readonly jobExecution?: ReserbaseJobExecutionConfig<TDataSource>;
@@ -104,6 +109,7 @@ export interface ResolvedReserbaseServerConfig<
   readonly caldav?: CalDavServerConfig;
   readonly diagnostics?: ReserbaseDiagnostics;
   readonly migrationDiagnostics?: MigrationDiagnosticsConfig;
+  readonly authorizeOperationalProbe: (request: Request) => boolean;
   readonly decorateResponse?: (response: Response) => Response;
   readonly initializeDataSource?: () => Promise<TDataSource>;
   readonly jobExecution?: ReserbaseJobExecutionConfig<TDataSource>;
@@ -269,6 +275,7 @@ export function resolveReserbaseServerConfig<
     ...(config.caldav === undefined ? {} : { caldav: config.caldav }),
     ...(diagnostics === undefined ? {} : { diagnostics }),
     ...(migrationDiagnostics === undefined ? {} : { migrationDiagnostics }),
+    authorizeOperationalProbe: resolveOperationalProbeAccess(config.operationalProbeAccess),
     ...(config.decorateResponse === undefined
       ? {}
       : { decorateResponse: config.decorateResponse }),

@@ -155,6 +155,7 @@ async function benchmark(engine, context) {
   const key = randomBytes(32).toString("base64url");
   const appPort = await availablePort();
   const origin = `http://127.0.0.1:${appPort}`;
+  const probeToken = randomBytes(32).toString("base64url");
   const variables = {
     TZ: "UTC",
     RESERBASE_DATABASE_DIALECT: engine,
@@ -197,13 +198,22 @@ async function benchmark(engine, context) {
     const execute = (script, ...args) => run(process.execPath, ["--experimental-strip-types", join(benchmarks, script), ...args],
       { cwd: workspace, env, log: join(output, `${engine}-${script}.log`) });
     await execute("dataset.ts", "seed", configPath);
-    await writeEnv({ ...variables, RESERBASE_DATABASE_URL: url("database", config.port) });
+    await writeEnv({
+      ...variables,
+      RESERBASE_DATABASE_URL: url("database", config.port),
+      RESERBASE_OPERATIONAL_PROBE_TOKEN: probeToken,
+    });
     docker("run", "-d", "--name", app, "--network", owner, ...label,
       "--cpus", String(config.appCpus), "--memory", String(config.memoryBytes), "--memory-swap", String(config.memoryBytes),
       "--env-file", secrets, "--publish", `127.0.0.1:${appPort}:3000`, image);
-    await eventually(async () => (await fetch(`${origin}/api/reserbase/health/ready`, {
-      signal: AbortSignal.timeout(1_000),
-    })).ok, "Museum production readiness did not pass");
+    await eventually(async () => {
+      const response = await fetch(`${origin}/api/reserbase/health/ready`, {
+        headers: { authorization: `Bearer ${probeToken}` },
+        signal: AbortSignal.timeout(1_000),
+      });
+      await response.body?.cancel();
+      return response.ok;
+    }, "Museum production readiness did not pass");
     await execute("workload.ts", configPath);
     const workload = JSON.parse(await readFile(measuredFile, "utf8"));
     const meta = JSON.parse(docker("exec", app, "node", "-p",

@@ -13,6 +13,8 @@ The six product examples pair a reservation model with a Next.js host. Reservati
 | Museum | Fixed sessions and flexible admission, finite and unlimited capacity, party-size changes, and waitlist promotion. The browser page searches admission times and creates bookings. | [Museum host](../../examples/museum/src/reserbase.ts) |
 | Academy | Fixed classes, atomic recurring enrollment, schedule exceptions, waitlist behavior, and series editing. | [Academy host](../../examples/academy/src/reserbase.ts) |
 
+The Clinic example carries specialty, practitioner, and visit type forward to a replacement booking when those fields are omitted. It reads intake by organization and original booking ID, validates the replacement intake against the offering and allocation, and retains the original intake with the original booking. A booking with missing historical intake needs [reconciliation](../../RECOVERY.md#historical-booking-extension-data) before it can be replaced.
+
 ## Run the reservation tests
 
 Use Node.js `^22.13.0 || >=24.11.0` and pnpm `10.34.5` from a repository checkout. Install dependencies and run one example:
@@ -58,7 +60,7 @@ pnpm --filter @reserbase/example-museum build
 pnpm --filter @reserbase/example-museum start
 ```
 
-Open `http://localhost:3000` to inspect the page. Confirm that the process is alive at `/api/reserbase/health/live`. Readiness at `/api/reserbase/health/ready` reports pending migrations on a fresh database. A standalone example start needs an initialized database, the example catalog, and a session authorized for that organization before it can handle bookings. For a locally guided booking journey with provisioning instructions, use the [booking demo](./booking-demo/).
+Open `http://localhost:3000` to inspect the page. Confirm that the process is alive at `/api/reserbase/health/live`. To inspect readiness, set `RESERBASE_OPERATIONAL_PROBE_TOKEN` before starting the example and send the matching Bearer credential to `/api/reserbase/health/ready`. A fresh database reports pending migrations. A standalone example start needs a migrated database, the example catalog, and a session authorized for that organization before it can handle bookings. See [probe configuration](../../OPERATIONS.md#health-and-migration-checks) and the [booking demo](./booking-demo/) for a guided local booking flow.
 
 The [shared host](../../examples/shared/src/production-host.ts) defaults to in-memory SQLite. Persistent SQLite, PostgreSQL, and MySQL require a credential protection key. The application connects on demand and exposes a separate migration function. The release runner calls that function and seeds data before starting a scenario. The fixed example catalog identifiers and test session issuance belong to the examples and their tests. Production hosts should configure their own catalog and identity lifecycle.
 

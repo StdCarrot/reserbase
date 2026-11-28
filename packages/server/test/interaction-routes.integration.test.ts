@@ -263,7 +263,7 @@ describe("authentication interaction routes", () => {
     expect(await redirectAttack?.text()).not.toContain(password);
   });
 
-  test("sets only the host session cookie after sign-in and revokes it after an authenticated password reset", async () => {
+  test("issues REST mutation proof with the session and clears both on password reset", async () => {
     const signInService = interactionService();
     const { routes: signInRoutes } = routes({ service: signInService });
     const signInView = await signInRoutes.handle(new Request(
@@ -286,6 +286,19 @@ describe("authentication interaction routes", () => {
     expect(signIn?.headers.get("set-cookie")).toMatch(
       /__Host-reserbase_session=session-token-marker; Path=\/; Max-Age=\d+; Secure; HttpOnly; SameSite=Lax/u,
     );
+    const proofHeader = signIn?.headers.getSetCookie()
+      .find((value) => value.startsWith("__Host-reserbase.csrf="));
+    expect(proofHeader).toMatch(
+      /^__Host-reserbase\.csrf=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=\d+; Secure; SameSite=Lax$/u,
+    );
+    expect(proofHeader).not.toContain(signInCsrf);
+    const renewed = await signInRoutes.handle(formRequest(`${basePath}/sign-in`, signInCsrf, {
+      password: "correct-password",
+      principalId: "principal-1",
+    }));
+    const renewedProof = renewed?.headers.getSetCookie()
+      .find((value) => value.startsWith("__Host-reserbase.csrf="));
+    expect(renewedProof?.split(";", 1)[0]).not.toBe(proofHeader?.split(";", 1)[0]);
 
     const resetService = interactionService();
     const { routes: resetRoutes } = routes({
@@ -309,6 +322,9 @@ describe("authentication interaction routes", () => {
     expect(reset?.status).toBe(303);
     expect(reset?.headers.get("set-cookie")).toContain(
       "__Host-reserbase_session=; Path=/; Max-Age=0",
+    );
+    expect(reset?.headers.getSetCookie()).toContain(
+      "__Host-reserbase.csrf=; Path=/; Max-Age=0; Secure; SameSite=Lax",
     );
   });
 

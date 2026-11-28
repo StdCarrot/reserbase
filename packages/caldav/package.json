@@ -25,6 +25,7 @@
     "node": "^22.13.0 || >=24.11.0"
   },
   "dependencies": {
+    "@reserbase/core": "workspace:*",
     "ical.js": "catalog:"
   }
 }

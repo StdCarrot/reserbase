@@ -7,6 +7,7 @@ import { describe, expect, expectTypeOf, test, vi } from "vitest";
 
 import {
   CORE_OPERATION_IDS,
+  createOperationalProbeBearerAccess,
   createPublicMountPaths,
   createReserbaseServer,
   type ReserbaseServerInstance,
@@ -162,7 +163,7 @@ describe("framework-neutral server construction", () => {
     })).toThrowError(new TypeError("Reserbase server configuration is invalid"));
   });
 
-  test("uses the configured lazy initializer for concurrent Reserbase operations only", async () => {
+  test("shares the configured lazy initializer across concurrent legacy health checks", async () => {
     const dataSource = { isInitialized: false };
     let releaseInitialization: (() => void) | undefined;
     let initializationPromise: Promise<typeof dataSource> | undefined;
@@ -188,26 +189,26 @@ describe("framework-neutral server construction", () => {
       core: createCoreInstance(),
       dataSource,
       initializeDataSource,
+      operationalProbeAccess: "public",
     });
 
     const ordinary = await server.handle(new Request("https://example.test/ordinary"));
     const health = server.handle(new Request(
       "https://example.test/api/reserbase/health",
     ));
-    const dav = server.handle(new Request(
-      "https://example.test/reserbase/dav",
-      { method: "PROPFIND" },
+    const secondHealth = server.handle(new Request(
+      "https://example.test/api/reserbase/health",
     ));
     await vi.waitFor(() => {
-      expect(initializeDataSource).toHaveBeenCalledTimes(2);
+      expect(initializeDataSource).toHaveBeenCalledTimes(1);
     });
 
     expect(ordinary.status).toBe(404);
     expect(connectionStarts).toBe(1);
     releaseInitialization?.();
-    await expect(Promise.all([health, dav])).resolves.toEqual([
+    await expect(Promise.all([health, secondHealth])).resolves.toEqual([
       expect.objectContaining({ status: 200 }),
-      expect.objectContaining({ status: 207 }),
+      expect.objectContaining({ status: 200 }),
     ]);
     expect(dataSource.isInitialized).toBe(true);
   });
@@ -221,6 +222,7 @@ describe("framework-neutral server construction", () => {
       core: createCoreInstance(),
       dataSource: { isInitialized: false },
       initializeDataSource,
+      operationalProbeAccess: "public",
     });
     const requests = [
       new Request("https://example.test/api/reserbase/health", {
@@ -247,50 +249,149 @@ describe("framework-neutral server construction", () => {
       405,
       405,
       405,
-      501,
-      501,
-      501,
-      501,
+      404,
+      404,
+      404,
+      404,
       404,
     ]);
     expect(initializeDataSource).not.toHaveBeenCalled();
   });
 
-  test("rejects an initializer that resolves another DataSource", async () => {
+  test("returns a safe health failure when an initializer resolves another DataSource", async () => {
     const dataSource = { isInitialized: false };
     const server = createReserbaseServer({
       core: createCoreInstance(),
       dataSource,
       initializeDataSource: async () => ({ isInitialized: true }),
+      operationalProbeAccess: "public",
     });
 
-    await expect(server.handle(new Request(
-      "https://example.test/api/reserbase/health",
-    ))).rejects.toThrowError(new TypeError(
-      "The Reserbase DataSource initializer must resolve the configured initialized DataSource",
-    ));
+    const response = await server.handle(new Request("https://example.test/api/reserbase/health"));
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ code: "HEALTH_CHECK_FAILED" });
   });
 
-  test("rejects an initializer that leaves the DataSource uninitialized", async () => {
+  test("returns a safe health failure when an initializer leaves the DataSource uninitialized", async () => {
     const dataSource = { isInitialized: false };
     const server = createReserbaseServer({
       core: createCoreInstance(),
       dataSource,
       initializeDataSource: async () => dataSource,
+      operationalProbeAccess: "public",
     });
 
-    await expect(server.handle(new Request(
-      "https://example.test/reserbase/dav",
-      { method: "PROPFIND" },
-    ))).rejects.toThrowError(new TypeError(
-      "The Reserbase DataSource initializer must resolve the configured initialized DataSource",
-    ));
+    const response = await server.handle(new Request("https://example.test/api/reserbase/health"));
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ code: "HEALTH_CHECK_FAILED" });
+  });
+
+  test("bounds legacy health initialization until underlying work actually settles", async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const stalled = new Promise<void>((resolve) => { release = resolve; });
+    const dataSource = { isInitialized: false };
+    const initializeDataSource = vi.fn(async () => {
+      await stalled;
+      dataSource.isInitialized = true;
+      return dataSource;
+    });
+    try {
+      const server = createReserbaseServer({
+        core: createCoreInstance(),
+        dataSource,
+        initializeDataSource,
+        operationalProbeAccess: "public",
+      });
+      const request = () => new Request("https://example.test/api/reserbase/health");
+      const first = server.handle(request());
+      let firstStatus: number | undefined;
+      void first.then(({ status }) => { firstStatus = status; });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(firstStatus).toBe(503);
+      expect((await server.handle(request())).status).toBe(503);
+      expect(initializeDataSource).toHaveBeenCalledOnce();
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await server.handle(request())).status).toBe(200);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  test("requires trusted access for detailed operational probes across aliases and methods", async () => {
+    const check = vi.fn(async (): Promise<ProbeResult> => ({
+      components: [{ name: "database", status: "available" }],
+    }));
+    const migrationCheck = vi.fn(async () => ({ applied: 4, pending: 0 }));
+    const server = createReserbaseServer({
+      core: createCoreInstance({ check }),
+      dataSource: { isInitialized: false },
+      migrationDiagnostics: { dialect: "sqlite", check: migrationCheck },
+      publicMountPaths: { apiPath: "/operations/api" },
+    });
+
+    const detailedPaths = [
+      "/api/reserbase/health",
+      "/api/reserbase/health/ready",
+      "/api/reserbase/readiness",
+      "/operations/api/readiness",
+      "/api/reserbase/health/migrations",
+      "/operations/api/migrations",
+    ];
+    for (const path of detailedPaths) {
+      for (const method of ["GET", "HEAD", "OPTIONS"]) {
+        const response = await server.handle(new Request(`https://example.test${path}`, { method }));
+        expect(response.status).toBe(404);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+      }
+    }
+    expect(check).not.toHaveBeenCalled();
+    expect(migrationCheck).not.toHaveBeenCalled();
+
+    const live = await server.handle(new Request("https://example.test/operations/api/liveness"));
+    expect(live.status).toBe(200);
+  });
+
+  test("a failing host probe authorization callback denies access", async () => {
+    const server = createReserbaseServer({
+      core: createCoreInstance(),
+      dataSource: { isInitialized: false },
+      operationalProbeAccess: { authorize() { throw new Error("private policy detail"); } },
+    });
+    const response = await server.handle(new Request("https://example.test/api/reserbase/readiness"));
+    expect(response.status).toBe(404);
+  });
+
+  test("accepts the configured probe bearer token and rejects missing or incorrect tokens", async () => {
+    const token = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh";
+    const server = createReserbaseServer({
+      core: createCoreInstance(),
+      dataSource: { isInitialized: false },
+      operationalProbeAccess: createOperationalProbeBearerAccess(token),
+    });
+    const url = "https://example.test/api/reserbase/v1/readiness";
+    const response = await server.handle(new Request(url, {
+      headers: { authorization: `Bearer ${token}` },
+    }));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      components: [{ name: "reference-database", status: "available" }],
+    });
+    const denied = await server.handle(new Request(url, {
+      headers: { authorization: `Bearer ${token}1` },
+    }));
+    expect(denied.status).toBe(404);
+    expect((await server.handle(new Request(url))).status).toBe(404);
+    expect(() => createOperationalProbeBearerAccess("short")).toThrow(TypeError);
   });
 
   test("handles a health request with standard Request and Response objects", async () => {
     const server = createReserbaseServer({
       core: createCoreInstance(),
       dataSource: { isInitialized: false },
+      operationalProbeAccess: "public",
     });
     const request = new Request("https://example.test/api/reserbase/health");
 
@@ -313,6 +414,7 @@ describe("framework-neutral server construction", () => {
     const server = createReserbaseServer({
       core: createCoreInstance(),
       dataSource: { isInitialized: false },
+      operationalProbeAccess: "public",
     });
 
     const response = await server.handle(new Request(
@@ -335,6 +437,7 @@ describe("framework-neutral server construction", () => {
     const server = createReserbaseServer({
       core: createCoreInstance(readinessProbe),
       dataSource: { isInitialized: false },
+      operationalProbeAccess: "public",
     });
     const url = "https://example.test/api/reserbase/health/ready";
 
@@ -370,6 +473,7 @@ describe("framework-neutral server construction", () => {
       const server = createReserbaseServer({
         core: createCoreInstance({ check }),
         dataSource: { isInitialized: false },
+        operationalProbeAccess: "public",
       });
       const url = "https://example.test/api/reserbase/readiness";
       const responses = Promise.all([
@@ -417,6 +521,7 @@ describe("framework-neutral server construction", () => {
     const server = createReserbaseServer({
       core: createCoreInstance(),
       dataSource: { isInitialized: false },
+      operationalProbeAccess: "public",
     });
 
     const response = await server.handle(new Request(
@@ -437,6 +542,7 @@ describe("framework-neutral server construction", () => {
       const server = createReserbaseServer({
         core: createCoreInstance(),
         dataSource: { isInitialized: false },
+        operationalProbeAccess: "public",
       });
 
       const response = await server.handle(new Request(
@@ -456,10 +562,16 @@ describe("framework-neutral server construction", () => {
     },
   );
 
-  test("does not advertise an unsupported DAV compliance class", async () => {
+  test("denies an unconfigured DAV request without initializing the database", async () => {
+    const dataSource = { isInitialized: false };
+    const initializeDataSource = vi.fn(async () => {
+      dataSource.isInitialized = true;
+      return dataSource;
+    });
     const server = createReserbaseServer({
       core: createCoreInstance(),
-      dataSource: { isInitialized: false },
+      dataSource,
+      initializeDataSource,
     });
 
     const response = await server.handle(new Request(
@@ -467,12 +579,13 @@ describe("framework-neutral server construction", () => {
       { method: "PROPFIND" },
     ));
 
-    expect(response.status).toBe(207);
+    expect(response.status).toBe(404);
     expect(response.headers.get("DAV")).toBeNull();
+    expect(initializeDataSource).not.toHaveBeenCalled();
   });
 
   test.each(["REPORT", "MKCOL", "PUT", "DELETE"])(
-    "returns a safe not-implemented response for DAV method %s",
+    "denies unconfigured DAV method %s",
     async (method) => {
       const server = createReserbaseServer({
         core: createCoreInstance(),
@@ -484,14 +597,9 @@ describe("framework-neutral server construction", () => {
         { method },
       ));
 
-      expect(response.status).toBe(501);
+      expect(response.status).toBe(404);
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.headers.get("content-type")).toBe(
-        "application/json; charset=utf-8",
-      );
-      await expect(response.text()).resolves.toBe(
-        '{"code":"DAV_METHOD_NOT_IMPLEMENTED"}',
-      );
+      await expect(response.text()).resolves.toBe("");
     },
   );
 

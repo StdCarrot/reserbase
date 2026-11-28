@@ -8,7 +8,7 @@ import {
 } from "node:crypto";
 
 import type { JWK, JWKS } from "oidc-provider";
-import type { DataSource } from "typeorm";
+import { IsNull, type DataSource } from "typeorm";
 
 import {
   issueOpaqueApiCredential,
@@ -26,6 +26,7 @@ import {
   credentialDigest,
   equalCredentialDigest,
 } from "./credential-protection.js";
+import { readDatabaseTime } from "../database-time.js";
 import { createOAuthSigningKeyService } from "../oauth/signing-keys.js";
 
 const accessTokenLifetimeSeconds = 900;
@@ -216,6 +217,48 @@ function parseJwtPart(value: string, label: string) {
   }
 }
 
+async function requireActiveApiCredential(
+  dataSource: DataSource,
+  credentialId: string,
+  organizationId: string,
+  principalId: string,
+) {
+  const runner = dataSource.createQueryRunner("master");
+  const { manager } = runner;
+  try {
+    const row = await manager.getRepository<ApiCredentialRow>(
+      "ReserbaseApiCredential",
+    ).findOne({
+      select: {
+        credentialId: true,
+        expiresAt: true,
+        organizationId: true,
+        principalId: true,
+      },
+      where: {
+        credentialId,
+        organizationId,
+        principalId,
+        revokedAt: IsNull(),
+      },
+    });
+    if (
+      row === null
+      || row.credentialId !== credentialId
+      || row.organizationId !== organizationId
+      || row.principalId !== principalId
+    ) {
+      invalidApiCredential();
+    }
+    if (row.expiresAt !== null) {
+      const now = await readDatabaseTime(manager);
+      if (!(row.expiresAt.getTime() > now.getTime())) invalidApiCredential();
+    }
+  } finally {
+    await runner.release();
+  }
+}
+
 export async function verifyBearerAccessToken(
   token: string,
   options: Readonly<{
@@ -303,6 +346,25 @@ export async function verifyBearerAccessToken(
     throw new TypeError("Bearer token signature is invalid.");
   }
   const organizationId = payload.active_organization as string | undefined;
+  const credentialId = typeof payload.credential_id === "string"
+    ? payload.credential_id
+    : undefined;
+  // Older exchange tokens carry a separate credential ID, while the OAuth
+  // provider uses the JWT ID as the credential ID.
+  if (
+    payload.credential_type === "api_credential"
+    || (credentialId !== undefined && credentialId !== payload.jti)
+  ) {
+    if (credentialId === undefined || organizationId === undefined) {
+      invalidApiCredential();
+    }
+    await requireActiveApiCredential(
+      options.dataSource,
+      credentialId,
+      organizationId,
+      payload.sub,
+    );
+  }
   if (options.permissionVersion !== undefined) {
     const current = await options.permissionVersion({
       ...(organizationId === undefined ? {} : { organizationId }),
@@ -317,11 +379,8 @@ export async function verifyBearerAccessToken(
     permissionVersion: payload.permission_version,
     principalId: payload.sub,
     scope: typeof payload.scope === "string" ? payload.scope : "",
-    sessionOrCredentialId: typeof payload.credential_id === "string"
-      ? payload.credential_id
-      : typeof payload.jti === "string"
-        ? payload.jti
-        : undefined,
+    sessionOrCredentialId: credentialId
+      ?? (typeof payload.jti === "string" ? payload.jti : undefined),
   });
 }
 
@@ -530,6 +589,7 @@ export function createExchangeCredentialService(options: Readonly<{
         active_organization: row.organizationId,
         aud: audience,
         credential_id: row.credentialId,
+        credential_type: "api_credential",
         exp: issuedAt + accessTokenLifetimeSeconds,
         iat: issuedAt,
         iss: issuer,

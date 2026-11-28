@@ -5,7 +5,7 @@ import {
 } from "node:crypto";
 
 import { DataSource } from "typeorm";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   createDatabaseNamespace,
@@ -15,6 +15,7 @@ import {
 import {
   createAuthAdapter,
   createExchangeCredentialService,
+  verifyBearerAccessToken,
   type ExchangeCredentialAuditEvent,
 } from "../src/index.js";
 import { createOAuthSigningKeyService } from "../src/oauth/signing-keys.js";
@@ -196,6 +197,7 @@ describe("exchange and CalDAV credentials", () => {
         active_organization: "organization-1",
         aud: "https://api.reserbase.test",
         credential_id: issued.credential.credentialId,
+        credential_type: "api_credential",
         iss: "https://auth.reserbase.test",
         permission_version: 7,
         scope: "booking:read booking:write",
@@ -358,6 +360,60 @@ describe("exchange and CalDAV credentials", () => {
       expiredCredential,
       revokedCredential,
     );
+  });
+
+  test.each([
+    ["expires", { expiresAt: new Date(0) }],
+    ["changes organization", { organizationId: "organization-2" }],
+    ["changes principal", { principalId: "service-1" }],
+    ["is revoked", { revokedAt: new Date() }],
+    ["is removed", undefined],
+  ] as const)("checks current bearer credential state when it %s", async (
+    _change,
+    update,
+  ) => {
+    const { service } = await createService();
+    const issued = await service.createApiCredential({
+      expiresAt: new Date(Date.now() + 60 * 60 * 1_000),
+      label: "live credential",
+      organizationId: "organization-1",
+      principalId: "user-1",
+      scopes: ["booking:read"],
+      subjectKind: "USER",
+    });
+    const { accessToken } = await service.exchangeApiCredential({
+      apiCredential: issued.secret,
+      organizationId: "organization-1",
+    });
+    const options = {
+      audience: "https://api.reserbase.test",
+      credentialProtectionKey,
+      dataSource,
+      issuer: "https://auth.reserbase.test",
+      permissionVersion: async () => 7,
+    };
+    const primaryRunner = vi.spyOn(dataSource, "createQueryRunner");
+    try {
+      await expect(verifyBearerAccessToken(accessToken, options))
+        .resolves.toMatchObject({
+          organizationId: "organization-1",
+          principalId: "user-1",
+          sessionOrCredentialId: issued.credential.credentialId,
+        });
+      expect(primaryRunner).toHaveBeenCalledWith("master");
+    } finally {
+      primaryRunner.mockRestore();
+    }
+
+    const match = { credentialId: issued.credential.credentialId };
+    const credentials = dataSource.getRepository("ReserbaseApiCredential");
+    if (update === undefined) {
+      await credentials.delete(match);
+    } else {
+      await credentials.update(match, update);
+    }
+    await expect(verifyBearerAccessToken(accessToken, options))
+      .rejects.toThrow("API credential is invalid.");
   });
 
   test("accepts application passwords only for CalDAV Basic authentication", async () => {

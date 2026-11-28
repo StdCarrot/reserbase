@@ -475,6 +475,7 @@ function createReferenceOperationFamilyComposer(
         });
         const mutations = createBookingSeriesService({
           dataSource,
+          preparePublicCreation: config.preparePublicCreation,
           calendarBasePath: config.calendarBasePath,
           expiredHoldActorPrincipalId: config.expiredHoldActorPrincipalId,
         });

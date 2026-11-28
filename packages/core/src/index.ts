@@ -1,4 +1,6 @@
 export * from "./errors.js";
+export * from "./http/browser-credentials.js";
+export * from "./http/request-body.js";
 export * from "./authorization/permission-id.js";
 export * from "./authorization/public-permission.js";
 export * from "./instance.js";

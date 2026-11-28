@@ -172,14 +172,32 @@ export function clinicDatabaseExtensions(namespace: DatabaseNamespace) {
 }
 
 export const prepareClinicBooking: PublicBookingCreationPreparation = async ({
-  context, manager, offering, extensionData,
+  context, manager, offering, extensionData, series,
 }) => {
   if (extensionData !== undefined && (Object.keys(extensionData).length !== 1 || !Object.hasOwn(extensionData, "clinic"))) {
     throw invalidIntake();
   }
-  const intake = extensionData === undefined ? {} : extensionData.clinic;
-  await runExtensionPreCommitValidators(clinicExtension.preCommitValidators, intake);
-  const { specialtyId, practitionerId, visitType } = intake as Intake;
+  const supplied = extensionData === undefined ? {} : extensionData.clinic;
+  await runExtensionPreCommitValidators(clinicExtension.preCommitValidators, supplied);
+  const repository = manager.getRepository<{
+    organizationId: string;
+    intakeId: string;
+    bookingId: string;
+    specialtyId: string;
+    practitionerId: string;
+    visitType: Intake["visitType"] | null;
+  }>(intakeEntity);
+  const previous = series?.replacesBookingId === undefined ? null : await repository.findOneBy({
+    organizationId: context.organizationId,
+    bookingId: series.replacesBookingId,
+  });
+  if (series?.replacesBookingId !== undefined && previous === null) {
+    throw new StableError("CLINIC_SCHEDULING_INPUT_INVALID", "The booking has no scheduling intake to carry forward.");
+  }
+  const choices = supplied as Intake;
+  const specialtyId = choices.specialtyId ?? previous?.specialtyId;
+  const practitionerId = choices.practitionerId ?? previous?.practitionerId;
+  const visitType = choices.visitType ?? previous?.visitType;
   const matches = await manager.getRepository<SpecialtyPractitioner>(entity).findBy({
     organizationId: context.organizationId,
     scopeNodeId: offering.scopeNodeId,
@@ -205,7 +223,7 @@ export const prepareClinicBooking: PublicBookingCreationPreparation = async ({
       if (chosen === undefined) {
         throw new StableError("PRACTITIONER_ELIGIBILITY_REJECTED", "The practitioner is unavailable for this specialty and scope.");
       }
-      await manager.getRepository(intakeEntity).insert({
+      await repository.insert({
         organizationId: context.organizationId,
         intakeId,
         bookingId,

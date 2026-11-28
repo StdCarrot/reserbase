@@ -35,7 +35,7 @@ async function fixture() {
   await writeFile(join(root, "host-database.mjs"), 'throw new Error("host code ran")');
   for (const [name, version] of [
     ...hostPackages.map((name) => [name, "0.0.0"]),
-    ["next", "16.2.0"],
+    ["next", "16.4.5"],
     ["react", "19.2.0"],
     ["react-dom", "19.2.0"],
     ["typeorm", "1.1.0"],
@@ -106,6 +106,13 @@ test("checks required environment names and supported installed versions without
   });
   await expect(compatibility(root, { nodeVersion: "22.13.0" })).resolves.toMatchObject({ ok: true });
   await expect(compatibility(root, { nodeVersion: "23.12.0" })).resolves.toMatchObject({ ok: false });
+  await writeFile(join(root, "node_modules", "next", "package.json"), JSON.stringify({
+    name: "next", version: "16.4.4",
+  }));
+  await expect(compatibility(root)).resolves.toMatchObject({
+    ok: false,
+    packages: expect.arrayContaining([{ name: "next", status: "UNSUPPORTED", version: "16.4.4" }]),
+  });
   await writeFile(join(root, "node_modules", "next", "package.json"), JSON.stringify({
     name: "next", version: "17.0.0",
   }));

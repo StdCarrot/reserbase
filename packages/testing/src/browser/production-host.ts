@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -239,6 +240,9 @@ export async function startProductionHost(
     PORT: String(port),
     RESERBASE_DATABASE_NAMESPACE: namespace,
     RESERBASE_DATABASE_PATH: databasePath,
+    RESERBASE_CREDENTIAL_PROTECTION_KEY: options.environment?.RESERBASE_CREDENTIAL_PROTECTION_KEY
+      ?? process.env.RESERBASE_CREDENTIAL_PROTECTION_KEY
+      ?? randomBytes(32).toString("base64url"),
     RESERBASE_HOST_SCENARIO: scenario,
     RESERBASE_PUBLIC_ORIGIN:
       options.environment?.RESERBASE_PUBLIC_ORIGIN ?? origin,
@@ -291,7 +295,7 @@ export async function startProductionHost(
     await waitUntilReady(
       owned,
       context,
-      options.readinessPath ?? "/api/reserbase/health",
+      options.readinessPath ?? "/api/reserbase/health/live",
       options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
       startCommand,
       output,

@@ -1,9 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createReserbaseDataSourceConfiguration, createTypeOrmTenancyRepositories } from "@reserbase/typeorm";
 import { requireOrganizationContext } from "@reserbase/core";
+import { createNextReserbase, createSessionCookie } from "@reserbase/next";
 import { describe, expect, test } from "vitest";
 
 import { createExampleProductionHost } from "../src/production-host.js";
@@ -11,16 +13,18 @@ import { createExampleProductionHost } from "../src/production-host.js";
 describe("shared production example host", () => {
   test("uses a real persisted session and keeps migrations out of runtime access", async () => {
     const origin = "http://127.0.0.1:3101";
+    const probeToken = randomBytes(32).toString("base64url");
     const host = createExampleProductionHost({
       scenario: "academy",
       env: {
         RESERBASE_PUBLIC_ORIGIN: origin,
+        RESERBASE_OPERATIONAL_PROBE_TOKEN: probeToken,
         RESERBASE_DATABASE_NAMESPACE: "shared_host_",
       },
     });
     const organizationId = "academy-org";
     const principalId = "academy-user";
-    const permissionIds = ["reserbase.organization.read"];
+    const permissionIds = ["reserbase.organization.read", "reserbase.organization.manage"];
     const context = requireOrganizationContext({
       organizationId,
       principal: { kind: "principal", principalId },
@@ -30,13 +34,17 @@ describe("shared production example host", () => {
       timeZone: "UTC",
     });
     const readinessUrl = origin + "/api/reserbase/health/ready";
+    const readinessRequest = () => new Request(readinessUrl, {
+      headers: { authorization: `Bearer ${probeToken}` },
+    });
     try {
-      expect((await host.next.GET(new Request(readinessUrl))).status).toBe(503);
+      expect((await host.next.GET(new Request(readinessUrl))).status).toBe(404);
+      expect((await host.next.GET(readinessRequest())).status).toBe(503);
       expect(await host.dataSource.query(
         "SELECT name FROM sqlite_master WHERE type = 'table'",
       )).toEqual([]);
       await host.migrateDataSource();
-      expect((await host.next.GET(new Request(readinessUrl))).status).toBe(200);
+      expect((await host.next.GET(readinessRequest())).status).toBe(200);
 
       await host.authAdapter.identity.createUser({ principalId });
       const tenancy = createTypeOrmTenancyRepositories(host.dataSource);
@@ -62,6 +70,79 @@ describe("shared production example host", () => {
       }));
       expect(authenticated.status, await authenticated.clone().text()).toBe(200);
       expect(await authenticated.json()).toMatchObject({ organizationId });
+      const nextSessionCookie = createSessionCookie(session.token).split(";", 1)[0]!;
+      const authenticatedViaNextCookie = await host.next.GET(new Request(authorizationPath, {
+        headers: { cookie: nextSessionCookie },
+      }));
+      expect(authenticatedViaNextCookie.status).toBe(200);
+      expect(await authenticatedViaNextCookie.json()).toMatchObject({ organizationId });
+
+      const password = "Academy-Session-Test-Password-1";
+      await host.authAdapter.identity.setPassword({ principalId, password });
+      const auth = host.next.authRouteHandlers!;
+      const signInUrl = origin + "/api/reserbase/auth/interactions/sign-in";
+      const form = await auth.GET(new Request(signInUrl));
+      const formCookie = form.headers.getSetCookie()
+        .find((value) => value.startsWith("__Host-reserbase_csrf="))!
+        .split(";", 1)[0]!;
+      const signIn = await auth.POST(new Request(signInUrl, {
+        method: "POST",
+        headers: { cookie: formCookie, origin },
+        body: new URLSearchParams({
+          csrfToken: formCookie.slice(formCookie.indexOf("=") + 1),
+          organizationId,
+          password,
+          principalId,
+        }),
+      }));
+      expect(signIn.status).toBe(303);
+      const sessionCookies = signIn.headers.getSetCookie().map((value) => value.split(";", 1)[0]!);
+      const proof = sessionCookies.find((value) => value.startsWith("__Host-reserbase.csrf="))!;
+      const updated = await host.next.PATCH(new Request(authorizationPath, {
+        method: "PATCH",
+        headers: {
+          cookie: sessionCookies.join("; "),
+          origin,
+          "x-csrf-token": proof.slice(proof.indexOf("=") + 1),
+          "content-type": "application/json",
+          "idempotency-key": "academy-update-organization",
+        },
+        body: JSON.stringify({ displayName: "Updated Academy" }),
+      }));
+      expect(updated.status, await updated.clone().text()).toBe(200);
+      expect(await updated.json()).toMatchObject({ displayName: "Updated Academy" });
+
+      const direct = await host.server.handle(new Request(authorizationPath, {
+        method: "PATCH",
+        headers: {
+          cookie: sessionCookies.join("; "),
+          origin,
+          "content-type": "application/json",
+          "idempotency-key": "academy-update-direct",
+        },
+        body: JSON.stringify({ displayName: "Direct Academy" }),
+      }));
+      expect(direct.status).toBe(403);
+      expect(await direct.json()).toMatchObject({ code: "CSRF_VALIDATION_FAILED" });
+
+      const customNext = createNextReserbase({
+        server: host.server,
+        requestContext: { csrfCookieName: "custom-proof", csrfHeaderName: "x-custom-proof" },
+      });
+      const sessionOnly = sessionCookies.find((value) => value.startsWith("__Host-reserbase_session="))!;
+      const customUpdated = await customNext.PATCH(new Request(authorizationPath, {
+        method: "PATCH",
+        headers: {
+          cookie: `${sessionOnly}; custom-proof=host-proof`,
+          origin,
+          "x-custom-proof": "host-proof",
+          "content-type": "application/json",
+          "idempotency-key": "academy-update-custom-proof",
+        },
+        body: JSON.stringify({ displayName: "Custom Academy" }),
+      }));
+      expect(customUpdated.status, await customUpdated.clone().text()).toBe(200);
+      expect(await customUpdated.json()).toMatchObject({ displayName: "Custom Academy" });
 
       const injectedRole = await host.next.GET(new Request(authorizationPath, {
         headers: { "x-example-role": "admin", "x-organization-id": organizationId },

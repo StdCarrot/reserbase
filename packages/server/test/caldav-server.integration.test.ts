@@ -140,6 +140,54 @@ describe("server CalDAV composition", () => {
     );
   });
 
+  test("bounds concurrent DAV authentication without preventing OPTIONS discovery", async () => {
+    let release!: () => void;
+    const stalled = new Promise<void>((resolve) => { release = resolve; });
+    const authenticate = vi.fn(async () => {
+      await stalled;
+      return undefined;
+    });
+    const dataSource = { isInitialized: false };
+    const initializeDataSource = vi.fn(async () => {
+      dataSource.isInitialized = true;
+      return dataSource;
+    });
+    const server = createReserbaseServer({
+      core: core(),
+      dataSource,
+      initializeDataSource,
+      operations: operations(),
+      caldav: {
+        authenticate,
+        requestContext() {
+          throw new Error("Authentication must precede context lookup");
+        },
+        store: createMemoryCalendarStore(),
+      },
+    });
+    const url = "https://example.test/reserbase/dav";
+    expect((await server.handle(new Request(url, { method: "OPTIONS" }))).status).toBe(204);
+    expect(initializeDataSource).not.toHaveBeenCalled();
+
+    const statuses: number[] = [];
+    const requests = Promise.all(Array.from({ length: 65 }, async () => {
+      const response = await server.handle(new Request(url, { method: "PROPFIND" }));
+      statuses.push(response.status);
+    }));
+    try {
+      await vi.waitFor(() => {
+        expect(statuses).toEqual([503]);
+        expect(authenticate).toHaveBeenCalledTimes(64);
+      });
+      expect((await server.handle(new Request(url, { method: "OPTIONS" }))).status).toBe(204);
+    } finally {
+      release();
+      await requests;
+    }
+    expect(statuses.filter((status) => status === 401)).toHaveLength(64);
+    expect((await server.handle(new Request(url, { method: "PROPFIND" }))).status).toBe(401);
+  });
+
   test("requires a complete operation registry for a configured DAV service", () => {
     expect(() => createReserbaseServer({
       core: core(),

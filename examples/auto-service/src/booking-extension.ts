@@ -10,7 +10,7 @@ import {
 } from "./extension.js";
 
 export const prepareVehicleBooking: PublicBookingCreationPreparation = async ({
-  context, manager, offering, extensionData,
+  context, manager, offering, extensionData, series,
 }) => {
   const serviceKind = offering.serviceId === "auto-service" && Object.hasOwn(vehicleOfferings, offering.serviceOfferingId)
     ? vehicleOfferings[offering.serviceOfferingId as keyof typeof vehicleOfferings]
@@ -21,14 +21,34 @@ export const prepareVehicleBooking: PublicBookingCreationPreparation = async ({
     throw new StableError("BOOKING_EXTENSION_UNSUPPORTED", "Booking extension data is unsupported.");
   }
   if (serviceKind === undefined) return;
+  const repository = manager.getRepository<AutoServiceHostVehicleRecord>(autoServiceVehicleEntityName);
   const vehicle = extensionData?.[autoServiceExtension.name] as VehicleInput | undefined;
   if (vehicle === undefined) {
-    if (serviceKind === "GENERIC_INSPECTION") return;
+    if (serviceKind === "GENERIC_INSPECTION" && (
+      series?.replacesBookingId === undefined || !await repository.existsBy({
+        organizationId: context.organizationId,
+        bookingId: series.replacesBookingId,
+      })
+    )) return;
     throw new StableError("VEHICLE_COMPATIBILITY_REJECTED", "Vehicle facts are required for the selected service.");
   }
 
+  if (series !== undefined && series.memberCount > 1) {
+    throw new StableError(
+      "BOOKING_EXTENSION_UNSUPPORTED",
+      "Vehicle facts can be linked to only one booking. Create an individual booking for this vehicle.",
+    );
+  }
   await runExtensionPreCommitValidators(autoServiceExtension.preCommitValidators, { serviceKind, vehicle });
-  const repository = manager.getRepository<AutoServiceHostVehicleRecord>(autoServiceVehicleEntityName);
+  if (series?.replacesBookingId !== undefined && await repository.existsBy({
+    organizationId: context.organizationId,
+    vehicleId: vehicle.vehicleId,
+  })) {
+    throw new StableError(
+      "BOOKING_EXTENSION_UNSUPPORTED",
+      "A vehicle already linked to a booking cannot be linked to a series replacement.",
+    );
+  }
   return {
     externalIdentifiers: { "auto-service.vehicleId": vehicle.vehicleId },
     async persist(bookingId) {

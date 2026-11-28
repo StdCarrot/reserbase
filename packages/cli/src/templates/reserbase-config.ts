@@ -25,7 +25,7 @@ export function renderConfig(config: InstallationConfig, serverModule: string) {
   resolveInstallationConfig,
 } from "@reserbase/cli/runtime";
 import { createNextReserbase } from "@reserbase/next";
-import { createReserbaseServer } from "@reserbase/server";
+import { createOperationalProbeBearerAccess, createReserbaseServer } from "@reserbase/server";
 import { createServerConfig } from ${server};
 ${database === undefined ? "" : `import { databaseOptions } from ${JSON.stringify(adapterImport(database))};\n`}
 import installationConfig from "./reserbase.config.json";
@@ -42,6 +42,7 @@ function createInstallation() {
 
   const server = createReserbaseServer({
     migrationDiagnostics: diagnostics.migrationDiagnostics,
+    operationalProbeAccess: createOperationalProbeBearerAccess(process.env.RESERBASE_OPERATIONAL_PROBE_TOKEN),
     ...host,
     publicMountPaths,
     dataSource,

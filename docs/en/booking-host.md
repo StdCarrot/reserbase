@@ -30,6 +30,8 @@ export const bookingHost = createReserbaseBookingHost({
 
 Implement `resolveRequestContext` with the host's session and organization selection. Return the principal, active organization, candidate permissions, locale, timezone, and request identifier. The server checks current offering visibility and authorization state against the database. Use the host's trusted session or tenant routing to select the organization.
 
+Supply `preparePublicCreation` if booking creation must validate and persist host-owned facts in the same transaction. See [transactional extensions](./building-a-reservation-product.md#keep-extensions-inside-the-host-boundary).
+
 ## Mount the routes
 
 ```ts
@@ -44,9 +46,13 @@ export const { GET, POST, HEAD, OPTIONS } = createNextReserbase({
 });
 ```
 
-For cookie-authenticated mutations the request must originate from the same origin as the mounted API. The browser sends the configured session cookie, the CSRF cookie, and an `x-csrf-token` header matching the CSRF cookie value. The default cookies are `__Host-reserbase.session` and `__Host-reserbase.csrf`. Set `requestContext.sessionCookieName`, `csrfCookieName`, and `csrfHeaderName` to match the host, and preserve the browser-facing origin in the request URL presented to Next.js. If you call `bookingHost.handle` directly, enforce the host’s cookie mutation protections at that boundary.
+A mutation carrying a session cookie must come from the same origin as the mounted API. The browser sends the session cookie, a CSRF cookie, and an `x-csrf-token` header matching the CSRF cookie value. The REST and Next.js boundaries recognize `__Host-reserbase.session`, `__Host-reserbase_session`, and `reserbase_session`. The default CSRF cookie is `__Host-reserbase.csrf`. When `Sec-Fetch-Site` is present, it must be `same-origin`. Preserve the browser-facing origin in the request URL.
 
-Keep the host resolver’s credential selection aligned with the Next.js request boundary. The adapter treats a Bearer authorization header as bearer mode and otherwise detects the configured session cookie. Verify the presented bearer credential before accepting it. If it fails verification, reject the request rather than falling back to the session cookie. Every mutation authorized by a session cookie must pass the cookie checks above.
+Set the Next.js adapter's `requestContext.sessionCookieName` to recognize an additional session cookie. Set `csrfCookieName` and `csrfHeaderName` if the host uses different proof names. For a direct mount with custom names, call `acceptsBrowserMutation(request, policy)` from `@reserbase/core` in the trusted host wrapper. Reject a false result and pass the same checked request to `bookingHost.handle`.
+
+The CSRF check also applies when a mutation carries both a session cookie and a Bearer header. Bearer clients that rely on token authentication alone should omit session cookies. The default auth adapter gives an explicit Bearer credential precedence and rejects an invalid token without session fallback. In a custom host, verify bearer credentials before accepting them and reject a failed verification without session fallback.
+
+The built-in sign-in flow issues a REST CSRF cookie alongside the session. Browser clients read its value for the CSRF header. After upgrading, users with an existing session and no REST proof can sign in again to receive it. A host-owned sign-in flow must issue matching proof for its own session.
 
 The default REST base path is `/api/reserbase/v1`. If you supply `publicMountPaths.apiPath`, mount the route and configure clients at that path. Use `bookingHost.openApiDocument` to inspect or publish the contract for the three installed operations.
 
@@ -125,7 +131,7 @@ export function fixedBookingFlow(baseUrl: string, accessToken: string) {
 
 Pass the selected row to `fixedOccurrenceId`, then use that ID in `book`. Co-timed fixed occurrences have distinct IDs. On-demand results identify candidate times by their start and end instants. Save the `bookingId` returned by `book` for `cancel`.
 
-Generate an idempotency key when the customer confirms an intent. Save the key with the original input and reuse both for retries. Use a distinct key for a new booking or cancellation.
+Generate an idempotency key when the customer confirms an intent. Save the key with the original input and reuse both for retries within the booking host's 24-hour retention window. Use a distinct key for a new booking or cancellation. After the window, the same key can start a new operation. If the original outcome is unknown, check the booking history or ask the host operator to confirm it before submitting again.
 
 On-demand availability shows candidate starts for one party using current resource capacity. Existing on-demand offerings without configured resource requirements still use their offering schedule. Fixed-occurrence availability uses published occurrences with capacity for one party. Occurrence quantity governs capacity when no resource requirements apply. Date filters use each occurrence’s stored timezone. The display timezone defaults to the offering schedule timezone. Availability reads are advisory, and booking writes check the requested party size and current inventory inside the transaction.
 

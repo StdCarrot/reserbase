@@ -4,6 +4,8 @@ import {
   createClientSession,
   createNextReserbase,
   createSessionCookie,
+  prepareNextRequest,
+  resolveNextRequestContextConfig,
 } from "../src/index.js";
 
 function server(handle: (request: Request) => Promise<Response>) {
@@ -22,6 +24,54 @@ function server(handle: (request: Request) => Promise<Response>) {
 }
 
 describe("Next.js public API adapter", () => {
+  test.each([
+    "__Host-reserbase_session",
+    "__Host-reserbase.session",
+    "reserbase_session",
+  ])("recognizes the %s browser session cookie", (name) => {
+    const request = new Request("https://example.test/booking/v1/bookings", {
+      headers: { cookie: `${name}=browser-session` },
+    });
+
+    expect(prepareNextRequest(request, resolveNextRequestContextConfig(undefined)))
+      .toMatchObject({ authentication: "cookie" });
+  });
+
+  test("forwards a proven same-origin mutation with both credentials", () => {
+    const request = new Request("https://example.test/booking/v1/bookings", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer api-token",
+        cookie: "__Host-reserbase_session=browser-session; __Host-reserbase.csrf=csrf-token",
+        origin: "https://example.test",
+        "sec-fetch-site": "same-origin",
+        "x-csrf-token": "csrf-token",
+      },
+    });
+
+    const prepared = prepareNextRequest(request, resolveNextRequestContextConfig(undefined));
+    expect(prepared.authentication).toBe("bearer");
+    expect(prepared.request.headers.get("cookie")).toBe(request.headers.get("cookie"));
+  });
+
+  test.each([
+    ["__Host-reserbase_session", undefined],
+    ["reserbase_session", undefined],
+    ["custom-session", { sessionCookieName: "custom-session" }],
+  ] as const)("requires mutation proof for %s alongside bearer credentials", (name, config) => {
+    const request = new Request("https://example.test/booking/v1/bookings", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer api-token",
+        cookie: `${name}=browser-session`,
+        origin: "https://example.test",
+      },
+    });
+
+    expect(() => prepareNextRequest(request, resolveNextRequestContextConfig(config)))
+      .toThrow(expect.objectContaining({ code: "CSRF_VALIDATION_FAILED", status: 403 }));
+  });
+
   test("exports every supported method from one configured server instance", async () => {
     const handle = vi.fn(async () => new Response("ok"));
     const instance = createNextReserbase({ server: server(handle) });
@@ -140,6 +190,21 @@ describe("Next.js public API adapter", () => {
       body: JSON.stringify({ resourceId: "resource-one" }),
       contentType: "application/json",
     });
+  });
+
+  test("forwards request cancellation to the server", async () => {
+    const controller = new AbortController();
+    const instance = createNextReserbase({
+      server: server(async (request) => {
+        controller.abort();
+        return Response.json({ aborted: request.signal.aborted });
+      }),
+    });
+    const response = await instance.POST(new Request(
+      "https://example.test/booking/v1/bookings",
+      { method: "POST", signal: controller.signal },
+    ));
+    await expect(response.json()).resolves.toEqual({ aborted: true });
   });
 
   test("rejects cookie-authenticated mutations without same-origin CSRF proof", async () => {

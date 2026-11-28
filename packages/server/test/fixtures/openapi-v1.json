@@ -6036,6 +6036,14 @@
                     "type": "array",
                     "maxItems": 366,
                     "items": {}
+                  },
+                  "extensionData": {
+                    "type": "object",
+                    "description": "Bounded host-defined booking data keyed by registered extension names.",
+                    "maxProperties": 64,
+                    "propertyNames": {
+                      "pattern": "^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$"
+                    }
                   }
                 },
                 "required": [
@@ -6088,6 +6096,8 @@
           "VALIDATION_FAILED",
           "IDEMPOTENCY_CONFLICT",
           "IDEMPOTENCY_IN_PROGRESS",
+          "BOOKING_EXTENSION_UNSUPPORTED",
+          "EXTENSION_VALIDATION_TIMEOUT",
           "POLICY_VALUE_UNRESOLVED",
           "SCHEDULE_NOT_AVAILABLE",
           "INVENTORY_CAPACITY_CONFLICT",
@@ -6157,6 +6167,14 @@
                     "type": "array",
                     "maxItems": 366,
                     "items": {}
+                  },
+                  "extensionData": {
+                    "type": "object",
+                    "description": "Bounded host-defined booking data keyed by registered extension names.",
+                    "maxProperties": 64,
+                    "propertyNames": {
+                      "pattern": "^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$"
+                    }
                   }
                 },
                 "required": [
@@ -6201,6 +6219,8 @@
           "VALIDATION_FAILED",
           "IDEMPOTENCY_CONFLICT",
           "IDEMPOTENCY_IN_PROGRESS",
+          "BOOKING_EXTENSION_UNSUPPORTED",
+          "EXTENSION_VALIDATION_TIMEOUT",
           "POLICY_VALUE_UNRESOLVED",
           "SCHEDULE_NOT_AVAILABLE",
           "INVENTORY_CAPACITY_CONFLICT",
@@ -6379,6 +6399,14 @@
                     "type": "array",
                     "maxItems": 366,
                     "items": {}
+                  },
+                  "extensionData": {
+                    "type": "object",
+                    "description": "Bounded host-defined booking data keyed by registered extension names.",
+                    "maxProperties": 64,
+                    "propertyNames": {
+                      "pattern": "^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$"
+                    }
                   }
                 },
                 "required": [
@@ -6422,6 +6450,8 @@
           "VALIDATION_FAILED",
           "IDEMPOTENCY_CONFLICT",
           "IDEMPOTENCY_IN_PROGRESS",
+          "BOOKING_EXTENSION_UNSUPPORTED",
+          "EXTENSION_VALIDATION_TIMEOUT",
           "POLICY_VALUE_UNRESOLVED",
           "SCHEDULE_NOT_AVAILABLE",
           "INVENTORY_CAPACITY_CONFLICT",

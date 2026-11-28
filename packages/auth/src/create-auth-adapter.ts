@@ -1,6 +1,9 @@
-import type {
-  AuthAdapter,
-  RevokeSessionInput,
+import {
+  BROWSER_SESSION_COOKIE_NAMES,
+  hasExplicitBearer,
+  readRequestCookies,
+  type AuthAdapter,
+  type RevokeSessionInput,
 } from "@reserbase/core";
 import type { DataSource } from "typeorm";
 
@@ -46,29 +49,18 @@ export interface DefaultAuthAdapter extends AuthAdapter {
 }
 
 function sessionCookie(request: Request) {
-  const cookie = request.headers.get("cookie");
-  if (cookie === null) {
-    return undefined;
-  }
-  const values = new Map<string, string>();
-  for (const entry of cookie.split(";")) {
-    const [name, ...valueParts] = entry.trim().split("=");
-    if (name !== undefined && !values.has(name)) {
-      values.set(name, valueParts.join("="));
-    }
-  }
-  const value = values.has("__Host-reserbase_session")
-    ? values.get("__Host-reserbase_session")
-    : values.get("reserbase_session");
+  const values = readRequestCookies(request);
+  const name = BROWSER_SESSION_COOKIE_NAMES.find((candidate) => values.has(candidate));
+  const value = name === undefined ? undefined : values.get(name);
   return value === undefined || value.length === 0 ? undefined : value;
 }
 
 function bearerToken(request: Request) {
   const authorization = request.headers.get("authorization");
-  if (authorization === null) return undefined;
-  const match = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/u
+  if (!hasExplicitBearer(authorization)) return undefined;
+  const match = /^Bearer[ \t]+([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/iu
     .exec(authorization);
-  return match?.[1];
+  return match?.[1] ?? null;
 }
 
 function scopeAllows(permissionId: string, scopes: readonly string[]) {
@@ -291,7 +283,9 @@ export function createAuthAdapter(
       "manage-credentials",
     ] as const),
     async resolve(request: Request) {
-      const token = sessionCookie(request);
+      // An explicit bearer credential must succeed on its own.
+      const bearer = bearerToken(request);
+      const token = bearer === undefined ? sessionCookie(request) : undefined;
       if (token !== undefined) {
         const session = await identity.resolveSession({ token });
         if (session !== undefined) {
@@ -325,8 +319,7 @@ export function createAuthAdapter(
           };
         }
       }
-      const bearer = bearerToken(request);
-      if (bearer !== undefined) {
+      if (typeof bearer === "string") {
         try {
           const resolved = await verifyBearerAccessToken(bearer, {
             audience: resourceAudience,

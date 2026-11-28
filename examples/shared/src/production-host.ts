@@ -180,6 +180,7 @@ export function createExampleProductionHost(config: ExampleProductionHostConfig)
     initializeDataSource,
     checkReadiness,
     migrationDiagnostics: { dialect: namespace.dialect, check: checkMigrations },
+    operationalProbeToken: env.RESERBASE_OPERATIONAL_PROBE_TOKEN,
     identityConfiguration,
     credentialProtectionKey: resolveReferenceCredentialProtectionKey(
       env.RESERBASE_CREDENTIAL_PROTECTION_KEY,

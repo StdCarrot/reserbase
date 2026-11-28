@@ -1,3 +1,7 @@
+import { requireOrganizationContext } from "@reserbase/core";
+import { createBookingSeriesService } from "@reserbase/server";
+import { createDatabaseNamespace, createReserbaseDataSourceConfiguration, readDatabaseTime } from "@reserbase/typeorm";
+import { DataSource } from "typeorm";
 import { afterEach, describe, expect, test } from "vitest";
 
 import {
@@ -5,6 +9,80 @@ import {
   createClinicFixture,
   type ClinicFixture,
 } from "../src/fixture.js";
+
+import { clinicDatabaseExtensions, clinicIds, clinicOffering, prepareClinicBooking, seedClinic } from "../src/release-clinic.js";
+
+test("a clinic series replacement preserves prior scheduling choices unless explicitly changed", async () => {
+  const namespace = createDatabaseNamespace({ dialect: "sqlite", tablePrefix: "clinic_series_" });
+  const dataSource = new DataSource({
+    type: "better-sqlite3",
+    database: ":memory:",
+    ...createReserbaseDataSourceConfiguration(namespace, clinicDatabaseExtensions(namespace)),
+  });
+  await dataSource.initialize();
+  try {
+    await dataSource.runMigrations();
+    await seedClinic(dataSource);
+    const context = requireOrganizationContext({
+      organizationId: clinicIds.organization,
+      principal: { kind: "principal", principalId: clinicIds.customer },
+      locale: "en", timeZone: "UTC", permissions: [], requestId: "clinic-series-intake",
+    });
+    const date = await readDatabaseTime(dataSource.manager);
+    date.setUTCDate(date.getUTCDate() + 7);
+    const service = createBookingSeriesService({ dataSource, preparePublicCreation: prepareClinicBooking });
+    const offering = clinicOffering(clinicIds.cardiology);
+    const selections = [{
+      requirementId: `${offering}-practitioner`,
+      targetKind: "RESOURCE" as const,
+      targetId: clinicIds.cardiologist,
+    }];
+    const created = await service.createPublic(context, {
+      serviceOfferingId: offering,
+      firstLocalDate: date.toISOString().slice(0, 10),
+      localStartTime: "10:10",
+      durationMinutes: 30,
+      timeZone: "UTC",
+      recurrence: {
+        frequency: "WEEKLY", intervalWeeks: 1, byWeekday: [date.getUTCDay() || 7],
+        boundary: { kind: "COUNT", count: 1 },
+      },
+      exclusionRecurrenceIds: [],
+      occurrenceIds: [],
+      partySize: 1,
+      participantIds: [],
+      resourceSelections: selections,
+      extensionData: { clinic: { specialtyId: clinicIds.cardiology, visitType: "INITIAL" } },
+      idempotencyKey: "clinic-series-create",
+    });
+    const original = created.payload as { bookingSeriesId: string; bookingIds: string[] };
+    const whole = { bookingSeriesId: original.bookingSeriesId, durationMinutes: 60, resourceSelections: selections };
+    const edited = await service.editWholePublic(context, { ...whole, idempotencyKey: "clinic-series-duration" });
+    const intake = dataSource.getRepository("ClinicSchedulingIntake");
+    const replacement = edited.payload as { bookingIds: string[] };
+    await expect(intake.findOneByOrFail({ bookingId: replacement.bookingIds[0] })).resolves.toMatchObject({
+      specialtyId: clinicIds.cardiology, practitionerId: clinicIds.cardiologist, visitType: "INITIAL",
+    });
+    await expect(service.editWholePublic(context, {
+      ...whole,
+      extensionData: { clinic: { specialtyId: clinicIds.dermatology } },
+      idempotencyKey: "clinic-series-incompatible-specialty",
+    })).rejects.toMatchObject({ code: "PRACTITIONER_ELIGIBILITY_REJECTED" });
+    await expect(intake.countBy({ organizationId: clinicIds.organization })).resolves.toBe(2);
+    const editedAgain = await service.editWholePublic(context, {
+      ...whole, extensionData: { clinic: { visitType: "FOLLOW_UP" } }, idempotencyKey: "clinic-series-follow-up",
+    });
+    const followUp = editedAgain.payload as { bookingIds: string[] };
+    await expect(intake.findOneByOrFail({ bookingId: followUp.bookingIds[0] })).resolves.toMatchObject({
+      specialtyId: clinicIds.cardiology, practitionerId: clinicIds.cardiologist, visitType: "FOLLOW_UP",
+    });
+    await expect(intake.findOneByOrFail({ bookingId: original.bookingIds[0] })).resolves.toMatchObject({
+      visitType: "INITIAL",
+    });
+  } finally {
+    await dataSource.destroy();
+  }
+});
 
 const openFixtures = new Set<ClinicFixture>();
 

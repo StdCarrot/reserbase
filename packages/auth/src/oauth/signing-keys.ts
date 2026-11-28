@@ -14,6 +14,7 @@ import {
   protectCredential,
   unprotectCredential,
 } from "../credentials/credential-protection.js";
+import { readDatabaseTime } from "../database-time.js";
 import {
   boundedManagementQuery,
   managementPage,
@@ -32,24 +33,6 @@ type OAuthSigningKeyRow = {
   retireAfter: Date | null;
   revokedAt: Date | null;
 };
-
-async function databaseTime(manager: EntityManager) {
-  const query = manager.connection.options.type === "mysql"
-    ? "SELECT ROUND(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000) AS value"
-    : manager.connection.options.type === "postgres"
-      ? `SELECT CURRENT_TIMESTAMP AS "value"`
-      : "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS value";
-  const rows = await manager.query(query) as Array<{ value: unknown }>;
-  if (manager.connection.options.type === "mysql") {
-    const value = Number(rows[0]?.value);
-    if (!Number.isSafeInteger(value)) throw new TypeError("Database time is invalid.");
-    return new Date(value);
-  }
-  const value = rows[0]?.value;
-  const date = value instanceof Date ? value : new Date(String(value));
-  if (Number.isNaN(date.getTime())) throw new TypeError("Database time is invalid.");
-  return date;
-}
 
 function parseJwk(value: string) {
   try {
@@ -123,7 +106,7 @@ export function createOAuthSigningKeyService(options: Readonly<{
   );
 
   async function activeRows(manager = options.dataSource.manager) {
-    const now = await databaseTime(manager);
+    const now = await readDatabaseTime(manager);
     const rows = await manager.getRepository<OAuthSigningKeyRow>(
       oauthSigningKeyEntityName,
     ).find({
@@ -258,7 +241,7 @@ export function createOAuthSigningKeyService(options: Readonly<{
       }
       const material = createSigningKeyMaterial();
       await options.dataSource.transaction("SERIALIZABLE", async (manager) => {
-        const now = await databaseTime(manager);
+        const now = await readDatabaseTime(manager);
         const retireAfter = new Date(
           now.getTime() + (input.overlapSeconds * 1_000),
         );
@@ -291,7 +274,7 @@ export function createOAuthSigningKeyService(options: Readonly<{
               if (existing !== undefined) {
                 return Object.freeze({ keyId: existing.keyId });
               }
-              const now = await databaseTime(manager);
+              const now = await readDatabaseTime(manager);
               await insertSigningKey(manager, material, now);
               return Object.freeze({ keyId: material.keyId });
             },
@@ -333,7 +316,7 @@ export function createOAuthSigningKeyService(options: Readonly<{
 
     async revoke(keyId: string) {
       return options.dataSource.transaction(async (manager) => {
-        const now = await databaseTime(manager);
+        const now = await readDatabaseTime(manager);
         const result = await manager.getRepository<OAuthSigningKeyRow>(
           oauthSigningKeyEntityName,
         ).update(

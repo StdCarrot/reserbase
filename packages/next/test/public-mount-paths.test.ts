@@ -4,9 +4,11 @@ import {
   type ReserbaseConfig,
 } from "../../core/src/index.js";
 import {
+  createOperationalProbeBearerAccess,
   createPublicMountPaths,
   createReserbaseServer,
 } from "../../server/src/index.js";
+import { createReserbaseBookingHost } from "../../server/src/booking-host.js";
 import { NextRequest, type NextFetchEvent } from "next/server.js";
 import { describe, expect, test, vi } from "vitest";
 
@@ -14,6 +16,34 @@ import {
   composeReserbaseProxy,
   createNextReserbase,
 } from "../src/index.js";
+
+test("honors custom proof names through the Next booking host REST boundary", async () => {
+  const server = createReserbaseBookingHost({
+    dataSource: { isInitialized: false } as never,
+    resolveRequestContext: createCoreInstance().resolveRequestContext,
+  });
+  const next = createNextReserbase({
+    server,
+    requestContext: {
+      sessionCookieName: "host-session",
+      csrfCookieName: "host-proof",
+      csrfHeaderName: "x-host-proof",
+    },
+  });
+  const origin = "https://booking.example.test";
+  const response = await next.POST(new Request(origin + next.publicMountPaths.apiPath + "/bookings", {
+    method: "POST",
+    headers: {
+      cookie: "__Host-reserbase_session=browser-session; host-session=custom-session; host-proof=proof",
+      origin,
+      "content-type": "application/json",
+      "x-host-proof": "proof",
+    },
+    body: "{}",
+  }));
+
+  expect(response.status).toBe(400);
+});
 
 function createCoreInstance() {
   const available: ProbeResult = {
@@ -67,7 +97,7 @@ describe("Next.js public mount composition", () => {
     ))).toBe(false);
   });
 
-  test("uses custom paths for classification and CalDAV delegation only", async () => {
+  test("uses custom paths for API classification and CalDAV dispatch", async () => {
     const publicMountPaths = createPublicMountPaths({
       apiPath: "/host/bookings/v2",
       administrationPath: "/host/operations",
@@ -96,14 +126,25 @@ describe("Next.js public mount composition", () => {
       { method: "PROPFIND" },
     ), proxyEvent());
 
-    expect(response).toMatchObject({ status: 207 });
+    expect(response).toMatchObject({ status: 404 });
+    expect(response?.headers.get("cache-control")).toBe("no-store");
+    await expect(response?.text()).resolves.toBe("");
     expect(hostProxy).not.toHaveBeenCalled();
+
+    const ordinary = await proxy(new NextRequest(
+      "https://example.test/reserbase/dav",
+    ), proxyEvent());
+    await expect(ordinary?.text()).resolves.toBe("host");
+    expect(hostProxy).toHaveBeenCalledTimes(1);
     await expect(next.GET(new Request(
       "https://example.test/host/bookings/v2/offerings",
     ))).resolves.toMatchObject({ status: 404 });
   });
 
-  test("serves operational probes through the custom API mount without initialization", async () => {
+  test("protects detailed probes through the custom API mount without initialization", async () => {
+    const probeToken = "next-custom-mounts-probe-fixture-only";
+    const headers = { authorization: `Bearer ${probeToken}` };
+    const checkMigrations = vi.fn(async () => ({ applied: 5, pending: 1 }));
     const initializeDataSource = vi.fn(async () => {
       throw new Error("unexpected initialization");
     });
@@ -111,17 +152,22 @@ describe("Next.js public mount composition", () => {
       core: createCoreInstance(),
       dataSource: { isInitialized: false },
       initializeDataSource,
-      migrationDiagnostics: {
-        dialect: "postgres",
-        async check() { return { applied: 5, pending: 1 }; },
-      },
+      migrationDiagnostics: { dialect: "postgres", check: checkMigrations },
+      operationalProbeAccess: createOperationalProbeBearerAccess(probeToken),
       publicMountPaths: createPublicMountPaths({ apiPath: "/host/bookings/v2" }),
     });
     const next = createNextReserbase({ server });
     const base = "https://example.test/host/bookings/v2";
+    for (const path of ["readiness", "migrations"]) {
+      const denied = await next.GET(new Request(`${base}/${path}`));
+      expect(denied.status).toBe(404);
+      expect(denied.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(checkMigrations).not.toHaveBeenCalled();
+
     const live = await next.GET(new Request(`${base}/liveness`));
-    const ready = await next.GET(new Request(`${base}/readiness`));
-    const migrations = await next.GET(new Request(`${base}/migrations`));
+    const ready = await next.GET(new Request(`${base}/readiness`, { headers }));
+    const migrations = await next.GET(new Request(`${base}/migrations`, { headers }));
 
     expect(live.status).toBe(200);
     await expect(live.json()).resolves.toEqual({

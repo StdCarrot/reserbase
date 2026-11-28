@@ -5,6 +5,7 @@ import {
   createSchedule,
   createScheduleOwnerReference,
   requireOrganizationContext,
+  StableError,
   type AvailabilitySlot,
 } from "@reserbase/core";
 import {
@@ -155,9 +156,26 @@ test("the booking host exposes an authorized and persistent booking lifecycle", 
     const startInstant = `${localDate}T09:00:00.000Z`;
     const endInstant = `${localDate}T10:00:00.000Z`;
     const diagnosticMetrics: unknown[] = [];
+    let prepared = 0;
+    await dataSource.query("CREATE TABLE host_booking_facts (booking_id varchar(64) PRIMARY KEY)");
+
     const host = createReserbaseBookingHost({
       dataSource,
       publicMountPaths: { apiPath: "/booking-api" },
+      async preparePublicCreation({ manager, offering, extensionData }) {
+        prepared++;
+        expect(manager.queryRunner?.isTransactionActive).toBe(true);
+        expect(offering.serviceOfferingId).toBe("offering");
+        if (extensionData?.fixture !== "host-reference") {
+          throw new StableError("BOOKING_EXTENSION_UNSUPPORTED", "Host facts are required.");
+        }
+        return {
+          externalIdentifiers: { reference: "host-reference" },
+          async persist(bookingId) {
+            await manager.query("INSERT INTO host_booking_facts VALUES (?)", [bookingId]);
+          },
+        };
+      },
       diagnostics: {
         metrics(metric) { diagnosticMetrics.push(metric); },
       },
@@ -237,12 +255,20 @@ test("the booking host exposes an authorized and persistent booking lifecycle", 
       attributes: { method: "POST", operation: "booking.create", outcome: "denial" },
     }));
 
-    const created = await post("/bookings", booking, "create");
+    expect(prepared).toBe(0);
+    const missingFacts = await post("/bookings", booking, "create");
+    expect(missingFacts.value.code).toBe("BOOKING_EXTENSION_UNSUPPORTED");
+    const withFacts = { ...booking, extensionData: { fixture: "host-reference" } };
+    const created = await post("/bookings", withFacts, "create");
     expect(created.status, JSON.stringify(created.value)).toBe(201);
     expect(created.value).toMatchObject({ status: "CONFIRMED" });
-    expect(await post("/bookings", booking, "create")).toEqual(created);
+    expect(await post("/bookings", withFacts, "create")).toEqual(created);
+    expect(prepared).toBe(2);
+    expect(await dataSource.query("SELECT booking_id FROM host_booking_facts")).toEqual([
+      { booking_id: created.value.bookingId },
+    ]);
     expect(await readAvailability()).toEqual([endInstant]);
-    const rejected = await post("/bookings", booking, "capacity-attempt");
+    const rejected = await post("/bookings", withFacts, "capacity-attempt");
     expect(rejected.status, JSON.stringify(rejected.value)).toBe(409);
     expect(diagnosticMetrics).toContainEqual(expect.objectContaining({
       name: "booking.conflict", value: 1, unit: "count",
@@ -427,6 +453,35 @@ test("the booking host discovers and books co-timed fixed occurrences by ID", as
   } finally {
     await dataSource.destroy();
   }
+});
+
+test("the booking host requires proof before resolving a cookie-authenticated mutation", async () => {
+  const dataSource = new DataSource({ type: "better-sqlite3", database: ":memory:" });
+  const host = createReserbaseBookingHost({
+    dataSource,
+    async resolveRequestContext() {
+      return { ...environment, principal: { kind: "anonymous" }, permissions: [] };
+    },
+  });
+  const origin = "https://host.example";
+  const headers = {
+    cookie: "__Host-reserbase_session=browser-session; __Host-reserbase.csrf=proof",
+    "content-type": "application/json",
+    origin,
+  };
+  const post = (proofHeaders: Record<string, string>) => host.handle(new Request(
+    origin + host.publicMountPaths.apiPath + "/bookings",
+    {
+      method: "POST",
+      headers: { ...headers, ...proofHeaders },
+      body: "{}",
+    },
+  ));
+  const denied = await post({});
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).toMatchObject({ code: "CSRF_VALIDATION_FAILED" });
+  const validated = await post({ "x-csrf-token": "proof" });
+  expect(validated.status).toBe(400);
 });
 
 test("the booking host advertises only its enabled REST methods", async () => {

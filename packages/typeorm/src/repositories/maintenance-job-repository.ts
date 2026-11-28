@@ -14,12 +14,13 @@ import {
   type Booking,
   type JsonCompatibleValue,
 } from "@reserbase/core";
-import { LessThanOrEqual, type DataSource, type EntityManager } from "typeorm";
+import { In, LessThanOrEqual, type DataSource, type EntityManager } from "typeorm";
 
 import { auditEntryEntityName, type AuditEntryRecord } from "../entities/audit-entry.js";
 import { bookingEntityName, type BookingRecord } from "../entities/booking.js";
 import { calendarSyncChangeEntityName, type CalendarSyncChangeRecord } from "../entities/calendar-sync-change.js";
 import { idempotencyRecordEntityName, type IdempotencyRecordRow } from "../entities/idempotency-record.js";
+import { rateLimitBucketEntityName, type RateLimitBucketRow } from "../entities/rate-limit-bucket.js";
 import { systemAuditEntryEntityName, type SystemAuditEntryRecord } from "../entities/system-audit-entry.js";
 import { systemIdempotencyRecordEntityName, type SystemIdempotencyRecordRow } from "../entities/system-idempotency-record.js";
 import { readDatabaseTime } from "./database-time.js";
@@ -512,6 +513,25 @@ export function createTypeOrmMaintenanceJobRepository(
             .where("record.createdAt <= :cutoff AND record.expiresAt <= :now", { cutoff: idempotencyCutoff, now })
             .orderBy("record.createdAt", "ASC").addOrderBy("record.claimId", "ASC").take(remaining).getMany();
           affected += await deleteRows(manager, systemIdempotencyRecordEntityName, rows, (row) => ({ claimId: row.claimId }));
+          remaining = batchSize - affected;
+        }
+        if (remaining > 0) {
+          const buckets = manager.getRepository<RateLimitBucketRow>(rateLimitBucketEntityName);
+          const expired = LessThanOrEqual(now);
+          const candidates = await buckets.find({
+            select: { bucketKey: true },
+            where: { expiresAt: expired },
+            order: { expiresAt: "ASC", bucketKey: "ASC" },
+            take: remaining,
+          });
+          if (candidates.length > 0) {
+            // A request can renew a bucket between discovery and deletion.
+            const deletion = await buckets.delete({
+              bucketKey: In(candidates.map(({ bucketKey }) => bucketKey)),
+              expiresAt: expired,
+            });
+            affected += deletion.affected ?? 0;
+          }
         }
         return result(affected, batchSize);
       });

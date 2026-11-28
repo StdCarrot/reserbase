@@ -1,9 +1,12 @@
+import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { DataSource, MigrationExecutor } from "typeorm";
+
+const probeToken = randomBytes(32).toString("base64url");
 
 let directory: string;
 let databasePath: string;
@@ -14,6 +17,7 @@ beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), "reserbase-probes-"));
   databasePath = join(directory, "database.sqlite");
   vi.stubEnv("RESERBASE_DATABASE_PATH", databasePath);
+  vi.stubEnv("RESERBASE_OPERATIONAL_PROBE_TOKEN", probeToken);
   dataSources = await import("../src/data-source.js");
   routes = await import("../app/api/reserbase/[[...path]]/route.js");
 });
@@ -33,7 +37,10 @@ const liveness = "/api/reserbase/liveness";
 const migrationStatus = "/api/reserbase/health/migrations";
 
 function probeRequest(path: string, method = "GET") {
-  return new Request(`https://example.test${path}`, { method });
+  return new Request(`https://example.test${path}`, {
+    method,
+    headers: { authorization: `Bearer ${probeToken}` },
+  });
 }
 
 test("reports aggregate migrations and SQLite's single-node limit without initializing the primary", async () => {
@@ -69,13 +76,23 @@ test("reports aggregate migrations and SQLite's single-node limit without initia
 });
 
 test("liveness reports process availability without opening the database", async () => {
-  const response = await routes.GET(probeRequest(liveness));
+  const response = await routes.GET(new Request(`https://example.test${liveness}`));
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(response.headers.get("x-reserbase-reference-composition")).toBeTruthy();
   await expect(response.json()).resolves.toEqual({
     components: [{ name: "process", status: "available" }],
   });
+  expect(dataSources.referenceDataSource.isInitialized).toBe(false);
+  await expect(stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("anonymous detailed probes leave a cold database untouched", async () => {
+  for (const path of ["/api/reserbase/health", readiness, migrationStatus]) {
+    const response = await routes.GET(new Request(`https://example.test${path}`));
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  }
   expect(dataSources.referenceDataSource.isInitialized).toBe(false);
   await expect(stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
 });
@@ -180,7 +197,7 @@ test("readiness recovers when the initialized database can answer queries again"
         errorCode: "DATABASE_UNREACHABLE",
       }],
     });
-    const live = await routes.HEAD(probeRequest("/api/reserbase/health/live", "HEAD"));
+    const live = await routes.HEAD(new Request("https://example.test/api/reserbase/health/live", { method: "HEAD" }));
     expect(live.status).toBe(200);
     await expect(live.text()).resolves.toBe("");
   } finally {

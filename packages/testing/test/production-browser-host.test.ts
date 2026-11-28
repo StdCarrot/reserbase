@@ -95,7 +95,7 @@ function startCommand(port: number) {
         "const http=require('node:http')",
         "const port=Number(process.env.PORT)",
         "const server=http.createServer((request,response)=>{",
-        "if(request.url==='/api/reserbase/health'){response.writeHead(200,{'content-type':'application/json'});response.end(JSON.stringify({components:[{name:process.env.RESERBASE_HOST_SCENARIO+'-database',status:'available'}],publicOrigin:process.env.RESERBASE_PUBLIC_ORIGIN}));return}",
+        "if(request.url==='/api/reserbase/health/live'){response.writeHead(200,{'content-type':'application/json'});response.end(JSON.stringify({components:[{name:process.env.RESERBASE_HOST_SCENARIO+'-database',status:'available'}],publicOrigin:process.env.RESERBASE_PUBLIC_ORIGIN,keyConfigured:/^[a-z0-9_-]{43}$/i.test(process.env.RESERBASE_CREDENTIAL_PROTECTION_KEY??'')}));return}",
         "response.writeHead(404);response.end()})",
         "server.listen(port,'127.0.0.1',()=>{console.log('start-stdout');console.error('start-stderr')})",
         "process.on('SIGTERM',()=>server.close(()=>process.exit(0)))",
@@ -112,7 +112,7 @@ function signalIgnoringStartCommand() {
       [
         "const http=require('node:http')",
         "const server=http.createServer((request,response)=>{",
-        "if(request.url==='/api/reserbase/health'){response.writeHead(200);response.end('ok');return}",
+        "if(request.url==='/api/reserbase/health/live'){response.writeHead(200);response.end('ok');return}",
         "response.writeHead(404);response.end()})",
         "server.listen(Number(process.env.PORT),'127.0.0.1')",
         "process.on('SIGTERM',()=>{})",
@@ -147,11 +147,12 @@ describe("production host harness", () => {
       expect(host.stdout).toContain("start-stdout");
       expect(host.stderr).toContain("build-stderr");
       expect(host.stderr).toContain("start-stderr");
-      await expect(fetch(`${host.origin}/api/reserbase/health`).then(
+      await expect(fetch(`${host.origin}/api/reserbase/health/live`).then(
         (response) => response.json(),
       )).resolves.toEqual({
         components: [{ name: "unit-host-database", status: "available" }],
         publicOrigin: host.origin,
+        keyConfigured: true,
       });
 
       const temporaryDirectory = host.temporaryDirectory;

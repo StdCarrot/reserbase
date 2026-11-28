@@ -25,7 +25,7 @@ const dependencies = [
   { packageName: "@reserbase/next" },
   { packageName: "@reserbase/server" },
   { packageName: "@reserbase/typeorm" },
-  { packageName: "next", version: [16, 2, 0] },
+  { packageName: "next", version: [16, 4, 5] },
   { packageName: "react", version: [19, 2, 0] },
   { packageName: "react-dom", version: [19, 2, 0] },
   { packageName: "typeorm", version: [1, 1, 0] },
@@ -34,7 +34,7 @@ const dependencies = [
 const drivers = {
   sqlite: { packageName: "better-sqlite3", version: [12, 11, 1] },
   postgres: { packageName: "pg", version: [8, 22, 0] },
-  mysql: { packageName: "mysql2", version: [3, 22, 6] },
+  mysql: { packageName: "mysql2", version: [3, 23, 1] },
 } as const satisfies Record<string, VersionRequirement>;
 
 function versionParts(value: unknown): [number, number, number] | undefined {

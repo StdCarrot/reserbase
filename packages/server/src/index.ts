@@ -1,4 +1,9 @@
 export type { ReserbaseDiagnostics } from "./diagnostics/request.js";
+export {
+  createOperationalProbeBearerAccess,
+  type OperationalProbeAccess,
+  type OperationalProbeAuthorizer,
+} from "./diagnostics/probe-access.js";
 export type { DiagnosticSink, RequestDiagnosticLog } from "./diagnostics/logger.js";
 export type {
   DiagnosticMetric,

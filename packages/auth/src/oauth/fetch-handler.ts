@@ -1,3 +1,4 @@
+import { readBoundedRequestBody, RequestBodyError } from "@reserbase/core";
 import {
   IncomingMessage,
   ServerResponse,
@@ -124,33 +125,21 @@ function responseChunk(value: unknown, encoding: unknown) {
 
 async function createNodeExchange(request: Request, issuer: URL) {
   const requestUrl = new URL(request.url);
-  const declaredLength = request.headers.get("content-length");
-  if (
-    declaredLength !== null
-    && (
-      !/^[0-9]+$/u.test(declaredLength)
-      || Number(declaredLength) > maximumRequestBodyBytes
-    )
-  ) {
-    throw new RangeError("OAuth request body is too large.");
-  }
-  const requestBody = request.body === null
-    ? Buffer.alloc(0)
-    : Buffer.from(await request.arrayBuffer());
-  if (requestBody.byteLength > maximumRequestBodyBytes) {
-    throw new RangeError("OAuth request body is too large.");
-  }
+  const providerPath = relativeProviderPath(requestUrl, issuer);
+  const bytes = await readBoundedRequestBody(request, maximumRequestBodyBytes);
+  const requestBody = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
   const socket = new MemorySocket();
   const nodeSocket = socket as unknown as Socket;
   const incoming = new IncomingMessage(nodeSocket);
   incoming.method = request.method;
-  incoming.url = relativeProviderPath(requestUrl, issuer);
+  incoming.url = providerPath;
   (incoming as IncomingMessage & { originalUrl?: string }).originalUrl =
     `${requestUrl.pathname}${requestUrl.search}`;
   const headers = Object.fromEntries(request.headers);
   headers.host ??= requestUrl.host;
-  if (requestBody.byteLength > 0) {
+  delete headers["transfer-encoding"];
+  if (request.body !== null || headers["content-length"] !== undefined) {
     headers["content-length"] = String(requestBody.byteLength);
   }
   incoming.headers = headers;
@@ -194,6 +183,8 @@ async function createNodeExchange(request: Request, issuer: URL) {
   });
   outgoing.once("error", rejectFinished);
   socket.once("error", rejectFinished);
+  // The Fetch bridge has already received the entire HTTP message.
+  incoming.complete = true;
   incoming.push(requestBody);
   incoming.push(null);
 
@@ -201,10 +192,12 @@ async function createNodeExchange(request: Request, issuer: URL) {
     incoming,
     outgoing,
     async response() {
-      await finished;
-      const response = webResponse(outgoing, responseChunks, request.method);
-      socket.release();
-      return response;
+      try {
+        await finished;
+        return webResponse(outgoing, responseChunks, request.method);
+      } finally {
+        socket.release();
+      }
     },
   };
 }
@@ -257,8 +250,8 @@ export function createOAuthFetchHandler(
     try {
       exchange = await createNodeExchange(request, issuer);
     } catch (error) {
-      if (error instanceof RangeError) {
-        return new Response(null, { status: 413 });
+      if (error instanceof RequestBodyError) {
+        return new Response(null, { status: error.status });
       }
       throw error;
     }

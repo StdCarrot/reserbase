@@ -2,7 +2,7 @@ import {
   spawn,
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -75,7 +75,7 @@ async function waitUntilReady(
   try {
     await child.waitUntilReady(async (signal) => {
       try {
-        const response = await fetch(`${origin}/api/reserbase/health`, {
+        const response = await fetch(`${origin}/api/reserbase/health/live`, {
           signal: AbortSignal.any([signal, AbortSignal.timeout(1_000)]),
         });
         await response.body?.cancel();
@@ -164,6 +164,7 @@ test("serves the localized Stage 3 administration surface in production", async 
   ));
   const port = await availablePort();
   const origin = `http://127.0.0.1:${port}`;
+  const probeToken = randomBytes(32).toString("base64url");
   const child = await startOwnedProcess({
     args: ["start", "--hostname", "127.0.0.1", "--port", String(port)],
     command: "pnpm",
@@ -172,6 +173,7 @@ test("serves the localized Stage 3 administration surface in production", async 
       ...process.env,
       NEXT_TELEMETRY_DISABLED: "1",
       RESERBASE_DATABASE_PATH: join(temporaryDirectory, "reference.sqlite"),
+      RESERBASE_OPERATIONAL_PROBE_TOKEN: probeToken,
     },
     listenerPaths: [origin],
     temporaryPaths: [temporaryDirectory],
@@ -179,7 +181,9 @@ test("serves the localized Stage 3 administration surface in production", async 
 
   await usingOwnedProcess(child, async () => {
     await waitUntilReady(origin, child);
-    const health = await fetch(`${origin}/api/reserbase/health`);
+    const health = await fetch(`${origin}/api/reserbase/health`, {
+      headers: { authorization: `Bearer ${probeToken}` },
+    });
     expect(health.status).toBe(200);
     await expect(health.json()).resolves.toEqual({
       components: [{ name: "reference-database", status: "available" }],

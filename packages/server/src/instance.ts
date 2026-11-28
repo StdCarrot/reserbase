@@ -11,7 +11,7 @@ import {
   type ReserbaseServerConfig,
   type ResolvedReserbaseServerConfig,
 } from "./config.js";
-import { createReadinessCheck } from "./diagnostics/health.js";
+import { boundedOperationalCheck, createReadinessCheck } from "./diagnostics/health.js";
 import { createMigrationDiagnosticsCheck } from "./diagnostics/migrations.js";
 import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
 import type { PublicMountPaths } from "./public-mount-paths.js";
@@ -67,19 +67,11 @@ export interface ReserbaseServerInstance<
   handle(request: Request): Promise<Response>;
 }
 
-const DAV_METHODS = new Set([
-  "PROPFIND",
-  "REPORT",
-  "MKCOL",
-  "PUT",
-  "DELETE",
-]);
 const HEALTH_ALLOW = "GET, HEAD, OPTIONS";
 const PROBE_HEADERS = { "cache-control": "no-store" };
+const MAX_CONCURRENT_DAV_AUTHENTICATIONS = 64;
 const INVALID_INITIALIZER_RESULT =
   "The Reserbase DataSource initializer must resolve the configured initialized DataSource";
-const EMPTY_DAV_MULTISTATUS = '<?xml version="1.0" encoding="utf-8"?>\n'
-  + '<D:multistatus xmlns:D="DAV:"/>';
 
 function jsonResponse(value: unknown, init?: ResponseInit) {
   const headers = new Headers(init?.headers);
@@ -123,16 +115,6 @@ function isDavPath(pathname: string, caldavPath: string) {
   return pathname === caldavPath || pathname.startsWith(`${caldavPath}/`);
 }
 
-function davResponse() {
-  return new Response(EMPTY_DAV_MULTISTATUS, {
-    status: 207,
-    headers: {
-      "cache-control": "no-store",
-      "content-type": "application/xml; charset=utf-8",
-    },
-  });
-}
-
 export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
   suppliedConfig: ReserbaseServerConfig<TDataSource>,
 ): ReserbaseServerInstance<TDataSource> {
@@ -171,6 +153,16 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       throw new TypeError(INVALID_INITIALIZER_RESULT);
     }
   };
+  const checkLegacyHealth = boundedOperationalCheck<{ body: unknown; status: number }>(
+    async () => {
+      await initializeDataSource();
+      return { body: await config.core.health(), status: 200 };
+    },
+    (reason) => ({
+      body: { code: reason === "timeout" ? "HEALTH_CHECK_TIMEOUT" : "HEALTH_CHECK_FAILED" },
+      status: 503,
+    }),
+  );
   const rateLimit = {
     ...config.rateLimit,
     store: config.rateLimit.store
@@ -280,10 +272,23 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         caldavContexts.set(auth, resolved);
         return resolved;
       };
-  const caldavRoutes = config.caldav === undefined
+  let pendingDavAuthentications = 0;
+  const davAuthenticationBusy = new Error("CalDAV authentication capacity is exhausted.");
+  const caldavRouter = config.caldav === undefined
     ? undefined
     : createDavRouter({
-        authenticate: config.caldav.authenticate,
+        async authenticate(request) {
+          if (pendingDavAuthentications >= MAX_CONCURRENT_DAV_AUTHENTICATIONS) {
+            throw davAuthenticationBusy;
+          }
+          pendingDavAuthentications += 1;
+          try {
+            await initializeDataSource();
+            return await config.caldav!.authenticate(request);
+          } finally {
+            pendingDavAuthentications -= 1;
+          }
+        },
         basePath: config.publicMountPaths.caldavPath,
         bookings: createCalDavBookingAdapter({
           operations: config.caldav.bookingOperations ?? config.operations!,
@@ -303,6 +308,21 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         store: config.caldav.store,
         isReadOnlyHref: isSeriesCalendarProjectionHref,
       });
+  const caldavRoutes: DavRouter | undefined = caldavRouter === undefined
+    ? undefined
+    : Object.freeze({
+        async handle(request: Request) {
+          try {
+            return await caldavRouter.handle(request);
+          } catch (error) {
+            if (error !== davAuthenticationBusy) throw error;
+            return new Response(null, {
+              status: 503,
+              headers: { "cache-control": "no-store", "retry-after": "1" },
+            });
+          }
+        },
+      });
 
   async function handleRequest(request: Request) {
     const pathname = new URL(request.url).pathname;
@@ -313,7 +333,15 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         status: 200,
       })));
     }
-    if (readinessPaths.has(pathname)) {
+    const isReadiness = readinessPaths.has(pathname);
+    const isMigrationDiagnostics = migrationPaths.has(pathname);
+    const isHealthRequest = pathname === "/api/reserbase/health";
+    if ((isReadiness || isMigrationDiagnostics || isHealthRequest)
+      && !config.authorizeOperationalProbe(request)) {
+      return decorate(new Response(null, { status: 404, headers: PROBE_HEADERS }));
+    }
+
+    if (isReadiness) {
       markDiagnosticOperation("readiness");
       return decorate(await operationalProbeResponse(request, async () => {
         const body = await checkReadiness();
@@ -322,7 +350,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       }));
     }
 
-    if (migrationPaths.has(pathname)) {
+    if (isMigrationDiagnostics) {
       markDiagnosticOperation("migrationDiagnostics");
       return decorate(await operationalProbeResponse(request, async () => {
         const body = await checkMigrations();
@@ -330,18 +358,15 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       }));
     }
 
-    const isDavRequest = isDavPath(
-      pathname,
-      config.publicMountPaths.caldavPath,
-    )
-      && DAV_METHODS.has(request.method);
-    const isHealthRequest = pathname === "/api/reserbase/health";
+    if (isHealthRequest) {
+      markDiagnosticOperation("legacyHealth");
+      return decorate(await operationalProbeResponse(request, checkLegacyHealth));
+    }
 
-    if (
-      caldavRoutes !== undefined
-      && isDavPath(pathname, config.publicMountPaths.caldavPath)
-    ) {
-      await initializeDataSource();
+    if (isDavPath(pathname, config.publicMountPaths.caldavPath)) {
+      if (caldavRoutes === undefined) {
+        return decorate(new Response(null, { status: 404, headers: PROBE_HEADERS }));
+      }
       const response = await caldavRoutes.handle(request);
       if (response !== null) {
         markDiagnosticOperation("caldav");
@@ -376,66 +401,6 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     if (restRouter !== undefined) {
       const response = await restRouter.handle(request);
       if (response !== null) return decorate(response);
-    }
-
-    if (isDavRequest) {
-      markDiagnosticOperation("caldav");
-      if (request.method === "PROPFIND") {
-        await initializeDataSource();
-        return decorate(davResponse());
-      }
-
-      return decorate(jsonResponse(
-        { code: "DAV_METHOD_NOT_IMPLEMENTED" },
-        {
-          status: 501,
-          headers: { "cache-control": "no-store" },
-        },
-      ));
-    }
-
-    if (isHealthRequest) {
-      markDiagnosticOperation("legacyHealth");
-      if (request.method === "GET") {
-        await initializeDataSource();
-        return decorate(jsonResponse(
-          await config.core.health(),
-          { headers: { "cache-control": "no-store" } },
-        ));
-      }
-
-      if (request.method === "HEAD") {
-        await initializeDataSource();
-        await config.core.health();
-        return decorate(new Response(null, {
-          status: 200,
-          headers: {
-            "cache-control": "no-store",
-            "content-type": "application/json; charset=utf-8",
-          },
-        }));
-      }
-
-      if (request.method === "OPTIONS") {
-        return decorate(new Response(null, {
-          status: 204,
-          headers: {
-            allow: HEALTH_ALLOW,
-            "cache-control": "no-store",
-          },
-        }));
-      }
-
-      return decorate(jsonResponse(
-        { code: "METHOD_NOT_ALLOWED" },
-        {
-          status: 405,
-          headers: {
-            allow: HEALTH_ALLOW,
-            "cache-control": "no-store",
-          },
-        },
-      ));
     }
 
     return decorate(jsonResponse({ code: "NOT_FOUND" }, { status: 404 }));

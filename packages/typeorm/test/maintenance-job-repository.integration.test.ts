@@ -4,6 +4,7 @@ import { DataSource } from "typeorm";
 import { afterEach, describe, expect, test } from "vitest";
 
 import * as adapter from "../src/index.js";
+import { rateLimitBucketEntityName, type RateLimitBucketRow } from "../src/entities/rate-limit-bucket.js";
 
 const open = new Set<DataSource>();
 const networkFixtures = new Set<DatabaseFixture>();
@@ -241,7 +242,7 @@ describe("TypeORM maintenance repository", () => {
     expect((await changes.find()).map(({ href }) => href).sort()).toEqual(["/live.ics", "/new.ics"]);
   });
 
-  test("shares one batch ceiling across audit and idempotency retention and is rerunnable", async () => {
+  test("shares one batch ceiling across audit, idempotency, and rate-limit retention", async () => {
     const dataSource = await fixture();
     const old = new Date("2000-01-01T00:00:00.000Z");
     const future = new Date("2100-01-01T00:00:00.000Z");
@@ -251,14 +252,40 @@ describe("TypeORM maintenance repository", () => {
       { organizationId: "organization-a", auditEntryId: "audit-new", actorPrincipalId: "maintenance-principal", requestId: "request", action: "booking.created", targetType: "booking", targetId: "new", changeSummary: "{}", timestamp: future },
     ]);
     await dataSource.getRepository("ReserbaseIdempotencyRecord").insert({ claimId: "claim-old", organizationId: "organization-a", principalId: "maintenance-principal", operation: "booking.create", route: "route", keyDigest: "a".repeat(64), requestFingerprint: "b".repeat(64), status: "COMPLETED", createdAt: old, expiresAt: old, outcome: "{}" });
+    const buckets = dataSource.getRepository<RateLimitBucketRow>(rateLimitBucketEntityName);
+    await buckets.insert({ bucketKey: "a".repeat(64), windowStartedAt: old, expiresAt: old, requestCount: 1 });
     const repository = adapter.createTypeOrmMaintenanceJobRepository(dataSource, maintenanceOptions);
-    for (const expected of [1, 1, 1]) {
+    for (const expected of [1, 1, 1, 1]) {
       const value = await repository.deleteAuditAndIdempotencyRecords({ auditRetentionSeconds: 86_400, idempotencyRetentionSeconds: 86_400, batchSize: 1 });
       expect(value).toEqual({ affected: expected, hasMore: true });
     }
     await expect(repository.deleteAuditAndIdempotencyRecords({ auditRetentionSeconds: 86_400, idempotencyRetentionSeconds: 86_400, batchSize: 1 })).resolves.toEqual({ affected: 0, hasMore: false });
     expect(await dataSource.getRepository("ReserbaseAuditEntry").find()).toHaveLength(1);
     expect(await dataSource.getRepository("ReserbaseIdempotencyRecord").find()).toHaveLength(0);
+    expect(await buckets.find()).toHaveLength(0);
+  });
+
+  test("prunes the oldest expired rate-limit buckets in bounded batches", async () => {
+    const dataSource = await fixture();
+    const repository = adapter.createTypeOrmMaintenanceJobRepository(dataSource, maintenanceOptions);
+    const buckets = dataSource.getRepository<RateLimitBucketRow>(rateLimitBucketEntityName);
+    const oldest = "b".repeat(64);
+    const newer = "a".repeat(64);
+    const active = "c".repeat(64);
+    const windowStartedAt = new Date("2000-01-01T00:00:00.000Z");
+    await buckets.insert([
+      { bucketKey: oldest, windowStartedAt, requestCount: 1, expiresAt: new Date("2001-01-01T00:00:00.000Z") },
+      { bucketKey: newer, windowStartedAt, requestCount: 1, expiresAt: new Date("2002-01-01T00:00:00.000Z") },
+      { bucketKey: active, windowStartedAt, requestCount: 1, expiresAt: new Date("2100-01-01T00:00:00.000Z") },
+    ]);
+    const input = { auditRetentionSeconds: 86_400, idempotencyRetentionSeconds: 86_400, batchSize: 1 };
+
+    await expect(repository.deleteAuditAndIdempotencyRecords(input)).resolves.toEqual({ affected: 1, hasMore: true });
+    expect(await buckets.findOneBy({ bucketKey: oldest })).toBeNull();
+    expect(await buckets.findOneBy({ bucketKey: newer })).not.toBeNull();
+    await expect(repository.deleteAuditAndIdempotencyRecords(input)).resolves.toEqual({ affected: 1, hasMore: true });
+    await expect(repository.deleteAuditAndIdempotencyRecords(input)).resolves.toEqual({ affected: 0, hasMore: false });
+    expect((await buckets.find()).map(({ bucketKey }) => bucketKey)).toEqual([active]);
   });
 
   test("expires a finite occurrence hold once and commits one audit and one outbox event", async () => {

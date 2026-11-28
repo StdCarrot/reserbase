@@ -51,11 +51,13 @@ function positiveInteger(value: unknown, fallback: number, maximum: number) {
   return resolved as number;
 }
 
-function defaultKey(request: Request, context: ReserbaseRequestContext) {
-  const actor = context.principal.kind === "principal"
-    ? `principal:${context.principal.principalId}`
-    : `anonymous:${new URL(request.url).origin}`;
-  return `${context.organizationId ?? "system"}:${actor}`;
+function defaultKey(_request: Request, context: ReserbaseRequestContext) {
+  if (context.principal.kind === "principal") {
+    return `${context.organizationId ?? "system"}:principal:${context.principal.principalId}`;
+  }
+  return context.organizationId === undefined
+    ? "system:anonymous"
+    : `organization:${context.organizationId}:anonymous`;
 }
 
 export function resolveRateLimitConfig(

@@ -3842,3 +3842,113 @@ test("ordinary member cancellation excludes its recurrence and makes replay a ca
     token: "urn:reserbase:sync:3",
   });
 });
+
+test("prepares each new recurring booking transactionally and skips preparation on replay", async () => {
+  const { dataSource, activeContext } = await createFixture();
+  let fail = true;
+  let calls = 0;
+  let writes = 0;
+  await dataSource.query("CREATE TABLE fixture_booking_facts (booking_id varchar(64) PRIMARY KEY)");
+  const preparePublicCreation: server.PublicBookingCreationPreparation = async ({
+    manager, offering, extensionData,
+  }) => {
+    expect(manager.queryRunner?.isTransactionActive).toBe(true);
+    expect(offering.serviceOfferingId).toBe("offering-fixed");
+    const reference = extensionData?.fixture;
+    if (typeof reference !== "string") {
+      throw new core.StableError("BOOKING_FACTS_REQUIRED", "Booking facts are required.");
+    }
+    calls++;
+    return {
+      externalIdentifiers: { reference },
+      async persist(bookingId) {
+        const row = await manager.getRepository("ReserbaseBooking").findOneByOrFail({ bookingId });
+        expect(JSON.parse(row.externalIdentifiers)).toEqual({ reference });
+        await manager.query("INSERT INTO fixture_booking_facts VALUES (?)", [bookingId]);
+        writes++;
+        if (fail && writes === 2) throw new Error("host persistence failed");
+      },
+    };
+  };
+  const service = server.createBookingSeriesService({ dataSource, preparePublicCreation });
+  const rawSingle = server.createBookingService({ dataSource, preparePublicCreation });
+  const rawPlan = createPlan("series-requires-host-facts", 2);
+  await expect(service.create(activeContext, createInput(
+    rawPlan, ["occurrence-1", "occurrence-2"],
+  ) as never)).rejects.toMatchObject({ code: "BOOKING_FACTS_REQUIRED" });
+  await expect(rawSingle.create(activeContext, {
+    auditEntryId: "single-requires-host-facts",
+    booking: {
+      ...booking(rawPlan, 0, "occurrence-1"),
+      bookingSeriesId: null,
+      recurrenceId: null,
+    },
+    idempotencyKey: "single-requires-host-facts",
+  })).rejects.toMatchObject({ code: "BOOKING_FACTS_REQUIRED" });
+  const command = {
+    serviceOfferingId: "offering-fixed",
+    firstLocalDate: "2026-07-20",
+    localStartTime: "10:00",
+    durationMinutes: 60,
+    timeZone: "UTC",
+    recurrence: {
+      frequency: "WEEKLY" as const,
+      intervalWeeks: 1,
+      byWeekday: [1],
+      boundary: { kind: "COUNT" as const, count: 2 },
+    },
+    exclusionRecurrenceIds: [],
+    occurrenceIds: ["occurrence-1", "occurrence-2"],
+    partySize: 1,
+    participantIds: [],
+    resourceSelections: [],
+    idempotencyKey: "transactional-series-preparation",
+  };
+  await expect(service.createPublic(activeContext, command)).rejects.toMatchObject({
+    code: "BOOKING_FACTS_REQUIRED",
+  });
+  const prepared = { ...command, extensionData: { fixture: "host-reference" } };
+  await expect(service.createPublic(activeContext, prepared)).rejects.toThrow("host persistence failed");
+  for (const entity of ["ReserbaseBookingSeries", "ReserbaseBooking", "ReserbaseIdempotencyRecord"]) {
+    await expect(dataSource.getRepository(entity).count()).resolves.toBe(0);
+  }
+  expect(await dataSource.query("SELECT * FROM fixture_booking_facts")).toEqual([]);
+  fail = false;
+  const result = await service.createPublic(activeContext, prepared);
+  expect(result.category).toBe("CREATED");
+  await expect(service.createPublic(activeContext, prepared)).resolves.toEqual(result);
+  expect(calls).toBe(4);
+  await expect(service.createPublic(activeContext, {
+    ...prepared, extensionData: { fixture: "changed-reference" },
+  })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+
+  const payload = result.payload as Readonly<{ bookingSeriesId: string; recurrenceIds: readonly string[] }>;
+  const replacement = {
+    bookingSeriesId: payload.bookingSeriesId,
+    selectedRecurrenceId: payload.recurrenceIds[0]!,
+    replacement: { kind: "FIXED_OCCURRENCE" as const, occurrenceId: "occurrence-1" },
+    resourceSelections: [],
+    idempotencyKey: "transactional-replacement-preparation",
+  };
+  await expect(service.editOccurrencePublic(activeContext, replacement)).rejects.toMatchObject({
+    code: "BOOKING_FACTS_REQUIRED",
+  });
+  await expect(service.editOccurrencePublic(activeContext, {
+    ...replacement, extensionData: { fixture: "replacement-reference" },
+  })).resolves.toMatchObject({ category: "VALUE" });
+  expect(await dataSource.query("SELECT * FROM fixture_booking_facts")).toHaveLength(3);
+
+  const whole = {
+    bookingSeriesId: payload.bookingSeriesId,
+    durationMinutes: 60,
+    resourceSelections: [],
+    idempotencyKey: "transactional-whole-preparation",
+  };
+  await expect(service.editWholePublic(activeContext, whole)).rejects.toMatchObject({
+    code: "BOOKING_FACTS_REQUIRED",
+  });
+  await expect(service.editWholePublic(activeContext, {
+    ...whole, extensionData: { fixture: "whole-reference" },
+  })).resolves.toMatchObject({ category: "VALUE" });
+  expect(await dataSource.query("SELECT * FROM fixture_booking_facts")).toHaveLength(5);
+});

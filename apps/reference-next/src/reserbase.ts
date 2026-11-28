@@ -44,6 +44,7 @@ function createReferenceComposition() {
     initializeDataSource: initializeReferenceDataSource,
     checkReadiness: checkReferenceDatabaseReadiness,
     migrationDiagnostics: { dialect: "sqlite", check: checkReferenceMigrationCounts },
+    operationalProbeToken: process.env.RESERBASE_OPERATIONAL_PROBE_TOKEN,
     identityConfiguration: resolveReferenceIdentityConfiguration(),
     credentialProtectionKey: getCredentialProtectionKey(),
     renderer: stage41BrowserRenderer(createNextAuthInteractionRenderer(), browserFixture),

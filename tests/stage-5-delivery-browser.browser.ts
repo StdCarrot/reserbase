@@ -438,7 +438,7 @@ try {
   await usingOwnedProcess(child, async () => {
     await child.waitUntilReady(async (signal) => {
       try {
-        const response = await fetch(`${origin}/api/reserbase/health`, { signal });
+        const response = await fetch(`${origin}/api/reserbase/health/live`, { signal });
         await response.body?.cancel();
         return response.ok;
       } catch {

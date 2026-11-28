@@ -136,7 +136,7 @@ describe("default credentials and sessions", () => {
     });
     const encoded = await hashPassword("correct horse battery staple");
     expect(encoded).toMatch(
-      /^\$argon2id\$v=19\$m=19456,p=1,t=2\$/,
+      /^\$argon2id\$v=19\$m=19456,t=2,p=1\$/,
     );
     await expect(
       verifyPassword(encoded, "correct horse battery staple"),
@@ -191,6 +191,37 @@ describe("default credentials and sessions", () => {
       managementReads,
       rejected,
     );
+  });
+
+  test("authenticates an existing password with the legacy Argon2id parameter order", async () => {
+    const password = "Reserbase continuity fixture";
+    // Generated with argon2 0.45.1 and the Reserbase password parameters.
+    const legacyHash = "$argon2id$v=19$m=19456,p=1,t=2"
+      + "$cmVzZXJiYXNlLXRlc3QwMQ$DTNMPw+HfFOxuxFH+D74Pggc79w1r8AtI6Avj1Xp2vA";
+    const service = createDefaultIdentityService({
+      credentialProtectionKey,
+      dataSource,
+    });
+    const principalId = "principal-1";
+    const credentials = dataSource.getRepository("ReserbasePrincipalCredential");
+    const credential = { principalId, kind: "PASSWORD" };
+    await service.setPassword({ principalId, password });
+    await credentials.update(credential, { secretHash: legacyHash });
+
+    const rateLimitKey = "signin:principal-1:127.0.0.1";
+    await expect(service.verifyPassword({
+      principalId,
+      password,
+      rateLimitKey,
+    })).resolves.toBe(true);
+    await expect(service.verifyPassword({
+      principalId,
+      password: "wrong",
+      rateLimitKey,
+    })).resolves.toBe(false);
+    await expect(credentials.findOneBy(credential)).resolves.toMatchObject({
+      secretHash: legacyHash,
+    });
   });
 
   test("resolves concurrent SQLite sessions and rejects revoked sessions", async () => {
@@ -342,6 +373,55 @@ describe("default credentials and sessions", () => {
       sessionId: issued.sessionId,
     });
   });
+
+  test("resolves the browser session cookie issued by the Next helper", async () => {
+    const adapter = createAuthAdapter({
+      credentialProtectionKey,
+      dataSource,
+      issuer: "https://booking.example.test/api/reserbase/auth",
+      publicClients: [],
+    });
+    const issued = await adapter.identity.issueSession({
+      principalId: "principal-1",
+      source: "PASSWORD",
+      permissionVersion: 0,
+      expiresInSeconds: 300,
+    });
+    await expect(adapter.resolve(new Request(
+      "https://booking.example.test/api/reserbase/v1/me",
+      { headers: { cookie: `__Host-reserbase.session=${issued.token}` } },
+    ))).resolves.toMatchObject({
+      principal: { kind: "principal", principalId: "principal-1" },
+      sessionId: issued.sessionId,
+    });
+  });
+
+  test.each(["Bearer", "bearer invalid-token", "Bearer invalid.access.token"])(
+    "requires an explicit bearer credential to authenticate on its own (%s)",
+    async (authorization) => {
+      const adapter = createAuthAdapter({
+        credentialProtectionKey,
+        dataSource,
+        issuer: "https://booking.example.test/api/reserbase/auth",
+        publicClients: [],
+      });
+      const issued = await adapter.identity.issueSession({
+        principalId: "principal-1",
+        source: "PASSWORD",
+        permissionVersion: 0,
+        expiresInSeconds: 300,
+      });
+      await expect(adapter.resolve(new Request(
+        "https://booking.example.test/api/reserbase/v1/me",
+        {
+          headers: { authorization, cookie: `__Host-reserbase_session=${issued.token}` },
+        },
+      ))).resolves.toEqual({
+        principal: { kind: "anonymous" },
+        permissions: [],
+      });
+    },
+  );
 
   test("returns safe user, session, and multi-factor administration metadata", async () => {
     const service = createDefaultIdentityService({

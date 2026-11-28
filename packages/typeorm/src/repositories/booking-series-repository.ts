@@ -76,6 +76,12 @@ import {
 export interface TypeOrmBookingSeriesRepository extends BookingSeriesRepository {}
 
 export type TypeOrmBookingSeriesRepositoryOptions = Readonly<{
+  prepareReplacements?(
+    bookings: readonly Booking[],
+  ): Promise<readonly (Readonly<{
+    externalIdentifiers: Readonly<Record<string, string>>;
+    persist(bookingId: string): Promise<void>;
+  }> | undefined)[]>;
   createPreflights?: readonly Readonly<{
     bookingId: string;
     preflight: ConfiguredAllocationPreflight;
@@ -927,14 +933,19 @@ export function createTypeOrmBookingSeriesRepository(
       );
       let persistedReplacement: Booking | null = null;
       if (input.replacement !== null) {
+        const [extension] = await options.prepareReplacements?.([current]) ?? [];
         [persistedReplacement] = await transitions.replaceHistory(
           context,
           [{
             changedInstant,
             currentBookingId: current.bookingId,
             replacement: input.replacement,
+            externalIdentifiers: extension?.externalIdentifiers,
           }],
         );
+        if (persistedReplacement !== null) {
+          await extension?.persist(persistedReplacement.bookingId);
+        }
       } else {
         await transitions.apply(context, cancelBooking(current, {
           cancelledByPrincipalId: identity.principalId,
@@ -1164,6 +1175,9 @@ export function createTypeOrmBookingSeriesRepository(
         authorityBookings,
         replacementResourceIds(input.replacements),
       );
+      const extensions = currentBookings.length === 0
+        ? undefined
+        : await options.prepareReplacements?.(currentBookings);
       const persisted = currentBookings.length === 0
         ? Object.freeze([])
         : await transitions.replaceHistory(
@@ -1172,8 +1186,12 @@ export function createTypeOrmBookingSeriesRepository(
               changedInstant,
               currentBookingId: current.bookingId,
               replacement: input.replacements[index]!,
+              externalIdentifiers: extensions?.[index]?.externalIdentifiers,
             })),
           );
+      for (const [index, replacement] of input.replacements.entries()) {
+        await extensions?.[index]?.persist(replacement.bookingId);
+      }
       const update = await activeManager.getRepository(bookingSeriesEntityName)
         .update({
           organizationId: identity.organizationId,

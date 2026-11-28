@@ -252,6 +252,7 @@ function server(registry: ReturnType<typeof runtimeFixture>["registry"]) {
     },
     dataSource: { isInitialized: true },
     extensionRegistry: registry,
+    operationalProbeAccess: "public",
     rateLimit: {
       limit: 100,
       windowSeconds: 60,

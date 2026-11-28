@@ -25,6 +25,7 @@ import {
   type NextReserbaseInstance,
 } from "@reserbase/next";
 import {
+  createOperationalProbeBearerAccess,
   createPublicMountPaths,
   createReserbaseServer,
   type AuthInteractionRenderer,
@@ -97,6 +98,7 @@ export interface ReferenceReserbaseConfig {
   readonly initializeDataSource: () => Promise<DataSource>;
   readonly checkReadiness: ReserbaseConfig["readinessProbe"]["check"];
   readonly migrationDiagnostics?: ReserbaseServerConfig<DataSource>["migrationDiagnostics"];
+  readonly operationalProbeToken?: string;
   readonly identityConfiguration: ReturnType<typeof resolveReferenceIdentityConfiguration>;
   readonly credentialProtectionKey: Uint8Array;
   readonly extensionRegistry?: ExtensionRegistry;
@@ -354,6 +356,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
       allowedOrigins: [identityConfiguration.publicOrigin],
     },
     publicMountPaths,
+    operationalProbeAccess: createOperationalProbeBearerAccess(config.operationalProbeToken),
     decorateResponse(response) {
       response.headers.set(
         "x-reserbase-reference-composition",
@@ -375,7 +378,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     },
   });
   const initialNext = createNextReserbase({ server, requestContext: config.requestContext });
-  const next = config.requestContext === undefined ? initialNext : Object.freeze({
+  const next = Object.freeze({
     ...initialNext,
     GET: normalizeOrigin(initialNext.GET),
     POST: normalizeOrigin(initialNext.POST),

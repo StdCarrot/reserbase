@@ -34,7 +34,7 @@
   "devDependencies": {
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
-    "happy-dom": "20.11.1",
+    "happy-dom": "21.0.4",
     "react": "catalog:",
     "react-dom": "catalog:"
   }

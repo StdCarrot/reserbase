@@ -296,7 +296,7 @@ test("uses an isolated Node 22-compatible root test toolchain", async () => {
 
   expect(rootManifest.packageManager).toBe("pnpm@10.34.5");
   expect(rootManifest.devDependencies?.vite).toBe("catalog:");
-  expect(viteManifest.version).toBe("6.4.3");
+  expect(viteManifest.version).toBe("6.4.5");
   expect(viteManifest.engines?.node).toContain(">=22.0.0");
   const configModule = await import(pathToFileURL(
     resolve(repositoryRoot, "vitest.config.ts"),
@@ -392,7 +392,7 @@ test("keeps Next.js and React as host peers of the Next adapter", async () => {
     expect(host?.dependencies?.[dependencyName]).toBe("catalog:");
   }
 
-  expect(adapter?.peerDependencies?.next).toBe("^16.2.0");
+  expect(adapter?.peerDependencies?.next).toBe("^16.4.5");
   expect(adapter?.peerDependencies?.react).toBe("^19.2.0");
   expect(adapter?.peerDependencies?.["react-dom"]).toBe("^19.2.0");
 });

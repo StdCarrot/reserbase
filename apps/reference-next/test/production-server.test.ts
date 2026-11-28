@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -45,6 +46,12 @@ import {
   calendarInstant,
   createReferenceBookingTestWindow,
 } from "./support/booking-test-window.js";
+
+const probeHeaders = vi.hoisted(() => {
+  const token = "reference-test-probe-fixture-token-only";
+  vi.stubEnv("RESERBASE_OPERATIONAL_PROBE_TOKEN", token);
+  return { authorization: `Bearer ${token}` };
+});
 
 function createProxyEvent(): NextFetchEvent {
   return Object.freeze({
@@ -217,6 +224,7 @@ async function startProductionServer(
       throw new Error("Next.js listening origin did not match its reservation.");
     }
     const readiness = await fetch(`${origin}/api/reserbase/health`, {
+      headers: probeHeaders,
       signal: AbortSignal.timeout(10_000),
     });
     if (!readiness.ok) {
@@ -335,17 +343,12 @@ async function seedStage4ProtocolDatabase(
       credentialProtectionKey,
       dataSource,
     });
-    const session = await identity.issueSession({
-      expiresInSeconds: 300,
-      organizationId,
-      permissionVersion: 0,
-      principalId,
-      source: "PASSWORD",
-    });
+    const password = `Calendar-User!${randomBytes(24).toString("base64url")}`;
+    await identity.setPassword({ principalId, password });
     return Object.freeze({
       organizationId,
       principalId,
-      sessionToken: session.token,
+      password,
     });
   } finally {
     await dataSource.destroy();
@@ -402,14 +405,18 @@ describe("reference host composition", () => {
       .mockRejectedValueOnce(new Error("expected initialization failure"));
 
     try {
-      await expect(referenceNextReserbase.GET(new Request(
+      const unavailable = await referenceNextReserbase.GET(new Request(
         "https://example.test/api/reserbase/health?attempt=failed",
-      ))).rejects.toThrow("expected initialization failure");
+        { headers: probeHeaders },
+      ));
+      expect(unavailable.status).toBe(503);
+      expect(await unavailable.text()).not.toContain("expected initialization failure");
       expect(referenceDataSource.isInitialized).toBe(false);
 
       const requestPairs = Array.from({ length: 24 }, (_, index) => [
         referenceNextReserbase.GET(new Request(
           `https://example.test/api/reserbase/health?request=${index}`,
+          { headers: probeHeaders },
         )),
         referenceProxy(
           new NextRequest(`https://example.test/reserbase/dav?request=${index}`, {
@@ -578,6 +585,7 @@ describe("production Next.js server", () => {
           signal: AbortSignal.timeout(10_000),
         }),
         fetch(`${production.origin}/api/reserbase/health`, {
+          headers: probeHeaders,
           signal: AbortSignal.timeout(10_000),
         }),
         fetch(`${production.origin}/api/reserbase/auth/exchange`, {
@@ -671,17 +679,41 @@ describe("production Next.js server", () => {
         RESERBASE_DATABASE_PATH: databasePath,
       });
       await usingOwnedProcess(production.child, async () => {
+        const signInUrl = `${production.origin}/api/reserbase/auth/interactions/sign-in`;
+        const view = await fetch(signInUrl);
+        expect(view.status).toBe(200);
+        const formCookie = view.headers.getSetCookie()
+          .find((value) => value.startsWith("__Host-reserbase_csrf="))
+          ?.split(";", 1)[0];
+        if (formCookie === undefined) throw new Error("Missing sign-in form proof.");
+        await view.body?.cancel();
+        const signIn = await fetch(signInUrl, {
+          method: "POST",
+          redirect: "manual",
+          headers: { cookie: formCookie, origin: production.origin },
+          body: new URLSearchParams({
+            csrfToken: formCookie.slice(formCookie.indexOf("=") + 1),
+            organizationId: credentials.organizationId,
+            password: credentials.password,
+            principalId: credentials.principalId,
+          }),
+        });
+        expect(signIn.status).toBe(303);
+        const sessionCookies = signIn.headers.getSetCookie().map((value) => value.split(";", 1)[0]!);
+        const proof = sessionCookies.find((value) => value.startsWith("__Host-reserbase.csrf="));
+        if (proof === undefined) throw new Error("Missing REST mutation proof.");
+        const csrfToken = proof.slice(proof.indexOf("=") + 1);
+        await signIn.body?.cancel();
         const authenticatedFetch = async (
           input: string | URL | Request,
           init?: RequestInit,
         ) => {
           const request = new Request(input, init);
-          return fetch(new Request(request, {
-            headers: new Headers([
-              ...request.headers,
-              ["cookie", `reserbase_session=${credentials.sessionToken}`],
-            ]),
-          }));
+          const headers = new Headers(request.headers);
+          headers.set("cookie", sessionCookies.join("; "));
+          headers.set("origin", production.origin);
+          headers.set("x-csrf-token", csrfToken);
+          return fetch(new Request(request, { headers }));
         };
         const client = createAdminPublicClient({
           apiBaseUrl: `${production.origin}/api/reserbase/v1`,

@@ -1,3 +1,4 @@
+import { readBoundedRequestBody, RequestBodyError } from "@reserbase/core";
 import { randomUUID } from "node:crypto";
 
 import { BOOKING_EXTENSION_NAMESPACE_PATTERN } from "../operations/commands/booking-command.js";
@@ -148,26 +149,14 @@ export async function readJsonObject(
   bodyRequired: boolean,
   fieldSchemas?: Readonly<Record<string, PublicJsonSchema>>,
 ) {
-  const declaredLength = request.headers.get("content-length");
-  if (
-    declaredLength !== null
-    && /^\d+$/.test(declaredLength)
-    && Number(declaredLength) > MAX_PUBLIC_REQUEST_BODY_BYTES
-  ) {
-    throw new HttpBoundaryError(
-      "REQUEST_BODY_TOO_LARGE",
-      "The request body exceeds the public limit.",
-      413,
-    );
-  }
-
-  const source = new Uint8Array(await request.arrayBuffer());
-  if (source.byteLength > MAX_PUBLIC_REQUEST_BODY_BYTES) {
-    throw new HttpBoundaryError(
-      "REQUEST_BODY_TOO_LARGE",
-      "The request body exceeds the public limit.",
-      413,
-    );
+  let source: Uint8Array;
+  try {
+    source = await readBoundedRequestBody(request, MAX_PUBLIC_REQUEST_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof RequestBodyError) {
+      throw new HttpBoundaryError(error.code, error.message, error.status);
+    }
+    throw error;
   }
   if (source.byteLength === 0) {
     if (bodyRequired) throw new TypeError("The request body is required.");

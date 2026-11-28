@@ -378,14 +378,16 @@ const definitions = [
     bodyKeys: [
       "serviceOfferingId", "firstLocalDate", "localStartTime", "durationMinutes",
       "timeZone", "recurrence", "exclusionRecurrenceIds", "occurrenceIds",
-      "partySize", "participantIds", "resourceSelections",
+      "partySize", "participantIds", "resourceSelections", "extensionData",
     ],
+    optionalBodyKeys: ["extensionData"],
   }),
   route({
     operationId: "bookingSeries.editOccurrence", method: "POST",
     path: "/booking-series/:bookingSeriesId/occurrence", adapter: "SERIES_OCCURRENCE",
     bodyRequired: true,
-    bodyKeys: ["selectedRecurrenceId", "replacement", "resourceSelections"],
+    bodyKeys: ["selectedRecurrenceId", "replacement", "resourceSelections", "extensionData"],
+    optionalBodyKeys: ["extensionData"],
   }),
   route({
     operationId: "bookingSeries.splitForward", method: "POST",
@@ -395,7 +397,8 @@ const definitions = [
   route({
     operationId: "bookingSeries.editWhole", method: "POST",
     path: "/booking-series/:bookingSeriesId/whole", adapter: "SERIES_WHOLE",
-    bodyRequired: true, bodyKeys: ["durationMinutes", "resourceSelections"],
+    bodyRequired: true, bodyKeys: ["durationMinutes", "resourceSelections", "extensionData"],
+    optionalBodyKeys: ["extensionData"],
   }),
   directRoute("waitlist.join", "POST", "/waitlist", [
     "target", "quantity", "promotionPolicy",

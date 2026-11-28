@@ -25,7 +25,7 @@ const host = await startProductionHost({
       [
         "const http=require('node:http')",
         "const server=http.createServer((request,response)=>{",
-        "if(request.url==='/api/reserbase/health'){response.writeHead(200);response.end('ok');return}",
+        "if(request.url==='/api/reserbase/health/live'){response.writeHead(200);response.end('ok');return}",
         "response.writeHead(404);response.end()})",
         "server.listen(Number(process.env.PORT),'127.0.0.1')",
         "process.on('SIGTERM',()=>{})",

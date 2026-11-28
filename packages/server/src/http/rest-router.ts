@@ -1,5 +1,5 @@
 import { markDiagnosticOperation, recordDiagnosticError } from "../diagnostics/request.js";
-import type { ReserbaseInstance, ReserbaseRequestContext } from "@reserbase/core";
+import { acceptsBrowserMutation, type ReserbaseInstance, type ReserbaseRequestContext } from "@reserbase/core";
 
 import type {
   AuthorizedCoreOperationServices,
@@ -392,6 +392,13 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
           markDiagnosticOperation("extension");
         } else if (selected !== undefined) {
           markDiagnosticOperation(selected.route.definition.operationId);
+        }
+        if (!acceptsBrowserMutation(request)) {
+          throw new HttpBoundaryError(
+            "CSRF_VALIDATION_FAILED",
+            "The cookie-authenticated mutation failed origin or CSRF validation.",
+            403,
+          );
         }
         requireJsonResponseAccepted(request);
         const context = await config.core.resolveRequestContext(request);

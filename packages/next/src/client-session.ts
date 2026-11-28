@@ -1,3 +1,5 @@
+import { BROWSER_SESSION_COOKIE_NAMES } from "@reserbase/core";
+
 const COOKIE_VALUE = /^[\x21-\x2B\x2D-\x3A\x3C-\x7E]{1,4096}$/;
 const CAPABILITY = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 
@@ -94,7 +96,7 @@ export function createSessionCookie(
     throw new TypeError("Session cookie input is invalid.");
   }
   return [
-    `__Host-reserbase.session=${value}`,
+    `${BROWSER_SESSION_COOKIE_NAMES[1]}=${value}`,
     "Path=/",
     ...(options.maxAgeSeconds === undefined
       ? []

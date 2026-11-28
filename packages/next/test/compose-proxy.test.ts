@@ -50,6 +50,7 @@ function createServerInstance() {
   return createReserbaseServer({
     core: createReserbase(coreConfig),
     dataSource: { isInitialized: false },
+    operationalProbeAccess: "public",
   });
 }
 
@@ -187,14 +188,9 @@ describe("root Proxy composition", () => {
 
     expect(next.server).toBe(server);
     expect(response).toBeInstanceOf(Response);
-    expect(response?.status).toBe(207);
-    expect(response?.headers.get("content-type")).toBe(
-      "application/xml; charset=utf-8",
-    );
-    await expect(response?.text()).resolves.toBe(
-      '<?xml version="1.0" encoding="utf-8"?>\n'
-        + '<D:multistatus xmlns:D="DAV:"/>',
-    );
+    expect(response?.status).toBe(404);
+    expect(response?.headers.get("cache-control")).toBe("no-store");
+    await expect(response?.text()).resolves.toBe("");
   });
 
   test.each(["REPORT", "MKCOL", "PUT", "DELETE"])(
@@ -217,14 +213,9 @@ describe("root Proxy composition", () => {
       expect(next.server).toBe(server);
       expect(hostRequests).toEqual([]);
       expect(response).toBeInstanceOf(Response);
-      expect(response?.status).toBe(501);
+      expect(response?.status).toBe(404);
       expect(response?.headers.get("cache-control")).toBe("no-store");
-      expect(response?.headers.get("content-type")).toBe(
-        "application/json; charset=utf-8",
-      );
-      await expect(response?.text()).resolves.toBe(
-        '{"code":"DAV_METHOD_NOT_IMPLEMENTED"}',
-      );
+      await expect(response?.text()).resolves.toBe("");
     },
   );
 

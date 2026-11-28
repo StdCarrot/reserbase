@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, lstat, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +16,10 @@ type LambdaProofResult = {
     readonly incrementalCache?: string;
     readonly queue?: string;
     readonly tagCache?: string;
+  };
+  readonly anonymousHealth: {
+    readonly cacheControl: string;
+    readonly statusCode: number;
   };
   readonly firstHealth: {
     readonly body: string;
@@ -69,7 +74,7 @@ const nativeLambdaProof = String.raw`
 const generated = await import(process.argv[1]);
 const generatedConfig = await import(process.argv[2]);
 
-const apiGatewayV2Event = (path, requestId) => ({
+const apiGatewayV2Event = (path, requestId, authorized = false) => ({
   version: "2.0",
   routeKey: "$default",
   rawPath: path,
@@ -78,6 +83,7 @@ const apiGatewayV2Event = (path, requestId) => ({
     host: "reference.execute-api.us-east-1.amazonaws.com",
     "user-agent": "reserbase-lambda-proof",
     "x-forwarded-proto": "https",
+    ...(authorized ? { authorization: "Bearer " + process.env.RESERBASE_OPERATIONAL_PROBE_TOKEN } : {}),
   },
   requestContext: {
     accountId: "000000000000",
@@ -113,13 +119,18 @@ const healthProof = (response) => ({
   statusCode: response.statusCode,
 });
 
-const [firstHealth, secondHealth, page] = await Promise.all([
-  generated.handler(apiGatewayV2Event("/api/reserbase/health", "health-1")),
-  generated.handler(apiGatewayV2Event("/api/reserbase/health", "health-2")),
+const [firstHealth, secondHealth, anonymousHealth, page] = await Promise.all([
+  generated.handler(apiGatewayV2Event("/api/reserbase/health", "health-1", true)),
+  generated.handler(apiGatewayV2Event("/api/reserbase/health", "health-2", true)),
+  generated.handler(apiGatewayV2Event("/api/reserbase/health", "health-anonymous")),
   generated.handler(apiGatewayV2Event("/", "page-1")),
 ]);
 
 process.stdout.write(JSON.stringify({
+  anonymousHealth: {
+    cacheControl: anonymousHealth.headers["cache-control"],
+    statusCode: anonymousHealth.statusCode,
+  },
   cacheOverrides: generatedConfig.default.default.override,
   firstHealth: healthProof(firstHealth),
   page: {
@@ -217,6 +228,7 @@ describe("OpenNext AWS Lambda artifact", () => {
             AWS_EC2_METADATA_DISABLED: "true",
             NEXT_TELEMETRY_DISABLED: "1",
             RESERBASE_DATABASE_PATH: ":memory:",
+            RESERBASE_OPERATIONAL_PROBE_TOKEN: randomBytes(32).toString("base64url"),
           },
           killSignal: "SIGKILL",
           maxBuffer: 2 * 1024 * 1024,
@@ -233,6 +245,8 @@ describe("OpenNext AWS Lambda artifact", () => {
         firstHealth: expect.objectContaining({ statusCode: 200 }),
         stderr: expectedRuntimeDiagnostic,
       });
+      expect(result.anonymousHealth.statusCode).toBe(404);
+      expect(result.anonymousHealth.cacheControl.split(/,\s*/u)).toContain("no-store");
       expect(isolatedArtifacts).toEqual(expect.arrayContaining(
         [...requiredNativeArtifacts],
       ));

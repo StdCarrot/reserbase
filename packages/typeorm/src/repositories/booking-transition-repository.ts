@@ -81,6 +81,7 @@ export type BookingHistoricalReplacementInput = Readonly<{
   changedInstant: string;
   currentBookingId: string;
   replacement: BookingSeriesReplacementInput;
+  externalIdentifiers?: Readonly<Record<string, string>>;
 }>;
 
 type HistoricalReplacementPair = Readonly<{
@@ -829,6 +830,7 @@ function historicalReplacement(
   const replacement = createBooking({
     ...rescheduled,
     bookingId: replacementBookingId,
+    externalIdentifiers: input.externalIdentifiers ?? rescheduled.externalIdentifiers,
     occurrenceId,
     createdInstant: changedInstant,
     updatedInstant: changedInstant,

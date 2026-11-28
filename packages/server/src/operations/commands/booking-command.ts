@@ -329,7 +329,7 @@ export function createPublicBookingCreateCommand(
   ], ["extensionData"]);
   const extensionData = snapshot.extensionData === undefined
     ? undefined
-    : bookingExtensionData(snapshot.extensionData);
+    : createBookingExtensionData(snapshot.extensionData);
   return Object.freeze({
     serviceOfferingId: requireIdentifier(snapshot.serviceOfferingId),
     requestedTime: createPublicRequestedTime(snapshot.requestedTime),
@@ -341,7 +341,7 @@ export function createPublicBookingCreateCommand(
   });
 }
 
-function bookingExtensionData(value: unknown): Readonly<Record<string, JsonCompatibleValue>> {
+export function createBookingExtensionData(value: unknown): Readonly<Record<string, JsonCompatibleValue>> {
   const field = createInheritedValue({ state: "VALUE", value: value as JsonCompatibleValue });
   if (field.state !== "VALUE") return invalid("Public booking extension data", "is invalid");
   const snapshot = field.value;

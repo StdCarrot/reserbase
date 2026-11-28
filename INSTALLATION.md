@@ -1,6 +1,6 @@
 # Install Reserbase in a Next.js application
 
-Use Node.js 22.13.0 or later in the 22.x line, or Node.js 24.11.0 or later. The commands below use pnpm 10.34.5. The Next.js adapter has peers Next.js `^16.2.0`, React `^19.2.0`, and React DOM `^19.2.0`. Select matching Reserbase package versions from the same distribution. The repository [Quick Start](docs/en/quick-start.md) covers working directly from source.
+Use Node.js 22.13.0 or later in the 22.x line, or Node.js 24.11.0 or later. The commands below use pnpm 10.34.5. The Next.js adapter has peers Next.js `^16.4.5`, React `^19.2.0`, and React DOM `^19.2.0`. Select matching Reserbase package versions from the same distribution. The repository [Quick Start](docs/en/quick-start.md) covers working directly from source.
 
 ## Pack the packages
 
@@ -17,7 +17,9 @@ done
 
 ## Configure the host
 
-Install `@reserbase/admin`, `@reserbase/cli`, `@reserbase/core`, `@reserbase/next`, `@reserbase/server`, and `@reserbase/typeorm` as direct dependencies of the host. The generated administration route imports `@reserbase/admin` at build time. Install TypeORM `^1.1.0` and the supported driver for the chosen dialect. Use `pg` `^8.22.0` for PostgreSQL, `mysql2` `^3.22.6` for MySQL, or `better-sqlite3` `^12.11.1` for SQLite.
+Run the installer from the Next.js host root, with its `package.json` and exactly one App Router directory at `app/` or `src/app/`. The installer generates TypeScript files. Install `typescript`, `@types/node`, `@types/react`, and `@types/react-dom` as development dependencies, including in a host otherwise written in JavaScript.
+
+Install `@reserbase/admin`, `@reserbase/cli`, `@reserbase/core`, `@reserbase/next`, `@reserbase/server`, and `@reserbase/typeorm` as direct dependencies of the host. The generated administration route imports `@reserbase/admin` at build time. Install TypeORM `^1.1.0` and the supported driver for the chosen dialect. Use `pg` `^8.22.0` for PostgreSQL, `mysql2` `^3.23.1` for MySQL, or `better-sqlite3` `^12.11.1` for SQLite.
 
 Use `file:` paths for the Reserbase archives in the host's `package.json`, such as `"@reserbase/cli": "file:../packs/reserbase-cli-0.0.0.tgz"`. At the pnpm project root, map the Reserbase package names to the same archive paths in `pnpm.overrides`. Include the transitive packages `@reserbase/auth`, `@reserbase/caldav`, `@reserbase/notifications`, and `@reserbase/payments` so their references also resolve to the local distribution. Keep the host's existing dependencies and overrides.
 
@@ -32,6 +34,8 @@ Before installing on SQLite, allow pnpm to run the native driver build script. M
 ```
 
 If your project uses `allowBuilds` in `pnpm-workspace.yaml`, set `better-sqlite3: true` in that map instead. If the host uses Reserbase password authentication, also allow `argon2` in the same build configuration. Install the platform's native build toolchain if a prebuilt binary is unavailable. Run `pnpm install` from the host root.
+
+The default password adapter uses Argon2 0.45.2. It continues to verify password hashes created with 0.45.1. Deployments upgrading the packages can retain their existing password hashes.
 
 Add `"typeorm"` to `serverExternalPackages` in the host's Next.js configuration. Keep existing entries and other Next.js settings. This lets TypeORM resolve the installed database driver at runtime. In a new `next.config.mjs` the setting is:
 
@@ -51,7 +55,7 @@ pnpm exec reserbase check
 pnpm exec reserbase compatibility
 ```
 
-Set `REVIEW` to the value printed by the preview after reviewing its diff. The CLI creates narrow App Router and Proxy shims and a version 1 `reserbase.config.json`. Preview again after changing inputs. Compose existing routes and Proxy logic where the installer reports a collision. Set the connection environment variable named in the generated or supplied configuration before running `check`. The default server adapter resolves anonymous requests. Supply host identity, operation services, and any configured providers before accepting production traffic.
+Set `REVIEW` to the value printed by the preview after reviewing its diff. The CLI creates narrow App Router and Proxy shims and a version 1 `reserbase.config.json`. Preview again after changing inputs. Compose existing routes and Proxy logic where the installer reports a collision. Export the connection environment variable named in the generated or supplied configuration before running `check`. The check reports package compatibility and missing environment variables. Use the deployed readiness probe to verify connectivity. The default server adapter resolves anonymous requests. Supply host identity, operation services, and any configured providers before accepting production traffic.
 
 For custom mounts, set them in `reserbase.config.json` before previewing the generated route files. The following config uses the default mount paths and a dedicated PostgreSQL schema.
 
@@ -71,6 +75,8 @@ For custom mounts, set them in `reserbase.config.json` before previewing the gen
 }
 ```
 
-Put credentials and connection values in the deployment secret store. Use `requiredEnv` to list any additional required variable names. Keep the browser-facing origin and mount paths consistent across the host, proxy, cookie configuration, and API client.
+Put credentials and connection values in the deployment secret store. Use `requiredEnv` to check for additional required variable names. Keep the browser-facing origin and mount paths consistent across the host, proxy, cookie configuration, and API client. The generated Next.js shim uses the adapter defaults. A host with custom session or CSRF names must supply matching `requestContext` settings when composing its Next.js adapter. [Cookie mutation contract](docs/en/booking-host.md#mount-the-routes).
 
-Review and [apply migrations](MIGRATIONS.md) on the target database before starting traffic. Build and start the host with its production Next.js commands, then verify [readiness and migration state](OPERATIONS.md). For the three-operation customer API, see the [embedded booking host](docs/en/booking-host.md). See the [example catalog](docs/en/examples.md) for reference compositions.
+Review and [apply migrations](MIGRATIONS.md) on the target database before starting traffic. Set `RESERBASE_OPERATIONAL_PROBE_TOKEN` in the deployment secret store for the generated host. Build and start the host with its production Next.js commands, then verify [readiness and migration state](OPERATIONS.md#health-and-migration-checks) with the probe credential. For the three-operation customer API, see the [embedded booking host](docs/en/booking-host.md). See the [example catalog](docs/en/examples.md) for reference compositions.
+
+An existing generated shim can keep its host routes and add probe access through the host adapter. In the object returned from `createServerConfig`, add `operationalProbeAccess: createOperationalProbeBearerAccess(process.env.RESERBASE_OPERATIONAL_PROBE_TOKEN)` and import the helper from `@reserbase/server`. The installer preserves an existing managed shim, so upgrading the packages alone does not add this configuration.

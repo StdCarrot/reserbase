@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -17,8 +17,8 @@ const engine = "^22.13.0 || >=24.11.0";
 const peers = {
   admin: { react: "^19.2.0", "react-dom": "^19.2.0" },
   auth: { typeorm: "^1.1.0" },
-  next: { next: "^16.2.0", react: "^19.2.0", "react-dom": "^19.2.0" },
-  typeorm: { "better-sqlite3": "^12.11.1", mysql2: "^3.22.6", pg: "^8.22.0", typeorm: "^1.1.0" },
+  next: { next: "^16.4.5", react: "^19.2.0", "react-dom": "^19.2.0" },
+  typeorm: { "better-sqlite3": "^12.11.1", mysql2: "^3.23.1", pg: "^8.22.0", typeorm: "^1.1.0" },
 };
 
 function command(file, args, cwd = root, env = process.env) {
@@ -140,7 +140,8 @@ async function runConsumer(scratch, tarballs) {
   const nextConfig = 'export default { poweredByHeader: false, serverExternalPackages: ["typeorm"] };\n';
   await write("next.config.mjs", nextConfig);
   const env = { ...process.env, CI: "1", NEXT_TELEMETRY_DISABLED: "1",
-    RESERBASE_DATABASE_PATH: join(host, "consumer.sqlite") };
+    RESERBASE_DATABASE_PATH: join(host, "consumer.sqlite"),
+    RESERBASE_OPERATIONAL_PROBE_TOKEN: randomBytes(32).toString("base64url") };
   command("pnpm", ["install", "--prefer-offline", "--no-frozen-lockfile"], host, env);
   const lock = await readFile(join(host, "pnpm-lock.yaml"), "utf8");
   for (const [name, dependency] of Object.entries(packed)) {
@@ -223,9 +224,15 @@ async function verifyPackedHttp(host, env, migrations) {
       const sdk = createReserbaseClient({ baseUrl: process.argv[1] + "/api/reserbase/v1" });
       const signal = AbortSignal.timeout(10_000);
       assert.equal((await sdk.diagnosticsLiveness({ signal })).status, 200);
-      assert.equal((await sdk.diagnosticsReadiness({ signal })).status, 200);
+      for (const path of ["readiness", "migrations"]) {
+        const response = await fetch(process.argv[1] + "/api/reserbase/v1/" + path, { signal });
+        assert.equal(response.status, 404);
+        assert.equal(response.headers.get("cache-control"), "no-store");
+      }
+      const headers = { authorization: "Bearer " + process.env.RESERBASE_OPERATIONAL_PROBE_TOKEN };
+      assert.equal((await sdk.diagnosticsReadiness({ headers, signal })).status, 200);
       assert.equal((await fetch(process.argv[1], { signal })).headers.has("x-powered-by"), false);
-      const result = await sdk.diagnosticsMigrations({ signal });
+      const result = await sdk.diagnosticsMigrations({ headers, signal });
       assert.equal(result.status, 200);
       assert.equal(result.body.applied, ${migrations});
       assert.equal(result.body.pending, 0);

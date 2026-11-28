@@ -12,6 +12,7 @@ import {
   requireIdentifier,
   requireTrustedOrganizationId,
   startBooking,
+  type Booking,
   type BookingCommandSourceSnapshot,
   type BookingSeriesPlan,
   type BookingSeriesReplacementInput,
@@ -34,14 +35,17 @@ import {
   type TypeOrmBookingSeriesRepository,
   type TypeOrmBookingSeriesRepositoryOptions,
 } from "@reserbase/typeorm";
-import type { DataSource, EntityManager } from "typeorm";
+import { In, type DataSource, type EntityManager } from "typeorm";
 
 import { createAuditService } from "../audit/audit-service.js";
 import {
+  preparePublicBookingExtension,
   preparePublicBookingStartInput,
   preparePublicOperationalAllocations,
+  type PublicBookingCreationPreparation,
 } from "./booking-service.js";
 import { createIdempotencyService } from "../idempotency/idempotency-service.js";
+import { tenantRecordNotFound } from "../operations/operation-service-support.js";
 import {
   createPublicBookingSeriesCreateCommand,
   createPublicBookingSeriesForwardSplitCommand,
@@ -145,6 +149,7 @@ type MutationPlan = Readonly<{
 
 interface StoredSeriesBookingRow {
   readonly bookingId: string;
+  readonly status: string;
   readonly serviceOfferingId: string;
   readonly occurrenceId: string | null;
   readonly recurrenceId: string | null;
@@ -471,6 +476,7 @@ export function createBookingSeriesService(config: Readonly<{
   transactionProbe?: BookingSeriesTransactionProbe;
   calendarBasePath?: string;
   expiredHoldActorPrincipalId?: string;
+  preparePublicCreation?: PublicBookingCreationPreparation;
 }>): BookingSeriesService {
   if (
     typeof config !== "object"
@@ -478,6 +484,10 @@ export function createBookingSeriesService(config: Readonly<{
     || typeof config.dataSource !== "object"
     || config.dataSource === null
     || !config.dataSource.isInitialized
+    || (
+      config.preparePublicCreation !== undefined
+      && typeof config.preparePublicCreation !== "function"
+    )
     || (
       config.transactionProbe !== undefined
       && typeof config.transactionProbe !== "function"
@@ -488,6 +498,7 @@ export function createBookingSeriesService(config: Readonly<{
   const dataSource = config.dataSource;
   const retryOptions = config.retryOptions ?? {};
   const transactionProbe = config.transactionProbe;
+  const prepare = config.preparePublicCreation;
   const expiredHoldActorPrincipalId = config.expiredHoldActorPrincipalId === undefined
     ? undefined
     : requireIdentifier(config.expiredHoldActorPrincipalId);
@@ -513,6 +524,41 @@ export function createBookingSeriesService(config: Readonly<{
     });
   }
 
+  function replacementPreparation(
+    context: TrustedOrganizationContext,
+    extensionData: PublicBookingSeriesCreateCommand["extensionData"],
+    occurrenceId?: string,
+  ): MutationPlan["prepareRepositoryOptions"] {
+    if (prepare === undefined && extensionData === undefined && occurrenceId === undefined) {
+      return undefined;
+    }
+    return async (manager) => ({
+      async prepareReplacements(bookings: readonly Booking[]) {
+        const extensions = [];
+        const sourceRepository = createTypeOrmBookingCommandSourceRepository(dataSource, manager);
+        const scope = createOrganizationOperationScope(context);
+        for (const booking of bookings) {
+          const source = await sourceRepository.load(scope, {
+            serviceOfferingId: booking.serviceOfferingId,
+            occurrenceId: occurrenceId ?? null,
+            requestedResourceIds: [],
+          }, "existing-booking");
+          extensions.push(await preparePublicBookingExtension({
+            prepare,
+            context,
+            manager,
+            offering: source.offering,
+            extensionData,
+            series: { memberCount: bookings.length, replacesBookingId: booking.bookingId },
+          }));
+          if (source.occurrence?.capacityState === "FINITE" && occurrenceId !== booking.occurrenceId) {
+            await expireTargetHolds(manager, context, source, source.occurrence.occurrenceId);
+          }
+        }
+        return extensions;
+      },
+    });
+  }
 
   const mutate = async (
     context: TrustedOrganizationContext,
@@ -618,6 +664,7 @@ export function createBookingSeriesService(config: Readonly<{
       let prepared: Readonly<{
         series: BookingSeriesPlan;
         bookings: readonly BookingStartInput[];
+        extensions: readonly Awaited<ReturnType<PublicBookingCreationPreparation>>[];
       }> | undefined;
       return mutate(context, {
         action: "booking_series.created",
@@ -667,8 +714,9 @@ export function createBookingSeriesService(config: Readonly<{
             );
           }
           const finiteOccurrenceIds = new Set<string>();
-          const bookings = Object.freeze(await Promise.all(
-            series.occurrences.map(async (occurrence, index) => {
+          const bookings: BookingStartInput[] = [];
+          const extensions = [];
+          for (const [index, occurrence] of series.occurrences.entries()) {
             const commandSource = fixedOccurrence
               ? Object.freeze({
                   ...await sourceRepository.load(scope, {
@@ -724,16 +772,26 @@ export function createBookingSeriesService(config: Readonly<{
               commandSource,
               randomUUID(),
             );
-            return Object.freeze({
+            const extension = await preparePublicBookingExtension({
+              prepare,
+              context,
+              manager,
+              offering: commandSource.offering,
+              extensionData: input.extensionData,
+              series: { memberCount: series.occurrences.length },
+            });
+            bookings.push(Object.freeze({
               ...base,
+              externalIdentifiers: extension?.externalIdentifiers ?? base.externalIdentifiers,
               bookingSeriesId,
               recurrenceId: occurrence.recurrenceId,
-            });
-          })));
+            }));
+            extensions.push(extension);
+          }
           for (const occurrenceId of [...finiteOccurrenceIds].sort()) {
             await expireTargetHolds(manager, context, source, occurrenceId);
           }
-          prepared = Object.freeze({ series, bookings });
+          prepared = Object.freeze({ series, bookings, extensions });
           return prepareTypeOrmBookingSeriesCreate(
             dataSource,
             manager,
@@ -741,14 +799,15 @@ export function createBookingSeriesService(config: Readonly<{
             bookings,
           );
         },
-        run(repository) {
+        async run(repository) {
           if (prepared === undefined) {
             throw new TypeError("Booking series command source was not prepared.");
           }
-          return repository.create(context, {
-            series: prepared.series,
-            bookings: prepared.bookings,
-          });
+          const result = await repository.create(context, prepared);
+          for (const [index, extension] of prepared.extensions.entries()) {
+            await extension?.persist(prepared.bookings[index]!.bookingId);
+          }
+          return result;
         },
       });
     },
@@ -770,6 +829,11 @@ export function createBookingSeriesService(config: Readonly<{
           overrideId,
           recurrenceId: input.selectedRecurrenceId,
         },
+        prepareRepositoryOptions: replacementPreparation(
+          context,
+          input.extensionData,
+          input.replacement?.kind === "FIXED_OCCURRENCE" ? input.replacement.occurrenceId : undefined,
+        ),
         async run(repository, manager) {
           const current = await manager.getRepository<StoredSeriesBookingRow>(
             "ReserbaseBooking",
@@ -777,6 +841,7 @@ export function createBookingSeriesService(config: Readonly<{
             organizationId,
             bookingSeriesId: input.bookingSeriesId,
             recurrenceId: input.selectedRecurrenceId,
+            status: In(["HOLD", "PENDING", "CONFIRMED"]),
           } as never);
           if (current === null) {
             throw new TypeError("Booking series occurrence was not found.");
@@ -823,12 +888,6 @@ export function createBookingSeriesService(config: Readonly<{
                 timeZone,
               ),
             });
-            if (
-              source.occurrence?.capacityState === "FINITE"
-              && source.occurrence.occurrenceId !== current.occurrenceId
-            ) {
-              await expireTargetHolds(manager, context, source, source.occurrence.occurrenceId);
-            }
           }
           return repository.recordOccurrenceOverride(context, {
             bookingSeriesId: input.bookingSeriesId,
@@ -878,12 +937,17 @@ export function createBookingSeriesService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         operation: "bookingSeries.editWhole",
         requestValue: input,
+        prepareRepositoryOptions: replacementPreparation(context, input.extensionData),
         async run(repository, manager) {
           const rows = await manager.getRepository<StoredSeriesBookingRow>(
             "ReserbaseBooking",
           ).find({
-            where: { organizationId, bookingSeriesId: input.bookingSeriesId } as never,
-            order: { recurrenceId: "ASC" } as never,
+            where: {
+              organizationId,
+              bookingSeriesId: input.bookingSeriesId,
+              status: In(["HOLD", "PENDING", "CONFIRMED"]),
+            } as never,
+            order: { recurrenceId: "ASC", bookingId: "ASC" } as never,
           });
           if (rows.length === 0) {
             throw new TypeError("Booking series was not found.");
@@ -937,6 +1001,8 @@ export function createBookingSeriesService(config: Readonly<{
         input.series,
         input.bookings,
       );
+      let bookings = authenticated.bookings;
+      let extensions: readonly Awaited<ReturnType<PublicBookingCreationPreparation>>[] = [];
       return mutate(context, {
         action: "booking_series.created",
         auditEntryId: input.auditEntryId,
@@ -945,19 +1011,55 @@ export function createBookingSeriesService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         operation: "bookingSeries.create",
         requestValue: { requestFingerprint: authenticated.requestFingerprint },
-        prepareRepositoryOptions(manager) {
-          return prepareTypeOrmBookingSeriesCreate(
-            dataSource,
-            manager,
-            organizationId,
-            authenticated.bookings,
-          );
+        async prepareRepositoryOptions(manager) {
+          if (prepare !== undefined) {
+            const { series } = authenticated;
+            if (context.principal.kind !== "principal"
+              || series.organizationId !== organizationId
+              || series.createdByPrincipalId !== context.principal.principalId
+              || bookings.some((booking) => (
+                booking.organizationId !== series.organizationId
+                || booking.createdByPrincipalId !== series.createdByPrincipalId
+                || booking.serviceOfferingId !== series.serviceOfferingId
+                || booking.scopeNodeId !== series.scopeNodeId
+                || booking.bookingSeriesId !== series.bookingSeriesId
+              ))) {
+              throw tenantRecordNotFound();
+            }
+            const source = await createTypeOrmBookingCommandSourceRepository(dataSource, manager)
+              .load(createOrganizationOperationScope(context), {
+                serviceOfferingId: authenticated.series.serviceOfferingId,
+                occurrenceId: null,
+                requestedResourceIds: [],
+              });
+            const preparedExtensions = [];
+            const preparedBookings = [];
+            for (const booking of authenticated.bookings) {
+              const extension = await preparePublicBookingExtension({
+                prepare,
+                context,
+                manager,
+                offering: source.offering,
+                extensionData: undefined,
+                series: { memberCount: authenticated.bookings.length },
+              });
+              preparedExtensions.push(extension);
+              preparedBookings.push({
+                ...booking,
+                externalIdentifiers: extension?.externalIdentifiers ?? booking.externalIdentifiers,
+              });
+            }
+            bookings = preparedBookings;
+            extensions = preparedExtensions;
+          }
+          return prepareTypeOrmBookingSeriesCreate(dataSource, manager, organizationId, bookings);
         },
-        run(repository) {
-          return repository.create(context, {
-            series: authenticated.series,
-            bookings: authenticated.bookings,
-          });
+        async run(repository) {
+          const result = await repository.create(context, { series: authenticated.series, bookings });
+          for (const [index, extension] of extensions.entries()) {
+            await extension?.persist(bookings[index]!.bookingId);
+          }
+          return result;
         },
       });
     },
@@ -980,6 +1082,7 @@ export function createBookingSeriesService(config: Readonly<{
           overrideId: input.overrideId,
           recurrenceId: input.recurrenceId,
         },
+        prepareRepositoryOptions: replacementPreparation(context, undefined),
         run(repository) {
           return repository.recordOccurrenceOverride(context, {
             bookingSeriesId,
@@ -1033,6 +1136,7 @@ export function createBookingSeriesService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         operation: "bookingSeries.editWhole",
         requestValue: { ...input, replacements },
+        prepareRepositoryOptions: replacementPreparation(context, undefined),
         run(repository) {
           return repository.editWhole(context, {
             bookingSeriesId,

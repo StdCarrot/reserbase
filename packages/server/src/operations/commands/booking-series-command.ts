@@ -9,8 +9,10 @@ import {
 } from "@reserbase/core";
 
 import {
+  createBookingExtensionData,
   createPublicRequestedTime,
   createPublicResourceSelections,
+  type PublicBookingCreateCommand,
   type PublicRequestedTime,
   type PublicResourceSelection,
 } from "./booking-command.js";
@@ -29,6 +31,7 @@ export interface PublicSeriesRecurrence {
 }
 
 export interface PublicBookingSeriesCreateCommand {
+  readonly extensionData?: PublicBookingCreateCommand["extensionData"];
   readonly serviceOfferingId: string;
   readonly firstLocalDate: LocalDate;
   readonly localStartTime: LocalTime;
@@ -44,6 +47,7 @@ export interface PublicBookingSeriesCreateCommand {
 }
 
 export interface PublicBookingSeriesOccurrenceEditCommand {
+  readonly extensionData?: PublicBookingCreateCommand["extensionData"];
   readonly bookingSeriesId: string;
   readonly selectedRecurrenceId: string;
   readonly replacement: PublicRequestedTime | null;
@@ -58,6 +62,7 @@ export interface PublicBookingSeriesForwardSplitCommand {
 }
 
 export interface PublicBookingSeriesWholeEditCommand {
+  readonly extensionData?: PublicBookingCreateCommand["extensionData"];
   readonly bookingSeriesId: string;
   readonly durationMinutes: number;
   readonly resourceSelections: readonly PublicResourceSelection[];
@@ -254,7 +259,7 @@ export function createPublicBookingSeriesCreateCommand(
     "participantIds",
     "resourceSelections",
     "idempotencyKey",
-  ]);
+  ], ["extensionData"]);
   const exclusionRecurrenceIds = snapshotArray(
     snapshot.exclusionRecurrenceIds,
     "Public series exclusions",
@@ -269,6 +274,9 @@ export function createPublicBookingSeriesCreateCommand(
     366,
   );
   return Object.freeze({
+    ...(snapshot.extensionData === undefined ? {} : {
+      extensionData: createBookingExtensionData(snapshot.extensionData),
+    }),
     serviceOfferingId: requireIdentifier(snapshot.serviceOfferingId),
     firstLocalDate: requireLocalDate(snapshot.firstLocalDate),
     localStartTime: requireLocalTime(snapshot.localStartTime),
@@ -304,9 +312,16 @@ export function createPublicBookingSeriesOccurrenceEditCommand(
       "resourceSelections",
       "idempotencyKey",
     ],
+    ["extensionData"],
   );
+  if (snapshot.replacement === null && snapshot.extensionData !== undefined) {
+    return invalid("Public booking-series occurrence edit command", "cannot include extension data for an exclusion");
+  }
   return Object.freeze({
     bookingSeriesId: requireIdentifier(snapshot.bookingSeriesId),
+    ...(snapshot.extensionData === undefined ? {} : {
+      extensionData: createBookingExtensionData(snapshot.extensionData),
+    }),
     selectedRecurrenceId: recurrenceIdentifier(snapshot.selectedRecurrenceId),
     replacement: snapshot.replacement === null
       ? null
@@ -338,8 +353,12 @@ export function createPublicBookingSeriesWholeEditCommand(
     value,
     "Public booking-series whole edit command",
     ["bookingSeriesId", "durationMinutes", "resourceSelections", "idempotencyKey"],
+    ["extensionData"],
   );
   return Object.freeze({
+    ...(snapshot.extensionData === undefined ? {} : {
+      extensionData: createBookingExtensionData(snapshot.extensionData),
+    }),
     bookingSeriesId: requireIdentifier(snapshot.bookingSeriesId),
     durationMinutes: positiveSafeInteger(
       snapshot.durationMinutes,

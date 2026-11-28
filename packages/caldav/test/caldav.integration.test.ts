@@ -114,6 +114,42 @@ describe("booking CalDAV service", () => {
     expect(rateLimit).toHaveBeenCalledTimes(3);
   });
 
+  test("consumes a streamed calendar object before locking it", async () => {
+    const backing = createMemoryCalendarStore();
+    const withObjectLock = vi.fn(backing.withObjectLock);
+    const { bookings, router: dav } = router({
+      store: { ...backing, withObjectLock },
+    });
+    let supply!: ReadableStreamDefaultController<Uint8Array>;
+    let reading!: () => void;
+    const readingStarted = new Promise<void>((resolve) => { reading = resolve; });
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        supply = controller;
+      },
+      pull: reading,
+    }, { highWaterMark: 0 });
+    const init = {
+      method: "PUT",
+      duplex: "half",
+      headers: { "content-type": "text/calendar", "if-none-match": "*" },
+      body,
+    };
+    const response = dav.handle(request(
+      `${basePath}/calendars/principal-1/bookings/streamed.ics`,
+      init,
+    ));
+
+    await readingStarted;
+    expect(withObjectLock).not.toHaveBeenCalled();
+    supply.enqueue(new TextEncoder().encode(calendarObject));
+    supply.close();
+
+    await expect(response).resolves.toMatchObject({ status: 201 });
+    expect(withObjectLock).toHaveBeenCalledOnce();
+    expect(bookings.create).toHaveBeenCalledOnce();
+  });
+
   test("maps create, update, and delete to the shared booking operations with ETag preconditions", async () => {
     const { bookings, router: dav } = router();
     const objectPath =

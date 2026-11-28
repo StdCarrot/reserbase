@@ -21,8 +21,7 @@ The full server accepts persistence-backed operation services. The reference imp
 
 Resolve principals and the active organization from authenticated session state or another verified host identity source. Choose the default `@reserbase/auth` implementation or provide a host `AuthAdapter`. Core operation authorization checks persisted tenant membership and operation-specific role, scope, ownership, or resource authority. Treat fixture principals, seeded credentials, and product data as example inputs.
 
-Mount the App Router adapter on the Node.js runtime. Keep the API, administration, and CalDAV mounts consistent across server, routes, and clients. The reference application shows the [API route](../../apps/reference-next/app/api/reserbase/[[...path]]/route.ts), the [administration page](../../apps/reference-next/app/admin/reserbase/[[...path]]/page.tsx), and the [root Proxy](../../apps/reference-next/proxy.ts). For cookie-authenticated mutations, the Next.js request boundary requires the same origin and matching CSRF cookie and header. See the [customer booking API](./booking-host.md#mount-the-routes) for that contract.
-
+Mount the App Router adapter on the Node.js runtime. Keep the API, administration, and CalDAV mounts consistent across server, routes, and clients. The reference application shows the [API route](../../apps/reference-next/app/api/reserbase/[[...path]]/route.ts), the [administration page](../../apps/reference-next/app/admin/reserbase/[[...path]]/page.tsx), and the [root Proxy](../../apps/reference-next/proxy.ts). For the request boundary and deployment routing, see the [cookie mutation contract](./booking-host.md#mount-the-routes) and [ingress controls](../../OPERATIONS.md#ingress-and-credentials).
 
 When mounting administration, derive the page’s client session from verified server context. The server still authorizes each administration operation against current permissions, even when the corresponding page or action is hidden.
 
@@ -32,12 +31,14 @@ To enable CalDAV, route its configured mount through the root Proxy and configur
 
 Use the generated `@reserbase/sdk` client for public operations. Availability is advisory. A write can fail after a customer selects an available time because the transaction checks current inventory and policy. Handle stable error codes and let the customer choose again when necessary.
 
-Generate a key once per logical mutation where idempotency applies. Retain it with the original input across retries, including after a lost response. A changed input or a later cancellation needs its own key. Follow each operation’s required or optional key contract.
+Generate a key once per logical mutation where idempotency applies. Retain it with the original input across retries, including after a lost response. A changed input or a later cancellation needs its own key. Follow each operation’s key contract and the host's retention window. For booking retries, see the [customer booking API](./booking-host.md#run-the-booking-flow).
 
 OAuth client creation, API credential creation, application password creation, webhook subscription creation, and webhook secret rotation use one-time secret responses. Send those requests without an idempotency key. If the response is lost, revoke or replace the issued credential using its visible metadata. For a lost webhook creation response, rotate or disable the subscription. For a lost rotation response, rotate again.
 
 ## Keep extensions inside the host boundary
 
 Register host entities, migrations, bounded validation, namespaced routes, permissions, and administration entries with `defineReserbaseExtension`. Use the shared booking services to preserve authorization and inventory checks. Schedule external effects such as notifications and payments outside the booking transaction. The bundled payment provider exercises deterministic contracts for tests and examples.
+
+Booking creation, series creation, single-occurrence replacement, and whole-series duration edits can carry namespaced `extensionData`. The preparation hook validates and persists facts for each new booking inside the booking transaction. If a fact can belong to only one booking, the extension must reject requests that would create conflicting links. Forward splits and exclusions do not create new bookings. For series already stored before extension preparation covered these paths, see [historical booking extension data](../../RECOVERY.md#historical-booking-extension-data).
 
 Use PostgreSQL or MySQL for multi-process deployments and SQLite only for local or single-node use. [Operating guide](../../OPERATIONS.md).

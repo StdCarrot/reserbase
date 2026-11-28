@@ -292,7 +292,7 @@ async function startHost(port, environment, api, temporaryDirectory) {
 async function waitForHealth(host) {
   await host.owned.waitUntilReady(async (signal) => {
     try {
-      const response = await fetch(`${host.origin}/api/reserbase/health`, {
+      const response = await fetch(`${host.origin}/api/reserbase/health/live`, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(1_000)]),
       });
       await response.body?.cancel();

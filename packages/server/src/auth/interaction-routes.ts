@@ -7,7 +7,13 @@ import {
   type AuthInteractionViewData,
   type OAuthInteractionDescription,
 } from "@reserbase/auth";
-import type { ReserbaseRequestContext } from "@reserbase/core";
+import {
+  BROWSER_SESSION_COOKIE_NAMES,
+  readBoundedRequestBody,
+  REST_CSRF_COOKIE_NAME,
+  RequestBodyError,
+  type ReserbaseRequestContext,
+} from "@reserbase/core";
 import {
   randomBytes,
   timingSafeEqual,
@@ -19,7 +25,7 @@ import {
 } from "../http/rate-limit.js";
 
 const csrfCookieName = "__Host-reserbase_csrf";
-const sessionCookieName = "__Host-reserbase_session";
+const [sessionCookieName] = BROWSER_SESSION_COOKIE_NAMES;
 const maximumBodyBytes = 16_384;
 
 type InteractionKind = AuthInteractionViewData["kind"];
@@ -118,12 +124,18 @@ function csrfCookie(token: string) {
     + "Secure; HttpOnly; SameSite=Lax";
 }
 
-function clearSessionCookie() {
-  return `${sessionCookieName}=; Path=/; Max-Age=0; `
-    + "Secure; HttpOnly; SameSite=Lax";
+function clearSessionCookies() {
+  return [
+    `${sessionCookieName}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
+    restCsrfCookie("", 0),
+  ];
 }
 
-function sessionCookie(token: string, expiresAt: string) {
+function restCsrfCookie(token: string, maximumAge: number) {
+  return `${REST_CSRF_COOKIE_NAME}=${token}; Path=/; Max-Age=${maximumAge}; Secure; SameSite=Lax`;
+}
+
+function sessionCookies(token: string, expiresAt: string) {
   const expires = new Date(expiresAt);
   if (Number.isNaN(expires.getTime())) {
     throw new TypeError("Authentication session expiry is invalid.");
@@ -132,8 +144,10 @@ function sessionCookie(token: string, expiresAt: string) {
     0,
     Math.floor((expires.getTime() - Date.now()) / 1_000),
   );
-  return `${sessionCookieName}=${token}; Path=/; Max-Age=${maximumAge}; `
-    + "Secure; HttpOnly; SameSite=Lax";
+  return [
+    `${sessionCookieName}=${token}; Path=/; Max-Age=${maximumAge}; Secure; HttpOnly; SameSite=Lax`,
+    restCsrfCookie(freshCsrf(), maximumAge),
+  ];
 }
 
 function freshCsrf() {
@@ -153,17 +167,9 @@ async function form(request: Request) {
   if (!contentType?.startsWith("application/x-www-form-urlencoded")) {
     throw new TypeError("Authentication form encoding is invalid.");
   }
-  const declared = request.headers.get("content-length");
-  if (
-    declared !== null
-    && (!/^[0-9]+$/u.test(declared) || Number(declared) > maximumBodyBytes)
-  ) {
-    throw new TypeError("Authentication form is too large.");
-  }
-  const body = await request.text();
-  if (Buffer.byteLength(body, "utf8") > maximumBodyBytes) {
-    throw new TypeError("Authentication form is too large.");
-  }
+  const body = new TextDecoder().decode(
+    await readBoundedRequestBody(request, maximumBodyBytes),
+  );
   return new URLSearchParams(body);
 }
 
@@ -336,9 +342,9 @@ export function createAuthInteractionRoutes(input: Readonly<{
       let values: URLSearchParams;
       try {
         values = await form(request);
-      } catch {
+      } catch (error) {
         return new Response(null, {
-          status: 400,
+          status: error instanceof RequestBodyError ? error.status : 400,
           headers: secureHeaders(),
         });
       }
@@ -392,15 +398,12 @@ export function createAuthInteractionRoutes(input: Readonly<{
               principalId: value(values, "principalId", 64),
               request,
             });
-            response.headers.append(
-              "set-cookie",
-              sessionCookie(session.token, session.expiresAt),
-            );
+            for (const cookie of sessionCookies(session.token, session.expiresAt)) {
+              response.headers.append("set-cookie", cookie);
+            }
             return withSecurity(response);
           }
-          return redirect(returnTo, [
-            sessionCookie(session.token, session.expiresAt),
-          ]);
+          return redirect(returnTo, sessionCookies(session.token, session.expiresAt));
         }
 
         if (kind === "RECOVERY") {
@@ -415,9 +418,7 @@ export function createAuthInteractionRoutes(input: Readonly<{
                 errorCode: "INVALID_RECOVERY_CODE",
                 returnTo,
               })
-            : redirect(returnTo, [
-                sessionCookie(session.token, session.expiresAt),
-              ]);
+            : redirect(returnTo, sessionCookies(session.token, session.expiresAt));
         }
 
         if (principalId === undefined) {
@@ -430,7 +431,7 @@ export function createAuthInteractionRoutes(input: Readonly<{
             authenticatedPrincipalId: principalId,
             password: value(values, "password", 1_024),
           });
-          return redirect(`${basePath}/sign-in`, [clearSessionCookie()]);
+          return redirect(`${basePath}/sign-in`, clearSessionCookies());
         }
         if (kind === "TOTP_ENROLLMENT") {
           const intent = value(values, "intent", 16);

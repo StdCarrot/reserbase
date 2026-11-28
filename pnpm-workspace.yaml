@@ -8,22 +8,26 @@ allowBuilds:
   better-sqlite3: true
   esbuild: true
 
+overrides:
+  # The OpenNext minifier uses the Terser 5 minify API.
+  "@node-minify/terser@10.5.0>terser": 5.51.4
+
 catalog:
   "@types/oidc-provider": 9.5.0
-  "@opennextjs/aws": 4.0.3
+  "@opennextjs/aws": 4.2.1
   "@types/node": 22.20.1
   "@types/react": 19.2.2
   "@types/react-dom": 19.2.2
-  argon2: 0.45.1
+  argon2: 0.45.2
   better-sqlite3: 12.11.1
   ical.js: 2.2.1
-  mysql2: 3.22.6
-  next: 16.2.10
+  mysql2: 3.23.1
+  next: 16.4.5
   oidc-provider: 9.9.1
   pg: 8.22.0
   react: 19.2.0
   react-dom: 19.2.0
   typeorm: 1.1.0
   typescript: 5.9.3
-  vite: 6.4.3
-  vitest: 4.1.10
+  vite: 6.4.5
+  vitest: 4.1.12

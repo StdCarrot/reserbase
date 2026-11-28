@@ -31,14 +31,14 @@ describe("reference public API route", () => {
 
   test("preserves request identifiers through the production host shim", async () => {
     const response = await GET(new Request(
-      "https://example.test/api/reserbase/health",
+      "https://example.test/api/reserbase/health/live",
       { headers: { "x-request-id": "reference-public-api" } },
     ));
 
     expect(response.status).toBe(200);
     expect(response.headers.get("x-reserbase-reference-composition")).toBeTruthy();
     await expect(response.json()).resolves.toEqual({
-      components: [{ name: "reference-database", status: "available" }],
+      components: [{ name: "process", status: "available" }],
     });
   });
 

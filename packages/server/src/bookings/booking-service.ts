@@ -136,6 +136,8 @@ export type PublicBookingCreationPreparation = (input: Readonly<{
   context: TrustedOrganizationContext;
   manager: EntityManager;
   offering: BookingCommandSourceSnapshot["offering"];
+  /** Each member receives the command's extension data. */
+  series?: Readonly<{ memberCount: number; replacesBookingId?: string }>;
   extensionData: PublicBookingCreateCommand["extensionData"];
 }>) => Promise<Readonly<{
   externalIdentifiers: Readonly<Record<string, string>>;
@@ -555,6 +557,7 @@ export async function preparePublicBookingExtension(input: Readonly<{
   context: TrustedOrganizationContext;
   manager: EntityManager;
   offering: BookingCommandSourceSnapshot["offering"];
+  series?: Readonly<{ memberCount: number; replacesBookingId?: string }>;
   extensionData: PublicBookingCreateCommand["extensionData"];
 }>) {
   const { prepare, ...request } = input;
@@ -1240,14 +1243,33 @@ export function createBookingService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         operation: "booking.create",
         requestValue: input.booking,
-        async run(repository) {
+        async run(repository, manager) {
           if (
             input.booking.organizationId !== organizationId
             || input.booking.createdByPrincipalId !== principalId
           ) {
             throw tenantRecordNotFound();
           }
-          return repository.apply(context, startBooking(input.booking));
+          const extension = config.preparePublicCreation === undefined
+            ? undefined
+            : await preparePublicBookingExtension({
+                prepare: config.preparePublicCreation,
+                context,
+                manager,
+                offering: (await createTypeOrmBookingCommandSourceRepository(dataSource, manager)
+                  .load(createOrganizationOperationScope(context), {
+                    serviceOfferingId: input.booking.serviceOfferingId,
+                    occurrenceId: null,
+                    requestedResourceIds: [],
+                  })).offering,
+                extensionData: undefined,
+              });
+          const booking = await repository.apply(context, startBooking({
+            ...input.booking,
+            externalIdentifiers: extension?.externalIdentifiers ?? input.booking.externalIdentifiers,
+          }));
+          await extension?.persist(booking.bookingId);
+          return booking;
         },
       }, true);
     },

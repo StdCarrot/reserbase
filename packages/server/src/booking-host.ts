@@ -15,7 +15,7 @@ import {
 import type { DataSource } from "typeorm";
 
 import { createPublicAuthorizationService } from "./authorization/authorization-service.js";
-import { createBookingService } from "./bookings/booking-service.js";
+import { createBookingService, type PublicBookingCreationPreparation } from "./bookings/booking-service.js";
 import { CORE_ROUTES } from "./http/core-routes.js";
 import { createCoreOpenApiDocument, type OpenApiDocument } from "./http/openapi.js";
 import { resolveRateLimitConfig, type RateLimitConfig } from "./http/rate-limit.js";
@@ -34,6 +34,7 @@ export interface ReserbaseBookingHostConfig {
   readonly cors?: CorsConfig;
   readonly rateLimit?: RateLimitConfig;
   readonly diagnostics?: ReserbaseDiagnostics;
+  readonly preparePublicCreation?: PublicBookingCreationPreparation;
 }
 
 export interface ReserbaseBookingHost {
@@ -95,7 +96,7 @@ export function createReserbaseBookingHost(
     const readAvailability: AvailabilityService["read"] = async (context, query) => (
       operationResult("VALUE", await availability.readAvailability(organizationScope(context), query))
     );
-    const booking = createBookingService({ dataSource });
+    const booking = createBookingService({ dataSource, preparePublicCreation: config.preparePublicCreation });
     bound = Object.freeze({
       "availability.read": bindAuthorizedCoreOperation(authorization, "availability.read", readAvailability),
       "booking.create": bindAuthorizedCoreOperation(authorization, "booking.create", booking.createPublic),

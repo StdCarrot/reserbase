@@ -19,4 +19,12 @@ Expect `ok` from the SQLite integrity check. Compare the restored ledger with th
 
 For a failed upgrade, stop application writes and job triggers. Record the deployed versions, the ledger, and actual database objects before deciding how to recover. Prefer a reviewed forward repair when the schema advanced or a migration cannot be reversed. Use a supported reverse migration only after confirming it preserves the data the earlier application expects. For a restore, select a known consistent backup and confirm which writes after its recovery point will be lost. Validate the restored schema and ledger without enabling traffic.
 
+Keep the restored namespace and migration history together. A restored PostgreSQL schema with its matching ledger is already installed. When they disagree, investigate the mismatch before migration apply. Review the [upgrade notes](MIGRATIONS.md#upgrade-notes) for participant capacity and invitation-grant recovery before reverting either change.
+
 Before reopening the host, check readiness, migration status, and booking and inventory invariants. Review pending outbox events, dead letters, and payment or refund intents against provider state. A database restore does not undo external effects, so reconcile ambiguous results before replaying jobs. Resume traffic and scheduling once the database, application, and provider state agree.
+
+## Historical booking extension data
+
+When upgrading a host that used series creation or replacement before those paths ran booking extension preparation, identify the offerings that required host-owned booking facts. For each affected offering, compare its series bookings with the extension records using both organization ID and booking ID. Include replaced or cancelled bookings if the extension retains their historical facts or links.
+
+Reconcile missing or inconsistent links from authoritative host records through a reviewed, tenant-scoped repair. If the source facts cannot be established, have an authorized operator or customer confirm them before repairing the link or replacing the booking. Keep sensitive facts in the host extension store. The upgrade does not backfill historical facts from defaults, other series members, or unrelated bookings.
