@@ -14,6 +14,7 @@ import {
   CORE_OPERATION_IDS,
   createMemoryRateLimitStore,
   createReserbaseServer,
+  projectCalDavBookingInTransaction,
   type AuthorizedCoreOperationServices,
 } from "../src/index.js";
 
@@ -138,6 +139,97 @@ describe("server CalDAV composition", () => {
         })],
       }),
     );
+  });
+
+  test("keeps reused DAV authentication independent across requests", async () => {
+    const auth = authentication();
+    const requestContext = vi.fn((_auth: DavAuthenticationContext, request: Request) => ({
+      locale: "en",
+      organizationId: auth.organizationId,
+      permissions: [],
+      principal: { kind: "principal" as const, principalId: auth.principalId },
+      requestId: request.headers.get("x-request-id")!,
+      timeZone: "UTC",
+    }));
+    const server = createReserbaseServer({
+      core: core(),
+      dataSource: { isInitialized: true },
+      rateLimit: { limit: 10, store: createMemoryRateLimitStore(), windowSeconds: 60 },
+      operations: operations(),
+      caldav: {
+        authenticate: async () => auth,
+        requestContext,
+        store: createMemoryCalendarStore(),
+      },
+    });
+    for (const id of ["first", "second"]) {
+      const response = await server.handle(new Request("https://example.test/reserbase/dav", {
+        method: "PROPFIND", headers: { "x-request-id": id },
+      }));
+      expect(response.status).toBe(207);
+    }
+    expect(requestContext).toHaveBeenCalledTimes(2);
+    expect(requestContext.mock.calls.map(([, request]) => request.headers.get("x-request-id")))
+      .toEqual(["first", "second"]);
+  });
+
+  test("requires custom booking operations to apply the opted-in projection", async () => {
+    const auth = authentication();
+    const memory = createMemoryCalendarStore();
+    const transaction = {};
+    const registry = operations();
+    const withTransaction = vi.fn(() => memory);
+    let participate = false;
+    const config = {
+      core: core(),
+      dataSource: { isInitialized: true },
+      rateLimit: { limit: 10, store: createMemoryRateLimitStore(), windowSeconds: 60 },
+      caldav: {
+        authenticate: async () => auth,
+        bookingOperations: {
+          "booking.reschedule": registry["booking.reschedule"],
+          "booking.cancel": registry["booking.cancel"],
+          "booking.create": async ({ arguments: args }: { arguments?: readonly unknown[] }) => {
+            if (participate) {
+              const { idempotencyKey } = args![0] as { idempotencyKey: string };
+              await projectCalDavBookingInTransaction({
+                operation: "booking.create", bookingId: "fixture-booking", idempotencyKey, transaction,
+              });
+            }
+            return createApplicationResult({ category: "CREATED", payload: { bookingId: "fixture-booking" } });
+          },
+        },
+        requireAtomicProjection: true,
+        requestContext: () => ({
+          locale: "en",
+          organizationId: auth.organizationId,
+          permissions: [],
+          principal: { kind: "principal" as const, principalId: auth.principalId },
+          requestId: "transaction-request",
+          timeZone: "UTC",
+        }),
+        store: memory,
+      },
+    };
+    expect(() => createReserbaseServer(config)).toThrow("configuration is invalid");
+    const server = createReserbaseServer({
+      ...config,
+      caldav: { ...config.caldav, store: { ...memory, withTransaction } },
+    });
+    const put = () => server.handle(new Request(
+      "https://example.test/reserbase/dav/calendars/principal-1/bookings/atomic.ics",
+      {
+        method: "PUT",
+        headers: { "content-type": "text/calendar", "if-none-match": "*" },
+        body: calendarObject,
+      },
+    ));
+    expect((await put()).status).toBe(500);
+    expect(await memory.list(auth)).toEqual([]);
+    participate = true;
+    expect((await put()).status).toBe(201);
+    expect(withTransaction).toHaveBeenCalledExactlyOnceWith(transaction);
+    expect(await memory.list(auth)).toHaveLength(1);
   });
 
   test("bounds concurrent DAV authentication without preventing OPTIONS discovery", async () => {

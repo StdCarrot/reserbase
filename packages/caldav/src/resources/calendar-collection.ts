@@ -113,7 +113,7 @@ export function parseDavCalendarMutation(
   } catch {
     throw new TypeError("CalDAV calendar object is invalid.");
   }
-  if (calendar.name !== "vcalendar") {
+  if (calendar.name !== "vcalendar" || calendar.hasProperty("method")) {
     throw new TypeError("CalDAV calendar object is invalid.");
   }
   const events = calendar.getAllSubcomponents("vevent");
@@ -172,4 +172,42 @@ export function parseDavCalendarMutation(
       : text(event.startDate.zone.tzid, "CalDAV time zone", 255),
     uid: text(event.uid, "CalDAV UID", 255),
   });
+}
+
+export function calendarOverlapsRange(
+  content: string,
+  range: Readonly<{ start: number; end: number }>,
+) {
+  const calendar = new ICAL.Component(ICAL.parse(content));
+  const events = calendar.getAllSubcomponents("vevent").map((event) => new ICAL.Event(event));
+  const overlaps = (start: number, end: number) => start === end
+    ? start >= range.start && start < range.end
+    : start < range.end && end > range.start;
+  const overrides = new Map<string, Set<number>>();
+  for (const event of events) {
+    if (!event.isRecurrenceException()) continue;
+    if (overlaps(event.startDate.toJSDate().getTime(), event.endDate.toJSDate().getTime())) return true;
+    const exceptions = overrides.get(event.uid) ?? new Set<number>();
+    exceptions.add(event.recurrenceId.toJSDate().getTime());
+    overrides.set(event.uid, exceptions);
+  }
+  for (const event of events) {
+    if (event.isRecurrenceException()) continue;
+    const duration = event.endDate.toJSDate().getTime() - event.startDate.toJSDate().getTime();
+    if (!event.isRecurring()) {
+      const start = event.startDate.toJSDate().getTime();
+      if (overlaps(start, start + duration)) return true;
+      continue;
+    }
+    const occurrences = event.iterator();
+    for (let count = 0; ; count += 1) {
+      if (count === 10_000) throw new RangeError("CalDAV recurrence query limit exceeded.");
+      const next = occurrences.next();
+      if (next === undefined) break;
+      const start = next.toJSDate().getTime();
+      if (start >= range.end) break;
+      if (!overrides.get(event.uid)?.has(start) && overlaps(start, start + duration)) return true;
+    }
+  }
+  return false;
 }

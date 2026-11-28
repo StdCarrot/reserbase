@@ -5,6 +5,9 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
 
+import { CORE_ROUTES } from "../../server/src/http/core-routes.js";
+import { readJsonObject } from "../../server/src/http/request-schema.js";
+
 import {
   ADMIN_CAPABILITY_PERMISSIONS,
   AdminApp,
@@ -385,25 +388,18 @@ describe("administration policy and application views", () => {
       await act(async () => renderCredentials());
       await submitCredential("First issuance");
       await submitCredential("Second issuance");
-      expect(pending).toHaveLength(2);
-
-      await act(async () => pending[1]!(Response.json({
-        resource: { credentialId: "credential-second" },
-        secret: "raw-admin-second-marker",
-      }, { status: 201 })));
-      expect(container.textContent).toContain("raw-admin-second-marker");
-      expect(container.textContent).not.toContain("raw-admin-first-marker");
+      expect(pending).toHaveLength(1);
+      expect(container.querySelector("fieldset")?.disabled).toBe(true);
 
       await act(async () => pending[0]!(Response.json({
         resource: { credentialId: "credential-first" },
         secret: "raw-admin-first-marker",
       }, { status: 201 })));
-      expect(container.textContent).toContain("raw-admin-second-marker");
-      expect(container.textContent).not.toContain("raw-admin-first-marker");
+      expect(container.textContent).toContain("raw-admin-first-marker");
 
       await submitCredential("Third issuance");
-      expect(container.textContent).not.toContain("raw-admin-second-marker");
-      await act(async () => pending[2]!(Response.json({
+      expect(container.textContent).not.toContain("raw-admin-first-marker");
+      await act(async () => pending[1]!(Response.json({
         resource: { credentialId: "credential-third" },
         secret: "raw-admin-third-marker",
       }, { status: 201 })));
@@ -411,7 +407,7 @@ describe("administration policy and application views", () => {
 
       await submitCredential("Failed issuance");
       expect(container.textContent).not.toContain("raw-admin-third-marker");
-      await act(async () => pending[3]!(Response.json({
+      await act(async () => pending[2]!(Response.json({
         code: "SERVICE_UNAVAILABLE",
         message: "Temporary failure",
         requestId: "request-failed-issuance",
@@ -703,4 +699,130 @@ describe("administration policy and application views", () => {
       expect(cleared).not.toContain("raw-admin-secret-marker");
     }
   });
+});
+
+test.each([
+  {
+    page: "organization",
+    operationId: "organization.update",
+    granted: ["organizationRead", "organizationManage"],
+    fields: { displayName: "Sample library" },
+    body: { displayName: "Sample library" },
+  },
+  {
+    page: "scopes",
+    operationId: "scope.create",
+    granted: ["scopeRead", "scopeManage"],
+    fields: { scopeNodeId: "sample-room", parentScopeNodeId: "", kind: "LOCATION", displayName: "Sample room", state: "ACTIVE" },
+    body: { scopeNodeId: "sample-room", parentScopeNodeId: null, kind: "LOCATION", displayName: "Sample room", state: "ACTIVE" },
+  },
+  {
+    page: "signing-keys",
+    operationId: "signingKey.rotate",
+    granted: ["signingKeyRead", "signingKeyManage"],
+    fields: { overlapSeconds: "600" },
+    body: { overlapSeconds: 600 },
+  },
+])("serializes the $page controls with public request fields", async ({ page, operationId, granted, fields, body }) => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const fetch = vi.fn(async (request: Request) => {
+    const route = CORE_ROUTES.find((entry) => entry.operationId === operationId)!;
+    expect(request.method).toBe(route.method);
+    expect(await readJsonObject(request, route.bodyKeys, route.bodyRequired)).toEqual(body);
+    return Response.json({ accepted: true });
+  });
+  vi.stubGlobal("fetch", fetch);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<AdminApp
+      apiBaseUrl="https://example.test/api/reserbase/v1"
+      mountPath="/operations"
+      currentPath={`/operations/${page}`}
+      session={{
+        authenticated: true,
+        organizationId: "sample-library",
+        locale: "fr",
+        timeZone: "UTC",
+        requestId: "request",
+        capabilities: capabilities(...granted),
+      }}
+      initialState={{ status: "ready" }}
+    />));
+    expect(container.querySelector("main")?.lang).toBe("fr");
+    const form = container.querySelector("form")!;
+    const inputs = Array.from(form.querySelectorAll("input"));
+    expect(inputs.map(({ name }) => name).sort()).toEqual(Object.keys(fields).sort());
+    for (const input of inputs) input.value = fields[input.name as keyof typeof fields]!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("accepted");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  }
+});
+
+test("pages through available lists and validates JSON without a request", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const requests: Request[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (request: Request) => {
+    requests.push(request);
+    return new URL(request.url).searchParams.has("cursor")
+      ? Response.json({ items: ["older-resource"], nextCursor: null })
+      : Response.json({ items: ["newer-resource"], nextCursor: "opaque+cursor" });
+  }));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<AdminApp
+      apiBaseUrl="https://example.test/custom-api"
+      mountPath="/operations"
+      currentPath="/operations/resources"
+      csrfToken="token"
+      csrfHeaderName="x-host-csrf"
+      availableOperations={["resource.list", "resource.create"]}
+      session={{
+        authenticated: true,
+        organizationId: "sample-library",
+        locale: "en",
+        timeZone: "UTC",
+        requestId: "request",
+        capabilities: capabilities("catalogRead", "catalogManage", "sessionRead", "sessionManage"),
+      }}
+    />));
+    expect(container.querySelector('nav a[href="/operations/sessions"]')).toBeNull();
+    expect(container.textContent).toContain("newer-resource");
+    expect(requests[0]?.headers.get("x-host-csrf")).toBe("token");
+
+    async function click(label: string) {
+      const button = Array.from(container.querySelectorAll("button")).find(({ textContent }) => textContent === label)!;
+      await act(async () => button.click());
+    }
+    await click("Next page");
+    expect(new URL(requests[1]!.url).searchParams.get("cursor")).toBe("opaque+cursor");
+    expect(container.textContent).toContain("older-resource");
+    await click("Previous page");
+    expect(new URL(requests[2]!.url).searchParams.has("cursor")).toBe(false);
+
+    const form = container.querySelector("form")!;
+    for (const field of form.querySelectorAll<HTMLInputElement>("input")) field.value = "sample";
+    const json = form.querySelector("textarea")!;
+    json.value = "{";
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(json.validationMessage).toBe("Enter valid JSON.");
+    expect(document.activeElement).toBe(json);
+    expect(requests).toHaveLength(3);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  }
 });

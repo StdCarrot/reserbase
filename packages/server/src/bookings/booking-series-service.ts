@@ -58,7 +58,7 @@ import {
   type PublicBookingSeriesOccurrenceEditCommand,
   type PublicBookingSeriesWholeEditCommand,
 } from "../operations/commands/booking-series-command.js";
-import { appendSeriesInventoryReleaseRequests } from "../waitlist/promotion-outbox.js";
+import { appendBookingInventoryReleaseRequests } from "../waitlist/promotion-outbox.js";
 
 export interface BookingSeriesCreateInput {
   readonly auditEntryId: string;
@@ -645,7 +645,7 @@ export function createBookingSeriesService(config: Readonly<{
           manager,
           {
             ...repositoryOptions,
-            recordInventoryChange: (before, after) => appendSeriesInventoryReleaseRequests(
+            recordInventoryChange: (before, after) => appendBookingInventoryReleaseRequests(
               dataSource,
               manager,
               plan.auditEntryId,

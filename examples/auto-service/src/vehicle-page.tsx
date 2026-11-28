@@ -3,7 +3,7 @@
 import type { ExtensionAdminPageRegistration } from "@reserbase/admin";
 import { useState } from "react";
 
-export const VehiclePage: ExtensionAdminPageRegistration["render"] = ({ session }) => {
+export const VehiclePage: ExtensionAdminPageRegistration["render"] = ({ apiBaseUrl, session }) => {
   const [result, setResult] = useState("");
 
   return (
@@ -14,7 +14,7 @@ export const VehiclePage: ExtensionAdminPageRegistration["render"] = ({ session 
         setResult("");
         try {
           const response = await fetch(
-            `/api/reserbase/v1/extensions/auto-service/vehicles/${encodeURIComponent(vehicleId)}`,
+            `${apiBaseUrl}/extensions/auto-service/vehicles/${encodeURIComponent(vehicleId)}`,
             {
               headers: session.organizationId === undefined
                 ? {}

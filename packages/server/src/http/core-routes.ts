@@ -400,9 +400,11 @@ const definitions = [
     bodyRequired: true, bodyKeys: ["durationMinutes", "resourceSelections", "extensionData"],
     optionalBodyKeys: ["extensionData"],
   }),
-  directRoute("waitlist.join", "POST", "/waitlist", [
-    "target", "quantity", "promotionPolicy",
-  ]),
+  route({
+    operationId: "waitlist.join", method: "POST", path: "/waitlist", adapter: "DIRECT",
+    bodyRequired: true, bodyKeys: ["target", "quantity", "promotionPolicy"],
+    optionalBodyKeys: ["promotionPolicy"],
+  }),
   readRoute("waitlist.readOwn", "/waitlist/:waitlistEntryId", "waitlistEntryId"),
   directRoute(
     "waitlist.leave",
@@ -411,6 +413,7 @@ const definitions = [
     [],
     "waitlistEntryId",
   ),
+  directRoute("waitlist.accept", "POST", "/waitlist/:waitlistEntryId/accept", [], "waitlistEntryId"),
   cursorRoute("waitlist.listManaged", "/waitlist/managed"),
   directRoute(
     "waitlist.promote",
@@ -839,6 +842,9 @@ export function coreRouteAuthorizationTarget(
     ...stringArray(value?.additionalScopeNodeIds),
     ...[value?.scopeNodeId, value?.primaryScopeNodeId]
       .filter((value): value is string => typeof value === "string"),
+    ...(definition.operationId === "scope.move" && typeof value?.newParentScopeNodeId === "string"
+      ? [value.newParentScopeNodeId]
+      : []),
     ...(definition.identifierParameter === "scopeNodeId"
       ? [identifier(input, "scopeNodeId")]
       : []),
@@ -854,7 +860,8 @@ export function coreRouteAuthorizationTarget(
   if (definition.identifierParameter === "occurrenceId" && operationId.startsWith("occurrence.")) {
     target.occurrenceId = identifier(input, "occurrenceId");
   }
-  if (operationId.startsWith("booking.") && operationId !== "booking.create") {
+  if (operationId.startsWith("booking.")
+    && operationId !== "booking.create" && operationId !== "booking.list") {
     target.bookingId = identifier(input, "bookingId");
   }
   if (operationId.startsWith("bookingSeries.")) {

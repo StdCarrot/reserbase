@@ -9,6 +9,7 @@ import {
   type ApplicationPasswordRecord,
 } from "../entities/application-password.js";
 import { readDatabaseTime } from "./database-time.js";
+import { runDatabaseOperation, runInTransaction } from "./transaction.js";
 
 function identifier(value: string, name: string) {
   if (
@@ -33,9 +34,9 @@ export function createTypeOrmExchangeCredentialRepository(
     },
 
     async insertApiCredential(record: ApiCredentialRecord) {
-      await dataSource.getRepository<ApiCredentialRecord>(
+      await runDatabaseOperation(dataSource, () => dataSource.getRepository<ApiCredentialRecord>(
         apiCredentialEntityName,
-      ).insert(record);
+      ).insert(record));
     },
 
     async listApiCredentials(input: Readonly<{
@@ -75,7 +76,7 @@ export function createTypeOrmExchangeCredentialRepository(
       credentialId: string;
       organizationId: string;
     }>) {
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const now = await readDatabaseTime(manager);
         const result = await manager.getRepository<ApiCredentialRecord>(
           apiCredentialEntityName,
@@ -99,7 +100,7 @@ export function createTypeOrmExchangeCredentialRepository(
       organizationId: string;
       principalId: string;
     }>) {
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const now = await readDatabaseTime(manager);
         const result = await manager.getRepository<ApiCredentialRecord>(
           apiCredentialEntityName,
@@ -120,9 +121,9 @@ export function createTypeOrmExchangeCredentialRepository(
     },
 
     async insertApplicationPassword(record: ApplicationPasswordRecord) {
-      await dataSource.getRepository<ApplicationPasswordRecord>(
+      await runDatabaseOperation(dataSource, () => dataSource.getRepository<ApplicationPasswordRecord>(
         applicationPasswordEntityName,
-      ).insert(record);
+      ).insert(record));
     },
 
     async listApplicationPasswords(input: Readonly<{
@@ -168,7 +169,7 @@ export function createTypeOrmExchangeCredentialRepository(
       organizationId: string;
       principalId: string;
     }>) {
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const now = await readDatabaseTime(manager);
         const result = await manager.getRepository<ApplicationPasswordRecord>(
           applicationPasswordEntityName,
@@ -196,7 +197,7 @@ export function createTypeOrmExchangeCredentialRepository(
       organizationId: string;
       principalId: string;
     }>) {
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const now = await readDatabaseTime(manager);
         const result = await manager.getRepository<ApplicationPasswordRecord>(
           applicationPasswordEntityName,

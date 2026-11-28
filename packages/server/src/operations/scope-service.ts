@@ -104,6 +104,7 @@ export function createScopeService(config: Readonly<{
           context,
           input.scopeNodeId,
           input.newParentScopeNodeId,
+          true,
         ),
       });
     },

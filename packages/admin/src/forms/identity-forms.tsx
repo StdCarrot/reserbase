@@ -50,7 +50,7 @@ export const SIGNING_KEY_ROTATE_FORM = Object.freeze({
   operationId: "signingKey.rotate",
   title: "Rotate signing key",
   fields: Object.freeze([
-    Object.freeze({ name: "overlapSeconds", label: "Overlap seconds" }),
+    Object.freeze({ name: "overlapSeconds", label: "Overlap seconds", kind: "number" }),
   ]),
 } as const satisfies CoreFormDefinition);
 

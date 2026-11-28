@@ -117,6 +117,7 @@ export interface ScopeHierarchyRepository {
     context: TrustedOrganizationContext,
     scopeNodeId: string,
     newParentScopeNodeId: string | null,
+    authorize?: boolean,
   ): Promise<ScopeNode>;
   managerCanManageScope(
     context: TrustedOrganizationContext,
@@ -143,7 +144,11 @@ export interface OrganizationMembershipRepository extends TenantMutableRecordRep
   OrganizationMembership,
   CreateOrganizationMembershipInput,
   UpdateOrganizationMembershipInput
-> {}
+> {
+  insert(context: TrustedOrganizationContext, input: CreateOrganizationMembershipInput, authorize?: boolean): Promise<OrganizationMembership>;
+  update(context: TrustedOrganizationContext, id: string, input: UpdateOrganizationMembershipInput, authorize?: boolean): Promise<OrganizationMembership>;
+  deactivate(context: TrustedOrganizationContext, id: string, authorize?: boolean): Promise<OrganizationMembership>;
+}
 
 export interface TenantResource extends Resource {
   readonly additionalScopeNodeIds: readonly string[];

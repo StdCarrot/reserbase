@@ -52,7 +52,7 @@ async function fixture(input: Readonly<{
     displayName: "Organization B",
     state: "ACTIVE",
   });
-  await dataSource.transaction(async (manager) => {
+  if (input.migrationCount === undefined) await dataSource.transaction(async (manager) => {
     await createTypeOrmOutboxRepository(dataSource, manager).append({
       schemaVersion: 1,
       eventId: "event-1",

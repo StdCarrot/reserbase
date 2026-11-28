@@ -79,6 +79,7 @@ const EXPECTED_OPERATION_IDS = [
   "waitlist.join",
   "waitlist.readOwn",
   "waitlist.leave",
+  "waitlist.accept",
   "waitlist.listManaged",
   "waitlist.promote",
   "webhookSubscription.create",
@@ -146,6 +147,7 @@ const REQUIRED_IDEMPOTENCY_IDS = new Set<string>([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
+  "waitlist.accept",
   "waitlist.promote",
   "webhookSubscription.test",
   "paymentIntent.create",
@@ -435,6 +437,7 @@ const EXPECTED_ERROR_CODE_MAP = {
   ],
   "bookingSeries.editOccurrence": [
     ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_STATE_CONFLICT",
     "BOOKING_EXTENSION_UNSUPPORTED",
     "EXTENSION_VALIDATION_TIMEOUT",
     ...RESERVATION_ERRORS,
@@ -444,6 +447,7 @@ const EXPECTED_ERROR_CODE_MAP = {
   ],
   "bookingSeries.splitForward": [
     ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_STATE_CONFLICT",
     ...RESERVATION_ERRORS,
     ...ASSIGNMENT_ERROR,
     ...OCCURRENCE_RESERVATION_ERROR,
@@ -451,6 +455,7 @@ const EXPECTED_ERROR_CODE_MAP = {
   ],
   "bookingSeries.editWhole": [
     ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_STATE_CONFLICT",
     "BOOKING_EXTENSION_UNSUPPORTED",
     "EXTENSION_VALIDATION_TIMEOUT",
     ...RESERVATION_ERRORS,
@@ -464,6 +469,7 @@ const EXPECTED_ERROR_CODE_MAP = {
   ],
   "waitlist.readOwn": TENANT_TARGET_ERRORS,
   "waitlist.leave": TENANT_TARGET_MUTATION_ERRORS,
+  "waitlist.accept": [...TENANT_TARGET_MUTATION_ERRORS, "WAITLIST_PROMOTION_CONFLICT"],
   "waitlist.listManaged": ORGANIZATION_ERRORS,
   "waitlist.promote": [
     ...TENANT_TARGET_MUTATION_ERRORS,
@@ -616,7 +622,7 @@ describe("core public operation catalog", () => {
     expect(CORE_OPERATION_IDS).toEqual(EXPECTED_OPERATION_IDS);
     expect(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId))
       .toEqual(EXPECTED_OPERATION_IDS);
-    expect(new Set(CORE_OPERATION_IDS).size).toBe(115);
+    expect(new Set(CORE_OPERATION_IDS).size).toBe(116);
     expect(Object.isFrozen(CORE_OPERATION_IDS)).toBe(true);
     expect(Object.isFrozen(CORE_OPERATION_CATALOG)).toBe(true);
   });
@@ -627,9 +633,9 @@ describe("core public operation catalog", () => {
     expect(Object.keys(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
       .toEqual(EXPECTED_OPERATION_IDS);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
-      .toHaveLength(115);
+      .toHaveLength(116);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS)
-      .filter(Boolean)).toHaveLength(26);
+      .filter(Boolean)).toHaveLength(27);
 
     for (const operation of CORE_OPERATION_CATALOG) {
       expect(operation.idempotencyRequired)

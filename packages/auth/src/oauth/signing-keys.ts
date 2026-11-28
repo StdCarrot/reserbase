@@ -9,6 +9,7 @@ import type { JWK, JWKS } from "oidc-provider";
 import { IsNull, type DataSource, type EntityManager } from "typeorm";
 import type { PublicCursorQuery } from "@reserbase/core";
 
+import { runDatabaseTransaction } from "../database-operation.js";
 import {
   createCredentialProtectionContext,
   protectCredential,
@@ -240,7 +241,7 @@ export function createOAuthSigningKeyService(options: Readonly<{
         throw new TypeError("Signing-key overlap is invalid.");
       }
       const material = createSigningKeyMaterial();
-      await options.dataSource.transaction("SERIALIZABLE", async (manager) => {
+      await runDatabaseTransaction(options.dataSource, async (manager) => {
         const now = await readDatabaseTime(manager);
         const retireAfter = new Date(
           now.getTime() + (input.overlapSeconds * 1_000),
@@ -258,7 +259,7 @@ export function createOAuthSigningKeyService(options: Readonly<{
           { retireAfter },
         );
         await insertSigningKey(manager, material, now);
-      });
+      }, "SERIALIZABLE");
       return Object.freeze({ keyId: material.keyId });
     },
 
@@ -267,8 +268,8 @@ export function createOAuthSigningKeyService(options: Readonly<{
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const material = createSigningKeyMaterial();
         try {
-          return await options.dataSource.transaction(
-            "SERIALIZABLE",
+          return await runDatabaseTransaction(
+            options.dataSource,
             async (manager) => {
               const existing = (await activeRows(manager))[0];
               if (existing !== undefined) {
@@ -278,6 +279,7 @@ export function createOAuthSigningKeyService(options: Readonly<{
               await insertSigningKey(manager, material, now);
               return Object.freeze({ keyId: material.keyId });
             },
+            "SERIALIZABLE",
           );
         } catch (error) {
           lastError = error;
@@ -315,7 +317,7 @@ export function createOAuthSigningKeyService(options: Readonly<{
     },
 
     async revoke(keyId: string) {
-      return options.dataSource.transaction(async (manager) => {
+      return runDatabaseTransaction(options.dataSource, async (manager) => {
         const now = await readDatabaseTime(manager);
         const result = await manager.getRepository<OAuthSigningKeyRow>(
           oauthSigningKeyEntityName,

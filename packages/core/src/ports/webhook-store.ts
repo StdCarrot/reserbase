@@ -59,6 +59,15 @@ export interface WebhookSubscriptionStore {
     eventType: string;
     subscriptionId?: string;
   }>): Promise<readonly WebhookSubscription[]>;
+  findActiveForEventPage?(input: Readonly<{
+    organizationId: string;
+    eventType: string;
+    subscriptionId?: string;
+    afterSubscriptionId?: string;
+  }>): Promise<Readonly<{
+    items: readonly WebhookSubscription[];
+    nextAfterSubscriptionId: string | null;
+  }>>;
 }
 
 export interface WebhookSubscriptionManagementStore
@@ -255,6 +264,12 @@ export function createWebhookFailureMetadata(
   });
   createdWebhookFailures.add(failure);
   return failure;
+}
+
+export function findWebhookFailureMetadata(code: string | null): WebhookFailureMetadata | null {
+  return code !== null && Object.hasOwn(WEBHOOK_FAILURE_POLICY, code)
+    ? createWebhookFailureMetadata(code as WebhookFailureCode)
+    : null;
 }
 
 export function requireCreatedWebhookFailureMetadata(

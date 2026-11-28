@@ -449,7 +449,7 @@ describe("HTTP-neutral public operation services", () => {
         payload: { keyId: expect.any(String) },
       });
       await expect(services["apiCredential.create"]({
-        context: organizationContext,
+        context: { ...organizationContext, authenticationMethod: "interactive" },
         target: {},
         arguments: [{
           label: "Integration automation",
@@ -460,6 +460,13 @@ describe("HTTP-neutral public operation services", () => {
         resource: { credentialId: expect.any(String) },
         secret: expect.any(String),
       });
+      for (const operationId of ["apiCredential.create", "applicationPassword.create"] as const) {
+        await expect(services[operationId]({
+          context: { ...organizationContext, authenticationMethod: "delegated" },
+          target: {},
+          arguments: [{ label: "Delegated client" }],
+        })).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+      }
 
       await dataSource.getRepository("ReserbasePrincipalSystemRole").delete({
         principalId: "system-admin",

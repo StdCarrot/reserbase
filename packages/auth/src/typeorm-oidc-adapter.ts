@@ -7,6 +7,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 
+import { runExclusiveOperation } from "@reserbase/core";
 import type { Adapter, AdapterFactory, AdapterPayload } from "oidc-provider";
 import type { DataSource, Repository } from "typeorm";
 
@@ -24,7 +25,6 @@ const protocolProtectionGuardKey = "protocol-record-v1";
 const maximumModelLength = 64;
 const maximumIdentifierLength = 255;
 const adapterDataSources = new WeakMap<Adapter, DataSource>();
-const dataSourceWriteTails = new WeakMap<DataSource, Promise<void>>();
 const protectionVersion = "v1";
 const minimumProtectionKeyBytes = 32;
 
@@ -394,28 +394,6 @@ function toAdapterPayload(
   }
 }
 
-async function withDataSourceWriteLock<T>(
-  dataSource: DataSource,
-  operation: () => Promise<T>,
-) {
-  const previous = dataSourceWriteTails.get(dataSource) ?? Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const tail = previous.then(() => current);
-  dataSourceWriteTails.set(dataSource, tail);
-  await previous;
-  try {
-    return await operation();
-  } finally {
-    release();
-    if (dataSourceWriteTails.get(dataSource) === tail) {
-      dataSourceWriteTails.delete(dataSource);
-    }
-  }
-}
-
 async function assertProtectionDomain(
   guardRepository: Repository<ProtocolProtectionGuard>,
   recordRepository: Repository<StoredProtocolRecord>,
@@ -445,7 +423,7 @@ async function writeWithProtectionDomain(
   record: StoredProtocolRecord,
   insertOnly: boolean,
 ) {
-  await withDataSourceWriteLock(dataSource, async () => {
+  await runExclusiveOperation(dataSource, async () => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const queryRunner = dataSource.createQueryRunner();
       let transactionStarted = false;
@@ -532,7 +510,7 @@ async function mutateWithinProtectionDomain(
     repository: Repository<StoredProtocolRecord>,
   ) => Promise<void>,
 ) {
-  await withDataSourceWriteLock(dataSource, async () => {
+  await runExclusiveOperation(dataSource, async () => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const queryRunner = dataSource.createQueryRunner();
       let transactionStarted = false;

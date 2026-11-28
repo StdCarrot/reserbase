@@ -52,7 +52,7 @@ describe("core OpenAPI 3.1 contract", () => {
 
     expect(document.openapi).toBe("3.1.0");
     expect(new Set(operations)).toEqual(new Set(CORE_OPERATION_IDS));
-    expect(operations).toHaveLength(115);
+    expect(operations).toHaveLength(116);
     expect(productPaths).toHaveLength(new Set(
       CORE_ROUTES.map(({ path }) => path),
     ).size);
@@ -64,7 +64,7 @@ describe("core OpenAPI 3.1 contract", () => {
     );
   });
 
-  test("documents the full server's unauthenticated operational routes and response schemas", () => {
+  test("documents full server operational access and response schemas", () => {
     const document = CORE_OPENAPI_DOCUMENT as Record<string, any>;
     const liveness = document.paths["/liveness"].get;
     const readiness = document.paths["/readiness"].get;
@@ -74,8 +74,13 @@ describe("core OpenAPI 3.1 contract", () => {
     expect(migrations.operationId).toBe("diagnostics.migrations");
     expect(liveness.responses).not.toHaveProperty("503");
     for (const endpoint of [liveness, readiness, migrations]) {
-      expect(endpoint.security).toEqual([]);
       expect(endpoint.responses[200].headers["Cache-Control"].schema.enum).toEqual(["no-store"]);
+    }
+    expect(liveness.security).toEqual([]);
+    for (const endpoint of [readiness, migrations]) {
+      expect(endpoint.security).toEqual([{}, { operationalProbeBearer: [] }]);
+      expect(endpoint.responses[404]).not.toHaveProperty("content");
+      expect(endpoint.responses[404].headers["Cache-Control"].schema.enum).toEqual(["no-store"]);
     }
     expect(readiness.responses[503].content["application/json"].schema).toEqual({
       $ref: "#/components/schemas/OperationalProbe",
@@ -272,6 +277,14 @@ describe("core OpenAPI 3.1 contract", () => {
 });
 
 describe("OpenAPI compatibility classification", () => {
+  test("preserves the retained public contract independently of the generated snapshot", () => {
+    const baseline = JSON.parse(readFileSync(
+      new URL("./fixtures/openapi-v1-baseline.json", import.meta.url),
+      "utf8",
+    ));
+    expect(findOpenApiBreakingChanges(baseline, CORE_OPENAPI_DOCUMENT)).toEqual([]);
+  });
+
   test("rejects removed operations, narrowed inputs, error changes, and responses", () => {
     const baseline = snapshot();
 
@@ -296,6 +309,22 @@ describe("OpenAPI compatibility classification", () => {
     delete operation(responseChanged, "booking.create").responses["201"];
     expect(findOpenApiBreakingChanges(baseline, responseChanged))
       .toContain("response removed: booking.create 201");
+  });
+
+  test("identifies nested request, parameter, access, and referenced response changes", () => {
+    const baseline = snapshot();
+    const candidate = clone(baseline) as any;
+    const create = operation(candidate, "booking.create");
+    create.requestBody.content["application/json"].schema.properties.partySize.minimum = 50;
+    create.parameters.find(({ name }: { name: string }) => name === "Idempotency-Key").schema.maxLength = 1;
+    operation(candidate, "availability.read").security = [{ bearerAuth: [] }];
+    candidate.components.schemas.OperationalComponent.properties.status.enum = ["available"];
+    expect(findOpenApiBreakingChanges(baseline, candidate)).toEqual(expect.arrayContaining([
+      "request narrowed: booking.create",
+      "parameter narrowed: booking.create header Idempotency-Key",
+      "access narrowed: availability.read",
+      "response schema changed: diagnostics.liveness 200",
+    ]));
   });
 
   test("permits documented additive paths, fields, errors, and responses", () => {

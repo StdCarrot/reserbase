@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import { CORE_OPENAPI_DOCUMENT } from "../packages/server/dist/index.js";
+import { CORE_OPENAPI_DOCUMENT, findOpenApiBreakingChanges } from "../packages/server/dist/index.js";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const snapshotPath = new URL(
@@ -13,6 +14,9 @@ const sdkPath = new URL(
   import.meta.url,
 );
 const check = process.argv.slice(2).includes("--check");
+// Retained OpenAPI contract from 02e66ab397b962dc8a94d3a81a0670899976f957.
+const contractBaseline = new URL("../packages/server/test/fixtures/openapi-v1-baseline.json", import.meta.url);
+const contractBaselineDigest = "5dc7360bed9af2617d0a9b645d5c391d3e30190d825e9dc15f9bbc9041328ebb";
 
 function operations(document) {
   const result = [];
@@ -142,10 +146,10 @@ function sdkSource(document) {
   const diagnosticMethods = diagnostics.map(({ operationId, path, responses }) => {
     const schemas = Object.fromEntries(Object.entries(responses).map(([status, value]) => [
       status,
-      value.content["application/json"].schema,
+      value.content?.["application/json"]?.schema ?? null,
     ]));
     const result = Object.entries(schemas).map(([status, schema]) => (
-      `{ readonly status: ${status}; readonly body: ${schemaType(schema)} }`
+      `{ readonly status: ${status}; readonly body: ${schema === null ? "undefined" : schemaType(schema)} }`
     )).join(" | ");
     const schemaArgument = JSON.stringify(schemas, null, 2).replaceAll("\n", "\n      ");
     return `  ${methodName(operationId)}(input: DiagnosticInput = {}) {\n`
@@ -357,18 +361,28 @@ export class ReserbaseClient {
     this.#headers = Object.freeze({ ...(config.headers ?? {}) });
   }
 
+  #requestHeaders(overrides?: Readonly<Record<string, string>>): Headers {
+    const headers = new Headers({ accept: "application/json" });
+    for (const [name, value] of Object.entries(this.#headers)) headers.set(name, value);
+    for (const [name, value] of Object.entries(overrides ?? {})) headers.set(name, value);
+    return headers;
+  }
+
   async #diagnostic(
     path: string,
-    schemas: Readonly<Record<string, OperationalSchema>>,
+    schemas: Readonly<Record<string, OperationalSchema | null>>,
     input: DiagnosticInput,
   ): Promise<{ readonly status: number; readonly body: unknown }> {
     const response = await this.#fetch(new Request(new URL(\`\${this.#baseUrl}\${path}\`), {
-      headers: new Headers({ accept: "application/json", ...this.#headers, ...input.headers }),
+      headers: this.#requestHeaders(input.headers),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     }));
-    const body: unknown = await response.json().catch(() => undefined);
     const schema = schemas[response.status];
-    if (schema !== undefined && validDiagnostic(schema, body)) {
+    if (schema === null && await response.text() === "") {
+      return { status: response.status, body: undefined };
+    }
+    const body: unknown = schema === null ? undefined : await response.json().catch(() => undefined);
+    if (schema != null && validDiagnostic(schema, body)) {
       return { status: response.status, body };
     }
     throw new ReserbaseApiError(response.status, apiErrorBody(body) ?? {
@@ -397,11 +411,7 @@ export class ReserbaseClient {
         url.searchParams.set(key, String(value));
       }
     }
-    const headers = new Headers({
-      accept: "application/json",
-      ...this.#headers,
-      ...(input.headers ?? {}),
-    });
+    const headers = this.#requestHeaders(input.headers);
     if (input.organizationId !== undefined) {
       headers.set("x-organization-id", input.organizationId);
     }
@@ -444,6 +454,17 @@ export function createReserbaseClient(config: ReserbaseClientConfig) {
   return new ReserbaseClient(config);
 }
 `;
+}
+
+if (check) {
+  const baseline = await readFile(contractBaseline);
+  if (createHash("sha256").update(baseline).digest("hex") !== contractBaselineDigest) {
+    throw new Error("The retained OpenAPI compatibility baseline has changed.");
+  }
+  const incompatibilities = findOpenApiBreakingChanges(JSON.parse(baseline), CORE_OPENAPI_DOCUMENT);
+  if (incompatibilities.length > 0) {
+    throw new Error(`OpenAPI changes require compatibility review:\n${incompatibilities.join("\n")}`);
+  }
 }
 
 const outputs = [

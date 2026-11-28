@@ -52,7 +52,11 @@ export interface TypeOrmPaymentRepository {
   createPayment(scope: OrganizationOperationScope, input: PaymentCreateInput): Promise<PaymentIntent>;
   findPayment(scope: OrganizationOperationScope, paymentIntentId: string): Promise<PaymentIntent | null>;
   findPaymentByBooking(scope: OrganizationOperationScope, bookingId: string): Promise<PaymentIntent | null>;
-  requestPaymentCancellation(scope: OrganizationOperationScope, paymentIntentId: string): Promise<PaymentIntent>;
+  requestPaymentCancellation(
+    scope: OrganizationOperationScope,
+    paymentIntentId: string,
+    options?: Readonly<{ resumeDispatch?: boolean }>,
+  ): Promise<PaymentIntent>;
   markPaymentReconciling(scope: OrganizationOperationScope, paymentIntentId: string): Promise<PaymentIntent>;
   applyPaymentResult(scope: OrganizationOperationScope, input: PaymentProviderResultInput): Promise<PaymentIntent>;
   createRefund(scope: OrganizationOperationScope, input: RefundCreateInput): Promise<RefundIntent>;
@@ -215,11 +219,15 @@ export function createTypeOrmPaymentRepository(dataSource: DataSource, suppliedM
       return row === null ? null : paymentFromRow(row);
     },
 
-    requestPaymentCancellation(scope, paymentIntentId) {
+    requestPaymentCancellation(scope, paymentIntentId, options) {
       const orgId = organizationId(scope); const id = requireIdentifier(paymentIntentId);
       return writeTransaction(dataSource, suppliedManager, async (manager) => {
         const row = await lockPayment(manager, orgId, id);
-        if (row.state === "CANCELLED") return paymentFromRow(row);
+        if (
+          row.state === "CANCELLED"
+          || (options?.resumeDispatch === true
+            && (terminalPaymentState(row.state) || row.state === "CANCEL_PENDING"))
+        ) return paymentFromRow(row);
         if (row.state !== "DISPATCH_PENDING" && row.state !== "RECONCILING") throw new StableError("PAYMENT_STATE_CONFLICT", "The payment intent cannot be cancelled.");
         const now = await readDatabaseTime(manager); row.state = "CANCEL_PENDING"; row.updatedAt = now;
         await manager.getRepository<PaymentIntentRow>(paymentIntentEntityName).save(row, { transaction: false });
@@ -251,7 +259,8 @@ export function createTypeOrmPaymentRepository(dataSource: DataSource, suppliedM
           throw new StableError("PAYMENT_PROVIDER_SEQUENCE_CONFLICT", "The provider sequence conflicts with an existing event.");
         }
         if (row.providerReference !== null && row.providerReference !== input.providerReference) throw new StableError("PAYMENT_PROVIDER_REFERENCE_CONFLICT", "The provider reference conflicts with the payment intent.");
-        const nextState: PaymentIntentState = input.result === "CAPTURED" ? "CAPTURED" : input.result === "CANCELLED" ? "CANCELLED" : input.result === "PENDING" ? "RECONCILING" : "FAILED";
+        const pendingState = row.state === "CANCEL_PENDING" ? "CANCEL_PENDING" : "RECONCILING";
+        const nextState: PaymentIntentState = input.result === "CAPTURED" ? "CAPTURED" : input.result === "CANCELLED" ? "CANCELLED" : input.result === "PENDING" ? pendingState : "FAILED";
         if (terminalPaymentState(row.state) && row.state !== nextState) throw new StableError("PAYMENT_STATE_CONFLICT", "The provider result cannot change terminal payment state.");
         const now = await readDatabaseTime(manager);
         row.state = nextState; row.providerReference = input.providerReference; row.lastProviderSequence = input.providerSequence;

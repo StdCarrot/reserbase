@@ -71,15 +71,17 @@ export const operationalSchemas = {
   },
 };
 
+const probeHeaders = {
+  "Cache-Control": { schema: { type: "string", enum: ["no-store"] } },
+};
+
 function operationalResponse(description: string, ...schemas: string[]) {
   const references = schemas.map((name) => ({
     $ref: `#/components/schemas/${name}`,
   }));
   return {
     description,
-    headers: {
-      "Cache-Control": { schema: { type: "string", enum: ["no-store"] } },
-    },
+    headers: probeHeaders,
     content: {
       "application/json": {
         schema: references.length === 1 ? references[0] : { oneOf: references },
@@ -96,11 +98,17 @@ function operationalPath(
   return {
     get: {
       operationId,
-      security: [],
+      security: unavailable === undefined ? [] : [{}, { operationalProbeBearer: [] }],
+      ...(unavailable === undefined ? {} : {
+        description: "Requires the host's configured operational probe access. The generated host uses a dedicated bearer credential.",
+      }),
       "x-reserbase-operational": true,
       responses: {
         200: success,
-        ...(unavailable === undefined ? {} : { 503: unavailable }),
+        ...(unavailable === undefined ? {} : {
+          404: { description: "Probe access is unavailable or denied.", headers: probeHeaders },
+          503: unavailable,
+        }),
       },
     },
   };

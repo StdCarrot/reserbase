@@ -67,4 +67,6 @@ export {
   type ExternalProviderView,
 } from "./interactions/view-data.js";
 
+export { hasActiveOAuthMembership as hasActiveOrganizationMembership } from "./oauth/grant-binding.js";
+
 export const packageName = "@reserbase/auth" as const;

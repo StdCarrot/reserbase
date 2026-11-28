@@ -464,6 +464,93 @@ describe("signed webhook delivery", () => {
       .toHaveLength(2);
   });
 
+  test("delivers to later webhook subscriptions after a permanent rejection", async () => {
+    const persistence = memoryPersistence();
+    const requests: string[] = [];
+    const handler = createWebhookHandler({
+      subscriptions: {
+        ...persistence.subscriptions,
+        async findActiveForEvent() {
+          return [
+            subscription(),
+            subscription({ subscriptionId: "subscription-b", endpointUrl: "https://hooks.example.test/later" }),
+          ];
+        },
+      },
+      deliveries: persistence.deliveryStore,
+      secrets,
+      networkPolicy: createWebhookNetworkPolicy({
+        resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+      }),
+      clock: () => new Date("2026-07-29T00:00:00.000Z"),
+      http: {
+        async post(request) {
+          requests.push(new URL(request.url).pathname);
+          return {
+            status: requests.at(-1) === "/later" ? 204 : 400,
+            contentType: null,
+            bodyBytes: 0,
+            durationMilliseconds: 1,
+          };
+        },
+      },
+    });
+    await expect(handler.handle(event())).rejects.toMatchObject({
+      failure: { code: "WEBHOOK_RESPONSE_REJECTED" },
+    });
+    expect(requests).toEqual(["/reserbase", "/later"]);
+    await expect(persistence.deliveryStore.find({
+      organizationId: "organization-a", eventId: "event-webhook-1", subscriptionId: "subscription-b",
+    })).resolves.toMatchObject({ state: "DELIVERED", attemptCount: 1 });
+  });
+
+  test("retries a transient webhook independently of permanent and delivered destinations", async () => {
+    const persistence = memoryPersistence();
+    const requests: string[] = [];
+    const handler = createWebhookHandler({
+      subscriptions: {
+        ...persistence.subscriptions,
+        async findActiveForEvent() {
+          return ["/permanent", "/transient", "/healthy"].map((path, index) => subscription({
+            subscriptionId: `subscription-${index}`,
+            endpointUrl: `https://hooks.example.test${path}`,
+          }));
+        },
+      },
+      deliveries: persistence.deliveryStore,
+      secrets,
+      networkPolicy: createWebhookNetworkPolicy({
+        resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+      }),
+      clock: () => new Date("2026-07-29T00:00:00.000Z"),
+      http: {
+        async post(request) {
+          const path = new URL(request.url).pathname;
+          const repeat = requests.includes(path);
+          requests.push(path);
+          const status = path === "/permanent" ? 410 : path === "/transient" && !repeat ? 503 : 204;
+          return { status, contentType: null, bodyBytes: 0, durationMilliseconds: 1 };
+        },
+      },
+    });
+    await expect(handler.handle(event())).rejects.toMatchObject({
+      failure: { classification: "TRANSIENT", code: "WEBHOOK_RESPONSE_RETRYABLE" },
+    });
+    await expect(handler.handle(event({ attemptNumber: 2, cycleAttemptCount: 2 }))).rejects.toMatchObject({
+      failure: { classification: "PERMANENT", code: "WEBHOOK_RESPONSE_REJECTED" },
+    });
+    expect(requests).toEqual(["/permanent", "/transient", "/healthy", "/transient"]);
+    expect([...persistence.deliveries.values()]).toMatchObject([
+      { failureCode: "WEBHOOK_RESPONSE_REJECTED", attemptCount: 1 },
+      { state: "DELIVERED", attemptCount: 2 },
+      { state: "DELIVERED", attemptCount: 1 },
+    ]);
+    await expect(handler.handle(event({ attemptNumber: 3, cycleAttemptCount: 1 }))).rejects.toMatchObject({
+      failure: { classification: "PERMANENT" },
+    });
+    expect(requests).toEqual(["/permanent", "/transient", "/healthy", "/transient", "/permanent"]);
+  });
+
   test("classifies redirects permanently and timeouts transiently without persisting raw responses", async () => {
     const cases = [
       {

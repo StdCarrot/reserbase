@@ -83,12 +83,18 @@ function releasedResourceIntervals(before: readonly Booking[], after: readonly B
 function onDemandTarget(booking: Booking, allocations = booking.allocations) {
   const resourcePreferences = preferences(allocations);
   if (resourcePreferences.length === 0) return null;
+  const startInstant = allocations.reduce((start, allocation) => (
+    start < allocation.allocationStartInstant ? start : allocation.allocationStartInstant
+  ), booking.startInstant);
+  const endInstant = allocations.reduce((end, allocation) => (
+    end > allocation.allocationEndInstant ? end : allocation.allocationEndInstant
+  ), booking.endInstant);
   return createOnDemandWaitlistTarget({
     kind: "ON_DEMAND",
     serviceOfferingId: booking.serviceOfferingId,
     scopeNodeId: booking.scopeNodeId,
-    startInstant: booking.startInstant,
-    endInstant: booking.endInstant,
+    startInstant,
+    endInstant,
     timeZone: booking.timeZone,
     resourcePreferences,
   });
@@ -164,11 +170,12 @@ export async function appendWaitlistPromotionRequest(
     organizationId: input.booking.organizationId,
     releasedQuantity: input.releasedQuantity,
     sourceEventId: input.sourceEventId,
+    seriesRelease: target.kind === "FIXED_OCCURRENCE" && target.bookingSeriesId !== null ? true : undefined,
     target,
   });
 }
 
-export async function appendSeriesInventoryReleaseRequests(
+export async function appendBookingInventoryReleaseRequests(
   dataSource: DataSource,
   manager: EntityManager,
   sourceEventId: string,

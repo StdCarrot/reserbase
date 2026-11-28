@@ -15,11 +15,11 @@ test.each(RELEASE_DATABASE_TARGETS)("records the full $key migration lifecycle a
 
   expect(evidence.engineVersion).toMatch(/\b\d+\.\d+(?:\.\d+)?\b/);
   expect(evidence.applied.map(({ timestamp }) => timestamp)).toEqual(
-    Array.from({ length: 23 }, (_, index) => index + 1)
+    Array.from({ length: 25 }, (_, index) => index + 1)
       .filter((timestamp) => target.dialect === "sqlite" || timestamp !== 2),
   );
   expect(evidence.repeatApplied).toEqual([]);
-  expect(evidence.reversedLatest.map(({ timestamp }) => timestamp)).toEqual([23]);
+  expect(evidence.reversedLatest.map(({ timestamp }) => timestamp)).toEqual([25, 24, 23]);
   expect(evidence.forwardOnly.timestamp).toBe(22);
   expect(evidence.reversedHistorical.map(({ timestamp }) => timestamp)).toEqual(
     Array.from({ length: 21 }, (_, index) => 21 - index)
@@ -30,7 +30,7 @@ test.each(RELEASE_DATABASE_TARGETS)("records the full $key migration lifecycle a
   ]);
   expect(evidence.recovery.existingRequirement).toBe("PER_BOOKING");
   expect(evidence.recovery.retainedRequirement).toBe("PER_PARTICIPANT");
-  expect(evidence.recovery.reapplied.map(({ timestamp }) => timestamp)).toEqual([22, 23]);
+  expect(evidence.recovery.reapplied.map(({ timestamp }) => timestamp)).toEqual([22, 23, 24, 25]);
   expect(evidence.ownedObjects).toEqual(expect.arrayContaining([
     expect.objectContaining({ kind: "table", name: expect.stringMatching(/resource_requirement$/) }),
     expect.objectContaining({ kind: "table", name: expect.stringMatching(/offering_invitation$/) }),

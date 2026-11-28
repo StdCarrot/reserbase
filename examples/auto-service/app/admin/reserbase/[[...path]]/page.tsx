@@ -1,6 +1,6 @@
 import { ADMIN_CAPABILITY_PERMISSIONS, AdminApp, type ExtensionAdminPageRegistration } from "@reserbase/admin";
-import { createClientSession } from "@reserbase/next";
-import { headers } from "next/headers.js";
+import { createClientSession, prepareNextRequest } from "@reserbase/next";
+import { cookies, headers } from "next/headers.js";
 
 import { autoServiceComposition, autoServiceRegistry } from "../../../../src/reserbase.js";
 
@@ -15,7 +15,11 @@ export default async function VehicleAdministration({ params }: Readonly<{
   const protocol = requestHeaders.get("x-forwarded-proto")?.split(",")[0] ?? "http";
   const { administrationPath, apiPath } = autoServiceComposition.publicMountPaths;
   const request = new Request(`${protocol}://${host}${administrationPath}`, { headers: requestHeaders });
-  const context = await autoServiceComposition.server.core.resolveRequestContext(request);
+  const { requestContext } = autoServiceComposition.next;
+  const context = await autoServiceComposition.server.core.resolveRequestContext(
+    prepareNextRequest(request, requestContext).request,
+  );
+  const csrfToken = (await cookies()).get(requestContext.csrfCookieName)?.value;
   const registry = autoServiceRegistry(autoServiceComposition.dataSource);
   const session = createClientSession({
     context,
@@ -35,6 +39,9 @@ export default async function VehicleAdministration({ params }: Readonly<{
       mountPath={administrationPath}
       currentPath={path.length ? `${administrationPath}/${path.join("/")}` : administrationPath}
       session={session}
+      csrfHeaderName={requestContext.csrfHeaderName}
+      {...(csrfToken === undefined ? {} : { csrfToken })}
+      availableOperations={Object.keys(autoServiceComposition.server.operations ?? {})}
       extensionPages={extensionPages}
     />
   );

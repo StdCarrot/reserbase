@@ -193,6 +193,36 @@ async function fixture(input: Readonly<{
 }
 
 describe("waitlist promotion", () => {
+  test("uses the offering policy for public joins and checks disablement", async () => {
+    const current = await fixture();
+    const entry = core.createWaitlistEntry({
+      ...(await current.repository.findById(current.customer, "entry-1"))!,
+      waitlistEntryId: "configured-join",
+      promotionPolicy: "AUTO_CONFIRM",
+    });
+    await expect(current.repository.insertConfigured(current.customer, entry))
+      .resolves.toMatchObject({ promotionPolicy: "FIFO_HOLD" });
+    const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(current.dataSource);
+    await tenancy.policyAssignments.put(current.customer, {
+      owner: { organizationId: "organization-a", kind: "OFFERING", ownerId: "offering-fixed" },
+      policyKey: "waitlist",
+      value: { state: "VALUE", value: "MANUAL" },
+    });
+    await expect(current.repository.insertConfigured(current.customer, core.createWaitlistEntry({
+      ...entry,
+      waitlistEntryId: "manual-join",
+    }))).resolves.toMatchObject({ promotionPolicy: "MANUAL" });
+    await tenancy.policyAssignments.put(current.customer, {
+      owner: { organizationId: "organization-a", kind: "OFFERING", ownerId: "offering-fixed" },
+      policyKey: "waitlist",
+      value: { state: "DISABLED" },
+    });
+    await expect(current.repository.insertConfigured(current.customer, core.createWaitlistEntry({
+      ...entry,
+      waitlistEntryId: "disabled-join",
+    }))).rejects.toMatchObject({ code: "WAITLIST_NOT_AVAILABLE" });
+  });
+
   test("dead-letters a malformed promotion event without reserving capacity", async () => {
     const current = await fixture({ policies: ["FIFO_HOLD"] });
     await typeormAdapter.createTypeOrmOutboxRepository(current.dataSource).append({
@@ -343,7 +373,7 @@ describe("waitlist promotion", () => {
     });
   });
 
-  test("promotes an exact on-demand resource target after cancellation", async () => {
+  test.each(["cancel", "reschedule", "reject", "cancel-buffered"] as const)("promotes an overlapping on-demand waitlist target after %s", async (release) => {
     const current = await fixture({ policies: [] });
     const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(
       current.dataSource,
@@ -387,7 +417,9 @@ describe("waitlist promotion", () => {
     await schedules.replace(current.customer, core.createScheduleOwnerReference({
       kind: "RESOURCE",
       ownerId: "resource-on-demand",
-    }), schedule());
+    }), release === "cancel-buffered"
+      ? core.createSchedule({ ...schedule(), cleanupBufferMinutes: 30 })
+      : schedule());
     await schedules.replace(current.customer, core.createScheduleOwnerReference({
       kind: "RESOURCE",
       ownerId: "resource-alternate",
@@ -409,6 +441,7 @@ describe("waitlist promotion", () => {
         targetId: "resource-on-demand",
         resourceCount: 1,
         capacityUnitsPerResource: 1,
+        capacityUnitBasis: "PER_PARTICIPANT",
         customerSelectionAllowed: true,
         deferredPoolCapacity: null,
         eligibleResourceIds: [],
@@ -418,8 +451,8 @@ describe("waitlist promotion", () => {
       kind: "ON_DEMAND",
       serviceOfferingId: "offering-on-demand",
       scopeNodeId: "location",
-      startInstant: "2027-07-20T11:00:00.000Z",
-      endInstant: "2027-07-20T12:00:00.000Z",
+      startInstant: release === "cancel-buffered" ? "2027-07-20T12:00:00.000Z" : "2027-07-20T11:30:00.000Z",
+      endInstant: release === "cancel-buffered" ? "2027-07-20T13:00:00.000Z" : "2027-07-20T12:30:00.000Z",
       timeZone: "UTC",
       resourcePreferences: [{
         targetKind: "RESOURCE",
@@ -443,13 +476,34 @@ describe("waitlist promotion", () => {
       createdAt: "2026-07-29T00:00:00.000Z",
       updatedAt: "2026-07-29T00:00:00.000Z",
     }));
+    await current.repository.insert(current.customer, core.createWaitlistEntry({
+      organizationId: "organization-a",
+      waitlistEntryId: "entry-oversized",
+      createdByPrincipalId: "customer",
+      target,
+      quantity: 2,
+      promotionPolicy: "FIFO_HOLD",
+      state: "WAITING",
+      eligibility: { status: "ELIGIBLE" },
+      offerExpiresAt: null,
+      promotionClaim: null,
+      createdAt: "2026-07-28T00:00:00.000Z",
+      updatedAt: "2026-07-28T00:00:00.000Z",
+    }));
     const bookingService = createBookingService({ dataSource: current.dataSource });
+    if (release === "reject") {
+      await tenancy.policyAssignments.put(current.customer, {
+        owner: { organizationId: "organization-a", kind: "OFFERING", ownerId: "offering-on-demand" },
+        policyKey: "approval",
+        value: { state: "VALUE", value: { required: true, requirementId: "approval", rule: "MANAGER" } },
+      });
+    }
     const created = await bookingService.createPublic(current.customer, {
       serviceOfferingId: "offering-on-demand",
       requestedTime: {
         kind: "ON_DEMAND",
-        startInstant: target.startInstant,
-        endInstant: target.endInstant,
+        startInstant: "2027-07-20T11:00:00.000Z",
+        endInstant: "2027-07-20T12:00:00.000Z",
         timeZone: target.timeZone,
       },
       partySize: 1,
@@ -461,11 +515,28 @@ describe("waitlist promotion", () => {
       }],
       idempotencyKey: "on-demand-owner",
     });
-    await bookingService.cancelPublic(current.customer, {
-      bookingId: (created.payload as { bookingId: string }).bookingId,
-      reason: "release on-demand resource",
-      idempotencyKey: "on-demand-release",
-    });
+    const bookingId = (created.payload as { bookingId: string }).bookingId;
+    if (release === "reschedule") {
+      await bookingService.reschedulePublic(current.customer, {
+        bookingId,
+        requestedTime: {
+          kind: "ON_DEMAND",
+          startInstant: "2027-07-20T13:00:00.000Z",
+          endInstant: "2027-07-20T14:00:00.000Z",
+          timeZone: "UTC",
+        },
+        resourceSelections: [],
+        idempotencyKey: "on-demand-release",
+      });
+    } else if (release === "reject") {
+      await bookingService.rejectPublic(current.manager, { bookingId, reason: null, idempotencyKey: "on-demand-release" });
+    } else {
+      await bookingService.cancelPublic(current.customer, {
+        bookingId,
+        reason: "release on-demand resource",
+        idempotencyKey: "on-demand-release",
+      });
+    }
 
     const runner = createJobRunner({
       outboxStore: typeormAdapter.createTypeOrmOutboxRepository(
@@ -488,6 +559,11 @@ describe("waitlist promotion", () => {
       current.customer,
       "entry-on-demand",
     )).resolves.toMatchObject({ state: "OFFERED" });
+    await expect(current.repository.findById(current.customer, "entry-oversized"))
+      .resolves.toMatchObject({
+        state: "WAITING",
+        eligibility: { status: "INELIGIBLE", reason: "INVENTORY_CAPACITY_CONFLICT" },
+      });
   });
 
   test("serializes competing cancellations and promotions without overbooking", async () => {
@@ -742,6 +818,68 @@ describe("waitlist promotion", () => {
     })).resolves.toEqual(promoted);
     await expect(current.dataSource.getRepository("ReserbaseBooking").count())
       .resolves.toBe(1);
+  });
+
+  test.each(["free", "unpaid", "paid"] as const)("accepts and replays a %s FIFO offer", async (payment) => {
+    const current = await fixture({ paymentRequired: payment !== "free" });
+    const offered = await current.service.promote(current.manager, {
+      target: current.target,
+      idempotencyKey: "offer-to-accept",
+    });
+    if (payment === "paid") {
+      const { bookingId } = offered.payload as { bookingId: string };
+      await typeormAdapter.runTypeOrmBookingTransitionTransaction(current.dataSource, async (manager) => {
+        const bookings = typeormAdapter.createTypeOrmBookingTransitionRepository(current.dataSource, manager);
+        const booking = await bookings.findById(current.customer, bookingId);
+        const satisfiedInstant = (await typeormAdapter.readDatabaseTime(manager)).toISOString();
+        const paid = await bookings.apply(current.customer, core.satisfyBookingRequirement(booking!, {
+          requirementId: "payment",
+          satisfiedInstant,
+        }));
+        expect(paid.status).toBe("HOLD");
+      });
+    }
+    const input = { waitlistEntryId: "entry-1", idempotencyKey: "accept-fifo" };
+    const accepted = await current.service.accept(current.customer, input);
+    expect(accepted).toMatchObject({
+      category: "VALUE",
+      payload: { bookingStatus: payment === "unpaid" ? "PENDING" : "CONFIRMED", state: "PROMOTED" },
+    });
+    await expect(current.service.accept(current.customer, input)).resolves.toEqual(accepted);
+    await expect(current.repository.findById(current.customer, "entry-1"))
+      .resolves.toMatchObject({ state: "PROMOTED", offerExpiresAt: null });
+    await expect(current.dataSource.getRepository("ReserbaseOccurrence").findOneByOrFail({
+      organizationId: "organization-a",
+      occurrenceId: "occurrence-one",
+    })).resolves.toMatchObject({ reservedQuantity: 1 });
+  });
+
+  test("rejects an expired offer and hides an offer from a different principal", async () => {
+    const current = await fixture();
+    await current.service.promote(current.manager, {
+      target: current.target,
+      idempotencyKey: "offer-that-expires",
+    });
+    await expect(current.service.accept(current.manager, {
+      waitlistEntryId: "entry-1",
+      idempotencyKey: "foreign-offer",
+    })).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    const now = await typeormAdapter.readDatabaseTime(current.dataSource.manager);
+    const expiredAt = new Date(now.getTime() - 60_000);
+    await current.dataSource.getRepository("ReserbaseWaitlistEntry").update({
+      organizationId: "organization-a",
+      waitlistEntryId: "entry-1",
+    }, { offerExpiresAt: expiredAt, updatedAt: new Date(now.getTime() - 120_000) });
+    await current.dataSource.getRepository("ReserbaseBooking").update({
+      organizationId: "organization-a",
+    }, {
+      createdAt: new Date(now.getTime() - 120_000),
+      holdExpiresAt: expiredAt,
+    });
+    await expect(current.service.accept(current.customer, {
+      waitlistEntryId: "entry-1",
+      idempotencyKey: "expired-offer",
+    })).rejects.toMatchObject({ code: "WAITLIST_PROMOTION_CONFLICT" });
   });
 
   test("observes committed waitlist outcomes once across idempotent replays", async () => {

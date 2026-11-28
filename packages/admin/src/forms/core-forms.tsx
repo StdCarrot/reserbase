@@ -41,15 +41,32 @@ export function createPolicyOverrideValue(
   try {
     value = JSON.parse(serializedValue) as JsonValue;
   } catch (error) {
-    throw new TypeError("Policy VALUE must be valid JSON.", { cause: error });
+    throw new FieldInputError("value", true, { cause: error });
   }
   return Object.freeze({ state, value });
+}
+
+class FieldInputError extends TypeError {
+  constructor(
+    readonly fieldName: string,
+    readonly invalidJson = false,
+    options?: ErrorOptions,
+  ) {
+    super(invalidJson ? "Expected valid JSON." : "Expected a valid field value.", options);
+  }
+}
+
+function clearFieldError(event: FormEvent<HTMLFormElement>) {
+  const field = event.target;
+  if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement) {
+    field.setCustomValidity("");
+  }
 }
 
 function stringField(formData: FormData, name: string) {
   const value = formData.get(name);
   if (typeof value !== "string" || value.trim().length === 0) {
-    throw new TypeError(`${name} is required.`);
+    throw new FieldInputError(name);
   }
   return value.trim();
 }
@@ -59,7 +76,7 @@ function jsonField(formData: FormData, name: string): JsonValue {
   try {
     return JSON.parse(value) as JsonValue;
   } catch (error) {
-    throw new TypeError(`${name} must be valid JSON.`, { cause: error });
+    throw new FieldInputError(name, true, { cause: error });
   }
 }
 
@@ -71,7 +88,7 @@ function policyState(formData: FormData): PolicyOverrideState {
     && state !== "DISABLED"
     && state !== "UNLIMITED"
   ) {
-    throw new TypeError("Policy override state is invalid.");
+    throw new FieldInputError("state");
   }
   return state;
 }
@@ -80,11 +97,26 @@ function submitHandler(
   operationId: CoreOperationId,
   createInput: (formData: FormData) => OperationInput,
   onSubmit: AdminFormSubmit | undefined,
+  translator: AdminTranslator,
 ) {
   if (onSubmit === undefined) return undefined;
   return (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void onSubmit(operationId, createInput(new FormData(event.currentTarget)));
+    const form = event.currentTarget;
+    let input: OperationInput;
+    try {
+      input = createInput(new FormData(form));
+    } catch (error) {
+      if (!(error instanceof FieldInputError)) throw error;
+      const field = form.elements.namedItem(error.fieldName);
+      if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement) {
+        field.setCustomValidity(translator.translate(error.invalidJson ? "form.invalidJson" : "form.invalidValue"));
+        field.reportValidity();
+        field.focus();
+      }
+      return;
+    }
+    void onSubmit(operationId, input);
   };
 }
 
@@ -115,11 +147,13 @@ export function PolicyOverrideForm(props: Readonly<{
       ),
     } }),
     props.onSubmit,
+    translator,
   );
 
   return (
     <form
       onSubmit={handleSubmit}
+      onInput={clearFieldError}
       aria-labelledby="policy-form-title"
       aria-describedby={props.errorId}
     >
@@ -155,7 +189,10 @@ export function PolicyOverrideForm(props: Readonly<{
         </div>
       ) : <input type="hidden" name="policyKey" value={props.policyKey} />}
       <label htmlFor="policy-state">{translator.translate("policy.overrideState")}</label>
-      <select id="policy-state" name="state" defaultValue="INHERIT">
+      <select id="policy-state" name="state" defaultValue="INHERIT" onChange={(event) => {
+        const value = event.currentTarget.form?.elements.namedItem("value");
+        if (value instanceof HTMLInputElement) value.setCustomValidity("");
+      }}>
         <option value="INHERIT">{translator.translate("policy.inherit")}</option>
         <option value="VALUE">{translator.translate("policy.value")}</option>
         <option value="DISABLED">{translator.translate("policy.disabled")}</option>
@@ -180,7 +217,7 @@ export interface CoreFormDefinition {
   readonly fields: readonly Readonly<{
     name: string;
     label: string;
-    kind?: "text" | "json";
+    kind?: "text" | "json" | "nullable-text" | "number";
     required?: boolean;
   }>[];
 }
@@ -190,8 +227,14 @@ function coreFieldValue(
   field: CoreFormDefinition["fields"][number],
 ) {
   const raw = formData.get(field.name);
+  if (field.kind === "nullable-text" && (raw === null || raw === "")) return null;
   if (field.required === false && (raw === null || raw === "")) {
     return undefined;
+  }
+  if (field.kind === "number") {
+    const value = Number(stringField(formData, field.name));
+    if (!Number.isSafeInteger(value)) throw new FieldInputError(field.name);
+    return value;
   }
   return field.kind === "json"
     ? jsonField(formData, field.name)
@@ -214,12 +257,14 @@ export function CoreMutationForm(props: Readonly<{
       ]),
     )) as JsonObject }),
     props.onSubmit,
+    translator,
   );
   const formId = `admin-form-${props.definition.operationId.replaceAll(".", "-")}`;
 
   return (
     <form
       onSubmit={handleSubmit}
+      onInput={clearFieldError}
       aria-labelledby={`${formId}-title`}
       aria-describedby={props.errorId}
     >
@@ -229,7 +274,7 @@ export function CoreMutationForm(props: Readonly<{
           <label htmlFor={`${formId}-${field.name}`}>{field.label}</label>
           {field.kind === "json"
             ? <textarea id={`${formId}-${field.name}`} name={field.name} required={field.required !== false} />
-            : <input id={`${formId}-${field.name}`} name={field.name} required={field.required !== false} />}
+            : <input id={`${formId}-${field.name}`} name={field.name} type={field.kind === "number" ? "number" : "text"} required={field.required !== false} />}
         </div>
       ))}
       <button type="submit">{translator.translate("form.submit", {
@@ -262,11 +307,13 @@ export function PathMutationForm(props: Readonly<{
       ]))) as JsonObject,
     }),
     props.onSubmit,
+    translator,
   );
   const formId = `admin-form-${props.operationId.replaceAll(".", "-")}`;
   return (
     <form
       onSubmit={handleSubmit}
+      onInput={clearFieldError}
       aria-labelledby={`${formId}-title`}
       aria-describedby={props.errorId}
     >
@@ -282,7 +329,7 @@ export function PathMutationForm(props: Readonly<{
           <label htmlFor={`${formId}-${field.name}`}>{field.label}</label>
           {field.kind === "json"
             ? <textarea id={`${formId}-${field.name}`} name={field.name} required={field.required !== false} />
-            : <input id={`${formId}-${field.name}`} name={field.name} required={field.required !== false} />}
+            : <input id={`${formId}-${field.name}`} name={field.name} type={field.kind === "number" ? "number" : "text"} required={field.required !== false} />}
         </div>
       ))}
       <button type="submit">{translator.translate("form.submit", {

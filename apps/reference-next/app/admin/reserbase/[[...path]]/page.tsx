@@ -5,7 +5,7 @@ import {
 } from "@reserbase/admin";
 import {
   createClientSession,
-  resolveNextRequestContextConfig,
+  prepareNextRequest,
 } from "@reserbase/next";
 import { cookies, headers } from "next/headers.js";
 import * as React from "react";
@@ -30,6 +30,8 @@ export function renderReferenceAdministration(input: Readonly<{
       mountPath={mountPath}
       currentPath={currentPath}
       session={input.session}
+      csrfHeaderName={referenceNextReserbase.requestContext.csrfHeaderName}
+      availableOperations={Object.keys(referenceNextReserbase.server.operations ?? {})}
       {...(input.csrfToken === undefined ? {} : { csrfToken: input.csrfToken })}
     />
   );
@@ -50,14 +52,14 @@ export default async function ReferenceAdministrationPage(props: Readonly<{
     { headers: requestHeaders },
   );
   const context = await referenceNextReserbase.server.core.resolveRequestContext(
-    request,
+    prepareNextRequest(request, referenceNextReserbase.requestContext).request,
   );
   const session = createClientSession({
     context,
     capabilities: ADMIN_CAPABILITY_PERMISSIONS,
   });
   const requestCookies = await cookies();
-  const csrfCookieName = resolveNextRequestContextConfig(undefined).csrfCookieName;
+  const csrfCookieName = referenceNextReserbase.requestContext.csrfCookieName;
 
   return renderReferenceAdministration({
     path,

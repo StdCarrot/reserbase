@@ -279,6 +279,40 @@ describe("bounded leased job runtime", () => {
     expect(store.claim).toHaveBeenCalledTimes(1);
   });
 
+  test("does not spend an attempt on an unstarted batch tail", async () => {
+    const dataSource = await fixture();
+    await append(dataSource, "a-timeout", 1);
+    await append(dataSource, "b-tail", 1);
+    const calls: string[] = [];
+    const store = createTypeOrmOutboxRepository(dataSource);
+    const runner = createJobRunner({
+      outboxStore: store,
+      registry: createJobRegistry([{
+        jobId: "test.delivery",
+        async run(event, { signal }) {
+          calls.push(event.eventId);
+          if (event.eventId === "a-timeout") {
+            await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+          }
+        },
+      }]),
+    });
+    const input = {
+      jobId: "test.delivery", batchSize: 2, attemptLimit: 1,
+      deadlineMilliseconds: 250, leaseDurationSeconds: 30, leaseOwner: "worker",
+    };
+    await expect(runner.runOnce(input)).resolves.toMatchObject({ timedOut: true });
+    expect(calls).toEqual(["a-timeout"]);
+    await expect(store.listAttempts("b-tail")).resolves.toEqual([]);
+    await dataSource.getRepository("ReserbaseOutboxRecord").update(
+      { state: "LEASED" },
+      { leaseExpiresAt: new Date("2000-01-01T00:00:00.000Z") },
+    );
+    await expect(runner.runOnce({ ...input, leaseOwner: "recovery" })).resolves.toMatchObject({ succeeded: 1 });
+    expect(calls).toEqual(["a-timeout", "b-tail"]);
+    await expect(store.listAttempts("b-tail")).resolves.toMatchObject([{ attemptNumber: 1, outcome: "SUCCEEDED" }]);
+  });
+
   test("keeps the lease when a late handler ignores abort and prevents overlap until lease expiry", async () => {
     const dataSource = await fixture();
     await append(dataSource, "never-settles");

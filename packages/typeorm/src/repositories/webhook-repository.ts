@@ -30,7 +30,7 @@ import {
 import { readDatabaseTime } from "./database-time.js";
 import { runInTransaction, runSqliteImmediateTransaction } from "./transaction.js";
 
-const MAX_SUBSCRIPTIONS_PER_EVENT = 100;
+const SUBSCRIPTION_PAGE_SIZE = 100;
 const MAX_INSPECTION_DELIVERIES = 100;
 
 function boundedIdentifier(value: unknown, label: string, maximum = 64) {
@@ -326,7 +326,9 @@ async function requiredDelivery(
 }
 
 export interface TypeOrmWebhookRepository
-  extends WebhookSubscriptionManagementStore, WebhookDeliveryStore {}
+  extends WebhookSubscriptionManagementStore, WebhookDeliveryStore {
+  findActiveForEventPage: NonNullable<WebhookSubscriptionManagementStore["findActiveForEventPage"]>;
+}
 
 export function createTypeOrmWebhookRepository(
   dataSource: DataSource,
@@ -334,6 +336,37 @@ export function createTypeOrmWebhookRepository(
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
   }
+  const findActiveForEventPage: TypeOrmWebhookRepository["findActiveForEventPage"] = async (input) => {
+    const organizationId = boundedIdentifier(input.organizationId, "Webhook organization identifier");
+    const eventType = boundedText(input.eventType, "Webhook event type", 128);
+    const subscriptionId = input.subscriptionId === undefined
+      ? undefined
+      : boundedIdentifier(input.subscriptionId, "Webhook subscription identifier");
+    const builder = dataSource.getRepository<WebhookSubscriptionRow>(webhookSubscriptionEntityName)
+      .createQueryBuilder("subscription")
+      .where("subscription.organizationId = :organizationId AND subscription.state = :state", { organizationId, state: "ACTIVE" });
+    if (subscriptionId !== undefined) builder.andWhere("subscription.subscriptionId = :subscriptionId", { subscriptionId });
+    if (input.afterSubscriptionId !== undefined) {
+      const after = boundedIdentifier(input.afterSubscriptionId, "Webhook subscription cursor");
+      builder.andWhere("subscription.subscriptionId > :after", { after });
+    }
+    if (eventType === "webhook.test") {
+      if (subscriptionId === undefined) return Object.freeze({ items: Object.freeze([]), nextAfterSubscriptionId: null });
+    } else {
+      const match = dataSource.options.type === "postgres"
+        ? "jsonb_exists(CAST(subscription.eventTypes AS jsonb), :eventType)"
+        : dataSource.options.type === "mysql"
+          ? "JSON_CONTAINS(subscription.eventTypes, JSON_QUOTE(:eventType)) = 1"
+          : "EXISTS (SELECT 1 FROM json_each(subscription.eventTypes) AS event_type WHERE event_type.value = :eventType)";
+      builder.andWhere(match, { eventType });
+    }
+    const rows = await builder.orderBy("subscription.subscriptionId", "ASC").take(SUBSCRIPTION_PAGE_SIZE + 1).getMany();
+    const items = Object.freeze(rows.slice(0, SUBSCRIPTION_PAGE_SIZE).map(subscriptionFromRow));
+    return Object.freeze({
+      items,
+      nextAfterSubscriptionId: rows.length > SUBSCRIPTION_PAGE_SIZE ? items.at(-1)!.subscriptionId : null,
+    });
+  };
   return Object.freeze<TypeOrmWebhookRepository>({
     async create(scope, input) {
       const organization = organizationId(scope);
@@ -494,39 +527,17 @@ export function createTypeOrmWebhookRepository(
     },
 
     async findActiveForEvent(input) {
-      const organization = boundedIdentifier(
-        input.organizationId,
-        "Webhook organization identifier",
-      );
-      const eventType = boundedText(input.eventType, "Webhook event type", 128);
-      const requestedSubscription = input.subscriptionId === undefined
-        ? undefined
-        : boundedIdentifier(input.subscriptionId, "Webhook subscription identifier");
-      const rows = await dataSource.getRepository<WebhookSubscriptionRow>(
-        webhookSubscriptionEntityName,
-      ).find({
-        where: {
-          organizationId: organization,
-          state: "ACTIVE",
-          ...(requestedSubscription === undefined
-            ? {}
-            : { subscriptionId: requestedSubscription }),
-        },
-        order: { subscriptionId: "ASC" },
-        take: MAX_SUBSCRIPTIONS_PER_EVENT + 1,
-      });
-      if (rows.length > MAX_SUBSCRIPTIONS_PER_EVENT) {
+      const page = await findActiveForEventPage(input);
+      if (page.nextAfterSubscriptionId !== null) {
         throw new StableError(
           "WEBHOOK_SUBSCRIPTION_LIMIT_EXCEEDED",
-          "The webhook event matches too many subscriptions.",
+          "The webhook event matches too many subscriptions for a single selection.",
         );
       }
-      return Object.freeze(rows.map(subscriptionFromRow).filter(
-        (subscription) => eventType === "webhook.test"
-          ? requestedSubscription === subscription.subscriptionId
-          : subscription.eventTypes.includes(eventType),
-      ));
+      return page.items;
     },
+
+    findActiveForEventPage,
 
     async inspect(scope, suppliedSubscriptionId) {
       const organization = organizationId(scope);

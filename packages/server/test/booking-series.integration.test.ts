@@ -2112,6 +2112,42 @@ describe("atomic booking series persistence", () => {
       .countBy({ organizationId: "organization-a" })).resolves.toBe(2);
   });
 
+  test("preserves a series member carrying a payment intent", async () => {
+    const fixture = await createFixture();
+    const plan = createPlan("series-paid-member", 1);
+    const service = serviceFactory()({ dataSource: fixture.dataSource });
+    const input = createInput(plan, ["occurrence-1"]);
+    await service.create(fixture.activeContext, input);
+    const scope = core.createOrganizationOperationScope(fixture.activeContext);
+    await typeormAdapter.createTypeOrmPaymentRepository(fixture.dataSource).createPayment(scope, {
+      paymentIntentId: "series-payment",
+      bookingId: input.bookings[0]!.bookingId,
+      amountMinor: 2_500,
+      currency: "USD",
+      paymentRequirementId: "payment",
+      refundPolicy: "FULL_ONLY",
+    });
+
+    await expect(service.editOccurrence(fixture.activeContext, {
+      auditEntryId: "audit-paid-replacement",
+      bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T01:00:00.000Z",
+      idempotencyKey: "paid-replacement",
+      occurrenceAuditEntryId: "audit-paid-replacement-override",
+      overrideId: "override-paid-replacement",
+      recurrenceId: plan.occurrences[0]!.recurrenceId,
+      replacement: replacementBooking(
+        plan,
+        0,
+        "series-paid-member-booking-new",
+        "occurrence-4",
+        "2026-08-10T10:00:00.000Z",
+      ),
+    })).rejects.toMatchObject({ code: "PAYMENT_STATE_CONFLICT" });
+    await expect(fixture.dataSource.getRepository("ReserbaseBooking").find())
+      .resolves.toMatchObject([{ bookingId: input.bookings[0]!.bookingId }]);
+  });
+
   test("derives protected replacement state and ignores injected fields", async () => {
     const fixture = await createFixture();
     const plan = createPlan("series-protected-replacement", 1);
@@ -4189,6 +4225,57 @@ test.each([
   },
   120_000,
 );
+
+test("promotes the fixed occurrence waitlist after ordinary cancellation of a series member", async () => {
+  const { dataSource, activeContext } = await createFixture();
+  const plan = createPlan("series-member-waitlist", 2);
+  const created = await serviceFactory()({ dataSource })
+    .create(activeContext, createInput(plan, ["occurrence-1", "occurrence-2"]));
+  const { bookingIds } = created.payload as { bookingIds: string[] };
+  const customer = context("participant");
+  const waitlist = typeormAdapter.createTypeOrmWaitlistRepository(dataSource);
+  await waitlist.insert(customer, core.createWaitlistEntry({
+    organizationId: customer.organizationId,
+    waitlistEntryId: "ordinary-member-waitlist",
+    createdByPrincipalId: "participant",
+    target: core.createFixedOccurrenceWaitlistTarget({
+      kind: "FIXED_OCCURRENCE",
+      serviceOfferingId: plan.serviceOfferingId,
+      scopeNodeId: plan.scopeNodeId,
+      occurrenceId: "occurrence-1",
+      bookingSeriesId: null,
+      recurrenceId: null,
+      capacityState: "FINITE",
+    }),
+    quantity: 1,
+    promotionPolicy: "FIFO_HOLD",
+    state: "WAITING",
+    eligibility: { status: "ELIGIBLE" },
+    offerExpiresAt: null,
+    promotionClaim: null,
+    createdAt: "2026-07-14T00:00:00.000Z",
+    updatedAt: "2026-07-14T00:00:00.000Z",
+  }));
+  await server.createBookingService({ dataSource }).cancelPublic(activeContext, {
+    bookingId: bookingIds[0]!,
+    reason: null,
+    idempotencyKey: "ordinary-cancel-waitlist",
+  });
+  const runner = server.createJobRunner({
+    outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
+    registry: server.createJobRegistry([server.createWaitlistPromotionJob({ actorPrincipalId: "manager", dataSource })]),
+  });
+  await expect(runner.runOnce({
+    batchSize: 1,
+    attemptLimit: 1,
+    deadlineMilliseconds: 5_000,
+    leaseDurationSeconds: 10,
+    leaseOwner: "ordinary-series-release-worker",
+    jobId: server.WAITLIST_PROMOTION_JOB_ID,
+  })).resolves.toMatchObject({ succeeded: 1 });
+  await expect(waitlist.findById(customer, "ordinary-member-waitlist"))
+    .resolves.toMatchObject({ state: "OFFERED" });
+});
 
 test("does not publish promotions when a whole-series edit swaps occupied occurrences", async () => {
   const { dataSource, activeContext } = await createFixture();

@@ -40,7 +40,7 @@ import {
 import {
   PAYMENT_PROVIDER_JOB_ID,
   createPaymentProviderDispatchHandler,
-  createPaymentRefundDeliveryEffect,
+  createRejectedBookingRefundRecoveryEffect,
 } from "../payments/payment-service.js";
 import { createWaitlistPromotionJob } from "../waitlist/promotion-job.js";
 import { WAITLIST_PROMOTION_JOB_ID } from "../waitlist/promotion-outbox.js";
@@ -161,11 +161,12 @@ export function createReferenceDeliveryComposition(config: Readonly<{
     const registry = createJobRegistry([
       createBookingDomainDeliveryHandler({
         effects: [
-          createWebhookDeliveryEffect(webhookHandler),
-          createPaymentRefundDeliveryEffect({
+          // Rejected bookings queued before the transactional refund hook still need recovery.
+          createRejectedBookingRefundRecoveryEffect({
             actorPrincipalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
             dataSource,
           }),
+          createWebhookDeliveryEffect(webhookHandler),
         ],
       }),
       createPaymentProviderDispatchHandler({

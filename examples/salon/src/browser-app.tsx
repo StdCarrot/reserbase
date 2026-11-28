@@ -2,7 +2,7 @@
 
 import { createAdminTranslator } from "@reserbase/admin";
 import { ReserbaseApiError, createReserbaseClient } from "@reserbase/sdk";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   eligibleStylistId, offeringId, organizationId, requirementId, salonDate, type SalonMode,
@@ -35,6 +35,8 @@ export function SalonBrowserApp({
 }: Readonly<{ organizationDefaultLocale?: string }>) {
   const [mode, setMode] = useState<CustomerMode>("selected");
   const [localDate, setLocalDate] = useState(salonDate);
+  const availabilityGeneration = useRef(0);
+  const bookingAttempts = useRef(new Map<string, string>());
   const [starts, setStarts] = useState<readonly string[]>([]);
   const [start, setStart] = useState("");
   const [booking, setBooking] = useState<BookingState | null>(null);
@@ -62,6 +64,7 @@ export function SalonBrowserApp({
   }
 
   async function readAvailability() {
+    const generation = availabilityGeneration.current;
     const result = await client().availabilityRead({
       organizationId,
       query: {
@@ -72,6 +75,7 @@ export function SalonBrowserApp({
         displayTimeZone: "UTC",
       },
     }) as unknown as readonly { startInstant: string }[];
+    if (generation !== availabilityGeneration.current) return;
     const values = result.map(({ startInstant }) => startInstant);
     setStarts(values);
     setStart(values[0] ?? "");
@@ -86,9 +90,12 @@ export function SalonBrowserApp({
   }
 
   async function book() {
+    const intent = JSON.stringify([mode, start]);
+    const idempotencyKey = bookingAttempts.current.get(intent) ?? crypto.randomUUID();
+    bookingAttempts.current.set(intent, idempotencyKey);
     const result = await client().bookingCreate({
       organizationId,
-      idempotencyKey: crypto.randomUUID(),
+      idempotencyKey,
       body: {
         serviceOfferingId: offeringId(mode),
         requestedTime: {
@@ -101,8 +108,11 @@ export function SalonBrowserApp({
         partySize: 1,
         resourceSelections: mode === "selected" ? selection(mode) : [],
       },
-    }) as { bookingId: string };
-    await readBooking(result.bookingId);
+    }) as unknown as BookingState;
+    bookingAttempts.current.delete(intent);
+    setBooking(result);
+    setManagementStatus("");
+    setPaymentIntentId("");
   }
 
   async function manage(action: "approve" | "assign") {
@@ -161,6 +171,7 @@ export function SalonBrowserApp({
           <label>
             Stylist preference
             <select data-control="mode" value={mode} onChange={(event) => {
+              availabilityGeneration.current += 1;
               setMode(event.target.value as CustomerMode);
               setStarts([]);
               setStart("");
@@ -180,6 +191,7 @@ export function SalonBrowserApp({
             <input
               data-control="date" type="date" value={localDate}
               onChange={(event) => {
+                availabilityGeneration.current += 1;
                 setLocalDate(event.target.value);
                 setStarts([]);
                 setStart("");
@@ -217,6 +229,7 @@ export function SalonBrowserApp({
       {booking === null ? null : (
         <section aria-label="Committed booking">
           <h2>Booking</h2>
+          <p>{booking.bookingId}</p>
           <p data-result="booking" data-booking-id={booking.bookingId}>
             {booking.status} · {booking.allocations.map(({ targetId }) => targetId).join(", ") || "Unassigned"}
           </p>

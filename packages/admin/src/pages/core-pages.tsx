@@ -76,8 +76,6 @@ const pages: readonly CoreAdminPageDefinition[] = [
       operationId: "organization.update", title: "Update organization",
       fields: [
         { name: "displayName", label: "Display name" },
-        { name: "defaultLocale", label: "Default locale" },
-        { name: "timeZone", label: "IANA timezone" },
       ],
     },
   },
@@ -90,10 +88,10 @@ const pages: readonly CoreAdminPageDefinition[] = [
       operationId: "scope.create", title: "Create scope",
       fields: [
         { name: "scopeNodeId", label: "Scope identifier" },
-        { name: "parentScopeNodeId", label: "Parent scope identifier", required: false },
+        { name: "parentScopeNodeId", label: "Parent scope identifier", kind: "nullable-text", required: false },
         { name: "kind", label: "Scope kind" },
         { name: "displayName", label: "Display name" },
-        { name: "timeZone", label: "IANA timezone" },
+        { name: "state", label: "Lifecycle state" },
       ],
     },
   },
@@ -274,13 +272,15 @@ export type AdminPageState =
       resource: JsonValue;
       secret: string | null;
     }>
-  | Readonly<{ status: "ready"; data?: JsonValue }>;
+  | Readonly<{ status: "ready"; data?: JsonValue; listCursors?: readonly (string | undefined)[] }>;
 
 export function CoreAdminPage(props: Readonly<{
   page: CoreAdminPageDefinition;
   capabilities: AdminCapabilities;
+  availableOperations?: ReadonlySet<string>;
   state: AdminPageState;
   onRetry?: () => void;
+  onListPage?: (cursors: readonly (string | undefined)[]) => void;
   onQuery?: AdminQuerySubmit;
   onSubmit?: AdminFormSubmit;
   translator?: AdminTranslator;
@@ -288,6 +288,13 @@ export function CoreAdminPage(props: Readonly<{
   const translator = props.translator ?? ENGLISH_ADMIN_TRANSLATOR;
   const canManage = props.page.manageCapability === undefined
     || props.capabilities[props.page.manageCapability] === true;
+  const listCursors = props.state.status === "ready" && props.page.queryOperation !== undefined
+    ? props.state.listCursors ?? [undefined]
+    : undefined;
+  const data = props.state.status === "ready" ? props.state.data : undefined;
+  const nextCursor = typeof data === "object" && data !== null && !Array.isArray(data)
+    && "nextCursor" in data && typeof data.nextCursor === "string" ? data.nextCursor : undefined;
+  const canUse = (operation: string) => props.availableOperations?.has(operation) ?? true;
   return (
     <section aria-labelledby="admin-page-title">
       <h2 id="admin-page-title">{props.page.label}</h2>
@@ -313,6 +320,20 @@ export function CoreAdminPage(props: Readonly<{
           {JSON.stringify(props.state.data, null, 2)}
         </pre>
       )}
+      {listCursors !== undefined && props.onListPage !== undefined && (
+        <>
+          {listCursors.length > 1 && (
+            <button type="button" onClick={() => props.onListPage!(listCursors.slice(0, -1))}>
+              {translator.translate("admin.previousPage")}
+            </button>
+          )}
+          {nextCursor !== undefined && (
+            <button type="button" onClick={() => props.onListPage!([...listCursors, nextCursor])}>
+              {translator.translate("admin.nextPage")}
+            </button>
+          )}
+        </>
+      )}
       {props.state.status === "one-time-secret" && (
         <pre
           data-reserbase-one-time-secret="true"
@@ -326,52 +347,57 @@ export function CoreAdminPage(props: Readonly<{
           }, null, 2)}
         </pre>
       )}
-      {canManage && props.page.form !== undefined && (
-        <CoreMutationForm
-          definition={props.page.form}
-          onSubmit={props.onSubmit}
-          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
-          translator={translator}
-        />
-      )}
-      {canManage && props.page.pathForm !== undefined && (
-        <PathMutationForm
-          {...props.page.pathForm}
-          onSubmit={props.onSubmit}
-          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
-          translator={translator}
-        />
-      )}
-      {props.page.id === "scopes"
-        && props.capabilities.policyManage === true
-        && <PolicyOverrideForm
-          onSubmit={props.onSubmit}
-          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
-          translator={translator}
-        />}
-      {props.page.id === "webhooks" && (
-        <WebhookAdministrationForms
-          canManage={canManage}
-          onQuery={props.onQuery}
-          onSubmit={props.onSubmit}
-          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
-          translator={translator}
-        />
-      )}
-      {props.page.id === "dead-letters"
-        && props.capabilities.deadLetterManage === true
-        && <DeadLetterReplayForm
-          onSubmit={props.onSubmit}
-          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
-          translator={translator}
-        />}
-      {props.page.id === "notification-templates"
-        && props.capabilities.notificationManage === true
-        && <NotificationTemplateDisableForm
-          onSubmit={props.onSubmit}
-          errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
-          translator={translator}
-        />}
+      <fieldset disabled={props.state.status === "loading"} style={{ border: 0, margin: 0, padding: 0 }}>
+        {canManage && props.page.form !== undefined && canUse(props.page.form.operationId) && (
+          <CoreMutationForm
+            definition={props.page.form}
+            onSubmit={props.onSubmit}
+            errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+            translator={translator}
+          />
+        )}
+        {canManage && props.page.pathForm !== undefined && canUse(props.page.pathForm.operationId) && (
+          <PathMutationForm
+            {...props.page.pathForm}
+            onSubmit={props.onSubmit}
+            errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+            translator={translator}
+          />
+        )}
+        {props.page.id === "scopes"
+          && props.capabilities.policyManage === true
+          && canUse("policy.putOverride")
+          && <PolicyOverrideForm
+            onSubmit={props.onSubmit}
+            errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+            translator={translator}
+          />}
+        {props.page.id === "webhooks" && (
+          <WebhookAdministrationForms
+            canManage={canManage}
+            onQuery={props.onQuery}
+            onSubmit={props.onSubmit}
+            errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+            translator={translator}
+          />
+        )}
+        {props.page.id === "dead-letters"
+          && props.capabilities.deadLetterManage === true
+          && canUse("deadLetter.replay")
+          && <DeadLetterReplayForm
+            onSubmit={props.onSubmit}
+            errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+            translator={translator}
+          />}
+        {props.page.id === "notification-templates"
+          && props.capabilities.notificationManage === true
+          && canUse("notificationTemplate.disable")
+          && <NotificationTemplateDisableForm
+            onSubmit={props.onSubmit}
+            errorId={props.state.status === "error" ? "admin-operation-error" : undefined}
+            translator={translator}
+          />}
+      </fieldset>
     </section>
   );
 }

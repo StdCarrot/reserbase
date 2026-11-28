@@ -198,6 +198,11 @@ function createRequestContext(
   const principal = copyPrincipal(auth.principal);
   const organizationId = optionalIdentifier(auth.organizationId, "organizationId");
   const sessionId = optionalIdentifier(auth.sessionId, "sessionId");
+  const authenticationMethod = auth.authenticationMethod;
+  if (authenticationMethod !== undefined
+    && authenticationMethod !== "interactive" && authenticationMethod !== "delegated") {
+    invalidRequestContext("authenticationMethod");
+  }
   if (!isNonEmpty(environment.locale)) {
     invalidRequestContext("locale");
   }
@@ -212,6 +217,7 @@ function createRequestContext(
     principal,
     organizationId,
     sessionId,
+    ...(authenticationMethod === undefined ? {} : { authenticationMethod }),
     locale: environment.locale,
     timeZone: environment.timeZone,
     permissions,

@@ -2,6 +2,7 @@ import Provider from "oidc-provider";
 import { createHash, createHmac } from "node:crypto";
 import type { DataSource, EntityManager } from "typeorm";
 
+import { runDatabaseTransaction } from "../database-operation.js";
 import { createTypeormOidcAdapter } from "../typeorm-oidc-adapter.js";
 import {
   createOAuthClientRegistry,
@@ -153,10 +154,10 @@ async function providerSnapshotTransaction<T>(
   dataSource: DataSource,
   run: (manager: EntityManager) => Promise<T>,
 ) {
-  return dataSource.options.type === "postgres"
-    || dataSource.options.type === "mysql"
-    ? dataSource.transaction("REPEATABLE READ", run)
-    : dataSource.transaction(run);
+  const type = dataSource.options.type;
+  return runDatabaseTransaction(dataSource, run, type === "postgres" || type === "mysql"
+    ? "REPEATABLE READ"
+    : undefined);
 }
 
 export async function createOAuthOidcProvider(

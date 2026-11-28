@@ -1,6 +1,6 @@
 export function renderAdminPage(importPath: string) {
   return `import { ADMIN_CAPABILITY_PERMISSIONS, AdminApp } from "@reserbase/admin";
-import { createClientSession, resolveNextRequestContextConfig } from "@reserbase/next";
+import { createClientSession, prepareNextRequest } from "@reserbase/next";
 import { cookies, headers } from "next/headers";
 
 import { getReserbase } from ${JSON.stringify(importPath)};
@@ -17,12 +17,16 @@ export default async function ReserbaseAdministration({ params }: {
   const currentPath = path.length === 0
     ? administrationPath
     : administrationPath + "/" + path.map(encodeURIComponent).join("/");
-  const request = new Request(new URL(currentPath, "http://localhost"), {
+  const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host") ?? "localhost";
+  const protocol = requestHeaders.get("x-forwarded-proto")?.split(",")[0] ?? "http";
+  const request = new Request(new URL(currentPath, protocol + "://" + host), {
     headers: requestHeaders,
   });
-  const context = await instance.server.core.resolveRequestContext(request);
+  const context = await instance.server.core.resolveRequestContext(
+    prepareNextRequest(request, instance.requestContext).request,
+  );
   const session = createClientSession({ context, capabilities: ADMIN_CAPABILITY_PERMISSIONS });
-  const { csrfCookieName } = resolveNextRequestContextConfig(undefined);
+  const { csrfCookieName, csrfHeaderName } = instance.requestContext;
   const csrfToken = (await cookies()).get(csrfCookieName)?.value;
 
   return <AdminApp
@@ -30,7 +34,9 @@ export default async function ReserbaseAdministration({ params }: {
     mountPath={administrationPath}
     currentPath={currentPath}
     session={session}
-    csrfToken={csrfToken}
+    csrfHeaderName={csrfHeaderName}
+    {...(csrfToken === undefined ? {} : { csrfToken })}
+    availableOperations={Object.keys(instance.server.operations ?? {})}
   />;
 }
 `;

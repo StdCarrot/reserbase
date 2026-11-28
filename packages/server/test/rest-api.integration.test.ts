@@ -121,13 +121,18 @@ function jsonRequest(
 
 describe("versioned REST API", () => {
   test("maps the complete operation catalog to one unique authorized route", () => {
-    expect(CORE_ROUTES).toHaveLength(115);
+    expect(CORE_ROUTES).toHaveLength(116);
     expect(new Set(CORE_ROUTES.map(({ operationId }) => operationId)))
       .toEqual(new Set(CORE_OPERATION_IDS));
     expect(new Set(CORE_ROUTES.map(({ method, path }) => `${method} ${path}`)).size)
-      .toBe(115);
+      .toBe(116);
     expect(CORE_ROUTES.map(({ operationId }) => operationId))
       .toEqual(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId));
+    expect(CORE_ROUTES).toContainEqual(expect.objectContaining({
+      operationId: "waitlist.accept",
+      method: "POST",
+      path: "/waitlist/:waitlistEntryId/accept",
+    }));
     expect(CORE_ROUTES.every(Object.isFrozen)).toBe(true);
     expect(Object.isFrozen(CORE_ROUTES)).toBe(true);
   });
@@ -167,6 +172,19 @@ describe("versioned REST API", () => {
       target: {},
       arguments: [{ cursor: null, limit: 25 }],
     });
+  });
+
+  test("dispatches the authenticated booking list without a booking identifier", async () => {
+    const operations = operationRegistry();
+    const response = await server({ operations }).handle(new Request(
+      "https://example.test/api/reserbase/v1/bookings?limit=2",
+      { headers: { "x-organization-id": "organization-one", "x-principal-id": "principal-one" } },
+    ));
+    expect(response.status).toBe(200);
+    expect(operations["booking.list"]).toHaveBeenCalledWith(expect.objectContaining({
+      target: {},
+      arguments: [{ cursor: null, limit: 2 }],
+    }));
   });
 
   test("validates and dispatches an idempotent booking command", async () => {
@@ -446,6 +464,25 @@ describe("versioned REST API", () => {
     expect(operations["refundIntent.createPartial"]).toHaveBeenCalledTimes(1);
   });
 
+  test("dispatches waitlist acceptance with the scoped owner target and idempotency key", async () => {
+    const operations = operationRegistry(async (operationId) => (
+      createApplicationResult({ category: "VALUE", payload: { operationId } })
+    ));
+    const instance = server({ operations });
+    const response = await instance.handle(jsonRequest(
+      "/api/reserbase/v1/waitlist/entry-one/accept",
+      {},
+      { "idempotency-key": "accept-offer" },
+    ));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ operationId: "waitlist.accept" });
+    expect(operations["waitlist.accept"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({ organizationId: "organization-one" }),
+      target: { waitlistEntryId: "entry-one" },
+      arguments: [{ waitlistEntryId: "entry-one", idempotencyKey: "accept-offer" }],
+    });
+  });
+
   test("dispatches manual waitlist promotion through the registered operation", async () => {
     const operations = operationRegistry(async (operationId) => (
       createApplicationResult({ category: "ACCEPTED", payload: { operationId } })
@@ -718,7 +755,7 @@ describe("versioned REST API", () => {
       { method: "PUT", headers: { accept: "application/json" } },
     ));
     expect(method.status).toBe(405);
-    expect(method.headers.get("allow")).toBe("GET, POST, OPTIONS");
+    expect(method.headers.get("allow")).toBe("GET, POST, HEAD, OPTIONS");
 
     const preflight = await instance.handle(new Request(
       "https://example.test/api/reserbase/v1/scopes",
@@ -795,5 +832,33 @@ describe("versioned REST API", () => {
       }
       await fixture.dispose();
     }
+  });
+});
+
+describe("REST HTTP response contracts", () => {
+  const path = "https://example.test/api/reserbase/v1/bookings";
+
+  test("negotiates the application/json representation by media range and quality", async () => {
+    const api = server();
+    for (const [accept, status] of [
+      ["application/*", 200],
+      ["application/vnd.example+json", 406],
+      ["application/json;q=0, */*;q=1", 406],
+    ] as const) {
+      const response = await api.handle(new Request(path, { headers: { accept } }));
+      expect(response.status).toBe(status);
+    }
+  });
+
+  test("advertises HEAD and returns an empty HEAD error response", async () => {
+    const api = server();
+    const options = await api.handle(new Request(path, { method: "OPTIONS" }));
+    expect(options.headers.get("allow")?.split(", ")).toContain("HEAD");
+    const response = await api.handle(new Request(path, {
+      method: "HEAD", headers: { accept: "text/html" },
+    }));
+    expect(response.status).toBe(406);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(await response.text()).toBe("");
   });
 });

@@ -418,6 +418,7 @@ export interface PublicBookingQueryRepository {
   list(
     scope: OrganizationOperationScope,
     query: PublicCursorQuery,
+    permissions: Readonly<{ own: boolean; managed: boolean }>,
   ): Promise<PublicPage<Booking>>;
   findById(
     scope: OrganizationOperationScope,

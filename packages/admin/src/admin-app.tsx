@@ -168,6 +168,7 @@ export interface ExtensionAdminPageRegistration {
   readonly path: string;
   readonly capability: string;
   readonly render: (input: Readonly<{
+    apiBaseUrl: string;
     client: AdminPublicClient;
     session: AdminClientSession;
   }>) => ReactNode;
@@ -272,6 +273,8 @@ export function AdminApp(props: Readonly<{
   currentPath: string;
   session: AdminClientSession;
   csrfToken?: string;
+  csrfHeaderName?: string;
+  availableOperations?: readonly string[];
   initialState?: AdminPageState;
   extensionPages?: readonly ExtensionAdminPageRegistration[];
   organizationDefaultLocale?: string;
@@ -294,9 +297,14 @@ export function AdminApp(props: Readonly<{
     props.organizationDefaultLocale,
     props.session.locale,
   ]);
-  const corePages = useMemo(() => Object.freeze(CORE_ADMIN_PAGES.map((page) => (
-    localizeCorePage(page, translator)
-  ))), [translator]);
+  const availableOperations = useMemo(() => props.availableOperations === undefined
+    ? undefined
+    : new Set(props.availableOperations), [props.availableOperations]);
+  const corePages = useMemo(() => Object.freeze(CORE_ADMIN_PAGES.filter((page) => {
+    if (availableOperations === undefined) return true;
+    return [page.queryOperation, page.form?.operationId, page.pathForm?.operationId]
+      .some((operation) => operation !== undefined && availableOperations.has(operation));
+  }).map((page) => localizeCorePage(page, translator))), [availableOperations, translator]);
   const navigation = useMemo(() => createAdminNavigation({
     mountPath: props.mountPath,
     capabilities,
@@ -308,6 +316,7 @@ export function AdminApp(props: Readonly<{
   const currentItem = navigation.find(({ href }) => href === props.currentPath)
     ?? (props.currentPath === props.mountPath ? navigation[0] : undefined);
   const page = corePages.find(({ id }) => id === currentItem?.id);
+  const queryOperation = page?.queryOperation;
   const extensionPage = extensionPages.find(({ id }) => id === currentItem?.id);
   const ExtensionPage = extensionPage?.render;
   const routeKey = currentItem?.id ?? props.currentPath;
@@ -317,7 +326,8 @@ export function AdminApp(props: Readonly<{
       ? {}
       : { organizationId: props.session.organizationId }),
     ...(props.csrfToken === undefined ? {} : { csrfToken: props.csrfToken }),
-  }), [props.apiBaseUrl, props.csrfToken, props.session.organizationId]);
+    ...(props.csrfHeaderName === undefined ? {} : { csrfHeaderName: props.csrfHeaderName }),
+  }), [props.apiBaseUrl, props.csrfHeaderName, props.csrfToken, props.session.organizationId]);
   const [state, setState] = useState<AdminPageState>(
     props.initialState ?? Object.freeze({ status: "loading" }),
   );
@@ -328,6 +338,7 @@ export function AdminApp(props: Readonly<{
   const retry = useRef<() => Promise<void>>(async () => {});
   const contextGeneration = useRef(0);
   const operationGeneration = useRef(0);
+  const pendingMutation = useRef<number | undefined>(undefined);
   const stateContextGeneration = useRef(0);
   const effectContextGeneration = useRef(0);
   const activeContext = useRef({
@@ -353,6 +364,7 @@ export function AdminApp(props: Readonly<{
     };
     contextGeneration.current += 1;
     operationGeneration.current += 1;
+    pendingMutation.current = undefined;
     mutations.current.clear();
     retry.current = async () => {};
   }
@@ -363,24 +375,27 @@ export function AdminApp(props: Readonly<{
     setState(next);
   }, [currentContextGeneration]);
 
-  const load = useCallback(async () => {
-    if (contextGeneration.current !== currentContextGeneration) return;
+  const load = useCallback(async (listCursors: readonly (string | undefined)[] = [undefined]) => {
+    if (contextGeneration.current !== currentContextGeneration || pendingMutation.current !== undefined) return;
     if (page === undefined) return;
     const generation = operationGeneration.current + 1;
     operationGeneration.current = generation;
-    if (page.queryOperation === undefined) {
+    if (queryOperation === undefined || (availableOperations !== undefined && !availableOperations.has(queryOperation))) {
       setCurrentState(Object.freeze({ status: "ready" }));
       return;
     }
+    const cursor = listCursors.at(-1);
+    retry.current = () => load(listCursors);
     setCurrentState(Object.freeze({ status: "loading" }));
     try {
-      const data = await client.query(page.queryOperation);
+      const data = await client.query(queryOperation, cursor === undefined ? {} : { query: { cursor } });
       if (
         contextGeneration.current !== currentContextGeneration
         || operationGeneration.current !== generation
       ) return;
       setCurrentState(Object.freeze({
         status: "ready",
+        listCursors,
         ...(data === undefined ? {} : { data }),
       }));
     } catch (error) {
@@ -390,13 +405,13 @@ export function AdminApp(props: Readonly<{
       ) return;
       setCurrentState(failure(error));
     }
-  }, [client, currentContextGeneration, page, setCurrentState]);
+  }, [availableOperations, client, currentContextGeneration, page, queryOperation, setCurrentState]);
 
   const submit = useCallback(async (
     operationId: CoreOperationId,
     input: OperationInput,
   ) => {
-    if (contextGeneration.current !== currentContextGeneration) return;
+    if (contextGeneration.current !== currentContextGeneration || pendingMutation.current !== undefined) return;
     const generation = operationGeneration.current + 1;
     operationGeneration.current = generation;
     const fingerprint = JSON.stringify(input);
@@ -404,6 +419,7 @@ export function AdminApp(props: Readonly<{
     const mutation = existing?.fingerprint === fingerprint
       ? existing.mutation
       : client.createMutation(operationId);
+    pendingMutation.current = generation;
     const retryable = mutation.resultPolicy === "APPLICATION";
     if (retryable) {
       mutations.current.set(
@@ -437,6 +453,8 @@ export function AdminApp(props: Readonly<{
       ) return;
       if (!retryable) retry.current = load;
       setCurrentState(failure(error, retryable));
+    } finally {
+      if (pendingMutation.current === generation) pendingMutation.current = undefined;
     }
   }, [client, currentContextGeneration, load, setCurrentState]);
 
@@ -444,7 +462,7 @@ export function AdminApp(props: Readonly<{
     operationId: CoreOperationId,
     input: OperationInput,
   ) => {
-    if (contextGeneration.current !== currentContextGeneration) return;
+    if (contextGeneration.current !== currentContextGeneration || pendingMutation.current !== undefined) return;
     const generation = operationGeneration.current + 1;
     operationGeneration.current = generation;
     retry.current = () => query(operationId, input);
@@ -482,7 +500,7 @@ export function AdminApp(props: Readonly<{
     : Object.freeze({ status: "loading" } as const);
 
   return (
-    <main data-reserbase-admin="core">
+    <main data-reserbase-admin="core" lang={translator.locale}>
       <header>
         <h1>{translator.translate("admin.title")}</h1>
         <p>{translator.translate("admin.context", {
@@ -514,14 +532,16 @@ export function AdminApp(props: Readonly<{
             <CoreAdminPage
               page={page}
               capabilities={capabilities}
+              {...(availableOperations === undefined ? {} : { availableOperations })}
               state={visibleState}
               onRetry={() => void retry.current()}
               onQuery={query}
+              onListPage={(cursors) => void load(cursors)}
               onSubmit={submit}
               translator={translator}
             />
           ) : ExtensionPage !== undefined ? (
-            <ExtensionPage client={client} session={props.session} />
+            <ExtensionPage apiBaseUrl={props.apiBaseUrl} client={client} session={props.session} />
           ) : null}
         </div>
       )}

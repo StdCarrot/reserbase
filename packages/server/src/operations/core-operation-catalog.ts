@@ -490,6 +490,7 @@ export const CORE_OPERATION_IDS = Object.freeze([
   "waitlist.join",
   "waitlist.readOwn",
   "waitlist.leave",
+  "waitlist.accept",
   "waitlist.listManaged",
   "waitlist.promote",
   "webhookSubscription.create",
@@ -559,6 +560,7 @@ const REQUIRED_IDEMPOTENCY_OPERATION_IDS = Object.freeze([
   "bookingSeries.splitForward",
   "bookingSeries.editWhole",
   "waitlist.join",
+  "waitlist.accept",
   "waitlist.promote",
   "webhookSubscription.test",
   "paymentIntent.create",
@@ -743,7 +745,7 @@ const membershipRead = authorization(alternative(
 ));
 const membershipManage = authorization(alternative(
   "reserbase.membership.manage",
-  { kind: "SCOPE", roles: MANAGER_ROLES, target: "TARGET_SCOPE" },
+  { kind: "ORGANIZATION", roles: MANAGER_ROLES },
 ));
 const catalogRead = authorization(alternative(
   "reserbase.catalog.read",
@@ -1217,6 +1219,7 @@ const CORE_OPERATION_ERROR_CODES = {
   ],
   "bookingSeries.editOccurrence": [
     ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_STATE_CONFLICT",
     "BOOKING_EXTENSION_UNSUPPORTED",
     "EXTENSION_VALIDATION_TIMEOUT",
     ...RESERVATION_ERRORS,
@@ -1226,6 +1229,7 @@ const CORE_OPERATION_ERROR_CODES = {
   ],
   "bookingSeries.splitForward": [
     ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_STATE_CONFLICT",
     ...RESERVATION_ERRORS,
     ...ASSIGNMENT_ERROR,
     ...OCCURRENCE_RESERVATION_ERROR,
@@ -1233,6 +1237,7 @@ const CORE_OPERATION_ERROR_CODES = {
   ],
   "bookingSeries.editWhole": [
     ...TENANT_TARGET_MUTATION_ERRORS,
+    "PAYMENT_STATE_CONFLICT",
     "BOOKING_EXTENSION_UNSUPPORTED",
     "EXTENSION_VALIDATION_TIMEOUT",
     ...RESERVATION_ERRORS,
@@ -1246,6 +1251,7 @@ const CORE_OPERATION_ERROR_CODES = {
   ],
   "waitlist.readOwn": TENANT_TARGET_ERRORS,
   "waitlist.leave": TENANT_TARGET_MUTATION_ERRORS,
+  "waitlist.accept": [...TENANT_TARGET_MUTATION_ERRORS, "WAITLIST_PROMOTION_CONFLICT"],
   "waitlist.listManaged": ORGANIZATION_ERRORS,
   "waitlist.promote": [
     ...TENANT_TARGET_MUTATION_ERRORS,
@@ -1537,7 +1543,12 @@ const CORE_OPERATION_DEFINITIONS = [
     mutation: true,
     success: "EMPTY",
   }),
-  defineCoreOperation("booking.list", { authorization: bookingRead }),
+  defineCoreOperation("booking.list", { authorization: authorization(
+    alternative("reserbase.booking.read", { kind: "OWNERSHIP", relation: "REQUEST_PRINCIPAL" }),
+    alternative("reserbase.booking.manage", {
+      kind: "ORGANIZATION", roles: RESOURCE_MANAGER_ROLES,
+    }),
+  ) }),
   defineCoreOperation("booking.read", { authorization: bookingRead }),
   defineCoreOperation("booking.create", {
     authorization: bookingCreate,
@@ -1598,6 +1609,9 @@ const CORE_OPERATION_DEFINITIONS = [
   defineCoreOperation("waitlist.readOwn", { authorization: waitlistOwn }),
   defineCoreOperation("waitlist.leave", {
     authorization: waitlistLeave, mutation: true, success: "EMPTY",
+  }),
+  defineCoreOperation("waitlist.accept", {
+    authorization: waitlistLeave, mutation: true,
   }),
   defineCoreOperation("waitlist.listManaged", { authorization: waitlistManage }),
   defineCoreOperation("waitlist.promote", {

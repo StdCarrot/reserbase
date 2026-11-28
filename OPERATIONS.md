@@ -34,6 +34,8 @@ Route CalDAV through the root Proxy at its configured mount when enabled. Forwar
 
 Verify authenticated discovery, a calendar read, and any enabled write through the deployed ingress. An unconfigured CalDAV mount returns 404. Use a real calendar check when replacing monitoring that depended on the former empty discovery response.
 
+CalDAV verifies the credential and its current organization access on each request in the reference host. For a custom host, enforce live membership in the CalDAV authentication callback. When a sync request returns HTTP 403 with the WebDAV `valid-sync-token` precondition, send a `sync-collection` report with an empty `sync-token` element. Refresh the local collection from the response and keep the new token. [Calendar sync migration](MIGRATIONS.md#upgrade-notes).
+
 Revoke a compromised API credential in the host that issued it. Bearer access tokens obtained through that credential's exchange are rejected after revocation by the default verifier, including tokens issued before the upgrade. Existing tokens from active credentials retain their expiry. Exchange a replacement credential to resume access. Host-owned authentication adapters must enforce their own credential revocation policy.
 
 ## Interactive account and OAuth upgrades
@@ -46,7 +48,11 @@ Replacing an active authenticator requires proof of the existing factor. A fresh
 
 OAuth consent accepts a matching interactive password or external sign-in session. Resource bearer credentials cannot submit account-security or consent forms. A custom interaction service must implement `resolveInteractiveSession` if it supplies these forms. A custom renderer for the bundled routes must submit the sign-in factor as `verificationCode`, accept `accountProof` for existing-factor proof on TOTP setup, and return the setup `challenge` unmodified with the new authenticator code at confirmation.
 
+Creating an API credential or CalDAV application password requires a verified first-party interactive session and current management authority in the selected organization. Move scripts that issued credentials with a bearer token to an authorized first-party session. A bearer token with the applicable permissions can still list or revoke credentials. The default identity adapter attests the session. A host-owned adapter supplies `authenticationMethod: "interactive"` through trusted server context after verifying the session.
+
 User authorizations for organization-scoped REST or CalDAV access require a verified active organization. The grant binds that organization to the account and client at consent. Code exchange and refresh preserve the original organization and check that its membership remains active. To access another organization or continue organization access from a grant issued before binding was introduced, select the intended organization in the host and complete authorization again. OpenID Connect sign-in without a resource and Client Credentials continue to work without an active organization. The upgrade uses the existing protocol storage.
+
+Disabling an OAuth client immediately invalidates its existing organization-bound resource access tokens when using the built-in verifier. The verifier checks the current client and organization membership on each request.
 
 ## Scheduled jobs and delivery
 
@@ -57,6 +63,12 @@ When requests use TypeORM rate-limit storage, schedule `maintenance.audit-retent
 Run the job with `kind: "MAINTENANCE"`, `jobId: "maintenance.audit-retention"`, a bounded `batchSize` and `deadlineMilliseconds`, and the host's `auditRetentionSeconds` and `idempotencyRetentionSeconds`. The TypeORM store uses the remaining batch capacity after processing audit and idempotency records to prune expired rate-limit buckets. An existing schedule using this store also covers bucket cleanup after upgrading.
 
 Monitor job outcomes, outbox lag and dead letters, payment and refund reconciliation age, and inventory retries. Use the authorized dead-letter operations to inspect the failure, repair its cause, and explicitly replay the event when safe. Check effects against the downstream provider before replaying an ambiguous result. The bundled payment provider is for deterministic examples and tests. Configure a production provider if the host moves funds.
+
+Verified captures remain recorded even if the booking has closed. When a captured payment and a booking rejection both exist, the payment service records any refund due under the stored policy once, regardless of which event arrived first.
+
+For a previously captured and rejected booking missing its policy refund request, run an authorized `paymentIntent.reconcile` with a fresh idempotency key so a confirmed capture can enqueue the request. The reference worker can also recover the request when an existing `booking.rejected` dead letter is replayed. If a manual refund reserved the refundable balance and later failed, verify its final outcome with the provider and use `refundIntent.createFull` for the remaining amount if due under the stored policy.
+
+For a previously completed cancellation job whose intent is still `RECONCILING`, submit an authorized `paymentIntent.cancel` with a fresh idempotency key. When a cancellation dead letter exists, follow the normal reconciliation and replay procedure.
 
 Upgrade waitlist workers before enabling booking writes on upgraded processes. The updated worker accepts existing release events and fixed-occurrence release events with the new `seriesRelease` marker. Those events use stored booking history to match eligible series entries against the released occurrence.
 

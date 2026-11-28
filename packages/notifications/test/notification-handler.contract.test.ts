@@ -261,7 +261,8 @@ describe("notification handler contract", () => {
     });
     revision = 2;
     await expect(handler.handle(claimedEvent())).resolves.toMatchObject({
-      delivered: 2,
+      delivered: 1,
+      skipped: 1,
     });
 
     expect(resolve).toHaveBeenCalledTimes(1);
@@ -270,6 +271,28 @@ describe("notification handler contract", () => {
       "Revision 1 booking-a",
       "Revision 1 booking-a",
       "Revision 1 booking-a",
+    ]);
+  });
+
+  test("delivers to a later SMTP recipient when an earlier recipient fails", async () => {
+    const persistence = memoryStore();
+    const handler = createNotificationHandler({
+      audienceResolver: audience(),
+      templateStore: noTemplates,
+      deliveryStore: persistence.store,
+      transport: {
+        async send(message) {
+          if (message.to === "recipient-1@example.test") throw new Error("SMTP failure");
+          return { accepted: true };
+        },
+      },
+    });
+    await expect(handler.handle(claimedEvent())).rejects.toBeInstanceOf(SmtpTransportError);
+    await expect(persistence.store.findPreparedPlan({
+      organizationId: "organization-a", eventId: "event-handler-1",
+    })).resolves.toEqual([
+      expect.objectContaining({ stableRecipientId: "recipient-1", failureCode: "SMTP_CONNECTION_FAILED" }),
+      expect.objectContaining({ stableRecipientId: "recipient-2", state: "DELIVERED" }),
     ]);
   });
 
@@ -303,6 +326,7 @@ describe("notification handler contract", () => {
     expect(rejected).toBeInstanceOf(SmtpTransportError);
     expect(String(rejected)).not.toContain("secret-password");
     expect(failures).toEqual([
+      createNotificationSafeFailureMetadata("SMTP_CONNECTION_FAILED"),
       createNotificationSafeFailureMetadata("SMTP_CONNECTION_FAILED"),
     ]);
   });

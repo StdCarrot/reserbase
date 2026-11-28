@@ -13,6 +13,7 @@ import {
   type RecoveryCodeRecord,
 } from "../entities/recovery-code.js";
 import { readDatabaseTime } from "./database-time.js";
+import { runInTransaction } from "./transaction.js";
 
 function requireIdentifier(value: unknown, name: string) {
   if (
@@ -62,7 +63,7 @@ export function createTypeOrmAuthCredentialRepository(
     },
 
     async revokeSession(sessionId: string) {
-      return dataSource.transaction(async (manager) => {
+      return runInTransaction(dataSource, async (manager) => {
         const now = await readDatabaseTime(manager);
         const result = await manager.getRepository<AuthSessionRecord>(
           authSessionEntityName,

@@ -253,6 +253,22 @@ liveDescribe("waitlist promotion live database contention", () => {
         { state: "OFFERED" },
         { state: "OFFERED" },
       ]);
+
+      const acceptInput = { waitlistEntryId: "entry-1", idempotencyKey: "accept-offer" };
+      const accepted = await Promise.all([
+        createWaitlistPromotionService({ dataSource: first }).accept(customer, acceptInput),
+        createWaitlistPromotionService({ dataSource: second }).accept(customer, acceptInput),
+      ]);
+      expect(accepted[0]).toMatchObject({
+        payload: { state: "PROMOTED", bookingStatus: "CONFIRMED" },
+      });
+      expect(accepted[1]).toEqual(accepted[0]);
+      await expect(waitlist.findById(customer, "entry-1"))
+        .resolves.toMatchObject({ state: "PROMOTED", offerExpiresAt: null });
+      await expect(first.getRepository("ReserbaseOccurrence").findOneByOrFail({
+        organizationId: "organization-waitlist",
+        occurrenceId: "occurrence-waitlist",
+      })).resolves.toMatchObject({ capacity: 2, reservedQuantity: 2 });
     } finally {
       try {
         if (second?.isInitialized) await second.destroy();

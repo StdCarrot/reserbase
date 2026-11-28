@@ -113,16 +113,47 @@ export function requestIdentifier(request: Request) {
     : randomUUID();
 }
 
+function* mediaRanges(value: string) {
+  let start = 0;
+  for (const match of value.matchAll(/"(?:[^"\\]|\\.)*"|[^",]+|,/gu)) {
+    if (match[0] === ",") {
+      yield value.slice(start, match.index);
+      start = match.index + 1;
+    }
+  }
+  yield value.slice(start);
+}
+
 export function requireJsonResponseAccepted(request: Request) {
   const accept = request.headers.get("accept");
   if (accept === null || accept.trim() === "") return;
-  const accepted = accept.split(",").some((entry) => {
-    const mediaType = entry.split(";", 1)[0]?.trim().toLowerCase();
-    return mediaType === "*/*"
-      || mediaType === "application/json"
-      || mediaType?.endsWith("+json") === true;
-  });
-  if (!accepted) {
+  let specificity = -1;
+  let quality = 0;
+  for (const entry of mediaRanges(accept)) {
+    const [range, ...parameters] = entry.split(";").map((part) => part.trim().toLowerCase());
+    const rank = range === "application/json" ? 2 : range === "application/*" ? 1 : range === "*/*" ? 0 : -1;
+    if (rank < 0 || rank * 2 + 1 < specificity) continue;
+    let weight = 1;
+    let matches = true;
+    let sawQuality = false;
+    let parameterRank = rank * 2;
+    for (const parameter of parameters) {
+      const match = /^q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/u.exec(parameter);
+      if (match !== null && !sawQuality) {
+        weight = Number(match[1]);
+        sawQuality = true;
+      } else if (parameter === "charset=utf-8" || parameter === 'charset="utf-8"') {
+        parameterRank = rank * 2 + 1;
+      } else {
+        matches = false;
+        break;
+      }
+    }
+    if (!matches || parameterRank < specificity) continue;
+    quality = parameterRank === specificity ? Math.max(quality, weight) : weight;
+    specificity = parameterRank;
+  }
+  if (quality === 0) {
     throw new HttpBoundaryError(
       "RESPONSE_MEDIA_TYPE_NOT_ACCEPTABLE",
       "The endpoint produces application/json.",

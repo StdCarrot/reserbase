@@ -78,6 +78,9 @@ describe("booking iCalendar projection", () => {
     expect(revised.sequence).toBe(1);
     expect(Object.isFrozen(revised)).toBe(true);
 
+    expect(serializeBookingCalendar({
+      name: "Calendar resource", objects: [original], representation: "CALDAV_OBJECT",
+    })).not.toContain("METHOD:");
     const originalCalendar = serializeBookingCalendar({
       name: "My bookings",
       objects: [original],

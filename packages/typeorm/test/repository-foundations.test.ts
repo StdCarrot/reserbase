@@ -185,6 +185,18 @@ describe("repository persistence foundations", () => {
     ]);
   });
 
+  test("reads PostgreSQL wall time independently of the transaction start", async () => {
+    const current = new Date("2026-07-15T18:00:00.123Z");
+    const query = vi.fn().mockResolvedValue([{ current_time: current }]);
+    const manager = {
+      connection: { options: { type: "postgres" } },
+      query,
+    } as unknown as EntityManager;
+
+    await expect(readDatabaseTime(manager, { wallClock: true })).resolves.toEqual(current);
+    expect(query).toHaveBeenCalledWith('SELECT clock_timestamp() AS "current_time"');
+  });
+
   test("reads MySQL database time as epoch milliseconds", async () => {
     const query = vi.fn().mockResolvedValue([{
       current_time: "2026-07-15 18:00:00.123",

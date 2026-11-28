@@ -15,7 +15,7 @@ import {
 } from "@reserbase/typeorm";
 import { DataSource, MigrationExecutor } from "typeorm";
 
-import { createReferenceReserbase, type ReferenceReserbaseHost } from "./create-reference-reserbase.js";
+import { createReferenceReserbase, type ReferenceReserbaseConfig, type ReferenceReserbaseHost } from "./create-reference-reserbase.js";
 import { resolveReferenceCredentialProtectionKey } from "./credential-protection-key.js";
 import { resolveReferenceIdentityConfiguration } from "./public-origin.js";
 
@@ -28,6 +28,7 @@ export interface ExampleProductionHostConfig {
   readonly extensionRegistry?: ExtensionRegistry | ((dataSource: DataSource) => ExtensionRegistry);
   readonly renderer?: AuthInteractionRenderer;
   readonly preparePublicCreation?: PublicBookingCreationPreparation;
+  readonly diagnostics?: ReferenceReserbaseConfig["diagnostics"];
   readonly configureDataSource?: (dataSource: DataSource) => void;
 }
 
@@ -188,6 +189,7 @@ export function createExampleProductionHost(config: ExampleProductionHostConfig)
     extensionRegistry,
     expiredHoldActorPrincipalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
     preparePublicCreation: config.preparePublicCreation,
+    diagnostics: config.diagnostics,
     maintenanceStore(initializedDataSource) {
       return createTypeOrmMaintenanceJobRepository(initializedDataSource, {
         actorPrincipalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,

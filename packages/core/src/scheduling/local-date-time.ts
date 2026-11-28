@@ -228,8 +228,9 @@ function sameParts(
     && left.second === right.second;
 }
 
-export function resolveLocalDateTime(
+function resolveLocalTime(
   input: ResolveLocalDateTimeInput,
+  clipGap: boolean,
 ): readonly UtcInstant[] {
   const snapshot = snapshotPlainRecord(input, "Local date-time input");
   const localDate = requireLocalDate(snapshot.localDate);
@@ -259,6 +260,28 @@ export function resolveLocalDateTime(
       candidates.add(candidate);
     }
   }
+  if (clipGap && candidates.size === 0) {
+    const alternatives = [...offsets].map((offset) => localAsUtc - offset)
+      .sort((left, right) => left - right);
+    for (let index = 1; index < alternatives.length; index += 1) {
+      let before = alternatives[index - 1]!;
+      let after = alternatives[index]!;
+      const localMilliseconds = (instant: number) => utcMilliseconds(
+        formattedParts(formatter, instant),
+      );
+      if (localMilliseconds(before) >= localAsUtc || localMilliseconds(after) < localAsUtc) {
+        continue;
+      }
+      // Find the first representable instant after the skipped local boundary.
+      while (after - before > 1_000) {
+        const middle = before + Math.floor((after - before) / 2_000) * 1_000;
+        if (localMilliseconds(middle) < localAsUtc) before = middle;
+        else after = middle;
+      }
+      candidates.add(after);
+      break;
+    }
+  }
   const resolved: UtcInstant[] = [];
   for (const instant of [...candidates].sort((left, right) => left - right)) {
     const date = new Date(instant);
@@ -268,6 +291,14 @@ export function resolveLocalDateTime(
     resolved.push(requireUtcInstant(date.toISOString()));
   }
   return Object.freeze(resolved);
+}
+
+export function resolveLocalDateTime(input: ResolveLocalDateTimeInput): readonly UtcInstant[] {
+  return resolveLocalTime(input, false);
+}
+
+export function resolveLocalIntervalBoundary(input: ResolveLocalDateTimeInput): readonly UtcInstant[] {
+  return resolveLocalTime(input, true);
 }
 
 export function localDateTimeForInstant(

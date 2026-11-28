@@ -14,6 +14,33 @@ import {
 } from "../src/generated/v1.js";
 
 describe("generated v1 client", () => {
+  test("overrides default headers regardless of casing for operations and probes", async () => {
+    const fetch = vi.fn(async (request: Request) => {
+      expect(request.headers.get("authorization")).toBe("Bearer replacement");
+      return Response.json({ components: [] });
+    });
+    const client = createReserbaseClient({
+      baseUrl: "https://example.test/v1",
+      headers: { Authorization: "Bearer default" },
+      fetch,
+    });
+    const input = { headers: { authorization: "Bearer replacement" } };
+    await client.bookingList(input);
+    await client.diagnosticsReadiness(input);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test("returns a typed empty response for unavailable probe access", async () => {
+    const client = createReserbaseClient({
+      baseUrl: "https://example.test/v1",
+      fetch: vi.fn(async () => new Response(null, { status: 404 })),
+    });
+    for (const result of [await client.diagnosticsReadiness(), await client.diagnosticsMigrations()]) {
+      if (result.status === 404) expectTypeOf(result.body).toEqualTypeOf<undefined>();
+      expect(result).toEqual({ status: 404, body: undefined });
+    }
+  });
+
   test("reads mounted operational responses, including a typed unavailable result", async () => {
     const probe = {
       components: [{ name: "database", status: "unavailable" }],
@@ -76,9 +103,9 @@ describe("generated v1 client", () => {
       new URL("../src/generated/v1.ts", import.meta.url),
       "utf8",
     );
-    expect(CORE_OPERATIONS).toHaveLength(115);
+    expect(CORE_OPERATIONS).toHaveLength(116);
     expect(new Set(CORE_OPERATIONS.map(({ operationId }) => operationId)).size)
-      .toBe(115);
+      .toBe(116);
     expect(CORE_OPERATIONS.filter(({ resultPolicy }) => (
       resultPolicy === "ONE_TIME_SECRET"
     )).map(({ operationId }) => operationId)).toEqual([
@@ -90,7 +117,7 @@ describe("generated v1 client", () => {
     ]);
     expect(CORE_OPERATIONS.filter(({ resultPolicy }) => (
       resultPolicy === "APPLICATION"
-    ))).toHaveLength(110);
+    ))).toHaveLength(111);
     expect(source).not.toContain("@reserbase/server");
     expect(source).not.toContain(process.cwd());
     expect(source).toContain(

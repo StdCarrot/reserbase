@@ -57,7 +57,7 @@ pnpm exec reserbase check
 pnpm exec reserbase compatibility
 ```
 
-Set `REVIEW` to the value printed by the preview after reviewing its diff. The CLI creates narrow App Router and Proxy shims and a version 1 `reserbase.config.json`. Preview again after changing inputs. Compose existing routes and Proxy logic where the installer reports a collision. Export the connection environment variable named in the generated or supplied configuration before running `check`. The check reports package compatibility and missing environment variables. Use the deployed readiness probe to verify connectivity. The default server adapter resolves anonymous requests. Supply host identity, operation services, and any configured providers before accepting production traffic.
+Set `REVIEW` to the value printed by the preview after reviewing its diff. The CLI creates narrow App Router and Proxy shims and a version 1 `reserbase.config.json`. Preview again after changing inputs. Compose existing routes and Proxy logic where the installer reports a collision. Export the connection environment variable named in the generated or supplied configuration before running `check`. The check reports package compatibility and missing environment variables. The compatibility check compares the required Reserbase package versions with the installed CLI version. Use the deployed readiness probe to verify connectivity. The default server adapter resolves anonymous requests. Supply host identity, operation services, and any configured providers before accepting production traffic.
 
 For custom mounts, set them in `reserbase.config.json` before previewing the generated route files. The following config uses the default mount paths and a dedicated PostgreSQL schema.
 
@@ -82,6 +82,8 @@ Put credentials and connection values in the deployment secret store. Use `requi
 Review and [apply migrations](MIGRATIONS.md) on the target database before starting traffic. Set `RESERBASE_OPERATIONAL_PROBE_TOKEN` in the deployment secret store for the generated host. Build and start the host with its production Next.js commands, then verify [readiness and migration state](OPERATIONS.md#health-and-migration-checks) with the probe credential. For the three-operation customer API, see the [embedded booking host](docs/en/booking-host.md). See the [example catalog](docs/en/examples.md) for reference compositions.
 
 An existing generated shim can keep its host routes and add probe access through the host adapter. In the object returned from `createServerConfig`, add `operationalProbeAccess: createOperationalProbeBearerAccess(process.env.RESERBASE_OPERATIONAL_PROBE_TOKEN)` and import the helper from `@reserbase/server`. The installer preserves an existing managed shim, so upgrading the packages alone does not add this configuration.
+
+Upgrade an existing administration page to use the mounted adapter's request context. Resolve its server session with `prepareNextRequest(request, instance.requestContext)`, read the configured CSRF cookie, and pass the token and configured header name to `AdminApp`. Pass the mounted operation names in `availableOperations` to keep actions aligned with the host's registered services. Use the same public origin as the API route. [Reference administration page](apps/reference-next/app/admin/reserbase/[[...path]]/page.tsx).
 
 Review [interactive account and OAuth changes](OPERATIONS.md#interactive-account-and-oauth-upgrades) before upgrading a host that uses the bundled identity flows.
 

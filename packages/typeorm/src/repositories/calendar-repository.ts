@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { StableError } from "@reserbase/core";
 
 import {
   In,
-  MoreThan,
+  Between,
   type DataSource,
   type EntityManager,
 } from "typeorm";
@@ -25,6 +26,7 @@ import {
   calendarSyncChangeEntityName,
   type CalendarSyncChangeRecord,
 } from "../entities/calendar-sync-change.js";
+import { calendarSyncStateEntityName, type CalendarSyncStateRecord } from "../entities/calendar-sync-state.js";
 import {
   isTransientInventoryError,
 } from "./inventory-retry.js";
@@ -43,7 +45,7 @@ export interface CalendarRepositorySyncChange {
   readonly sequence: number;
 }
 
-const syncToken = /^urn:reserbase:sync:(0|[1-9]\d*)$/u;
+const syncToken = /^urn:reserbase:sync:(v2:)?(0|[1-9]\d*)$/u;
 const sqliteCalendarLockTails = new WeakMap<
   DataSource,
   Map<string, Promise<void>>
@@ -125,18 +127,18 @@ function objectCopy(value: CalendarObjectRecord | null) {
     : Object.freeze({ ...value, updatedAt: new Date(value.updatedAt) });
 }
 
-function parseSyncToken(value: string | undefined) {
+function parseSyncToken(value: string | undefined, migrated: boolean) {
   if (value === undefined || value.length === 0) return 0;
   const match = syncToken.exec(value);
-  const parsed = match?.[1] === undefined ? Number.NaN : Number(match[1]);
-  if (!Number.isSafeInteger(parsed)) {
-    throw new TypeError("CalDAV sync token is invalid.");
+  const parsed = match?.[2] === undefined ? Number.NaN : Number(match[2]);
+  if (!Number.isSafeInteger(parsed) || (match?.[1] !== undefined) !== migrated) {
+    throw new StableError("DAV_SYNC_TOKEN_INVALID", "CalDAV sync token is invalid or expired.");
   }
   return parsed;
 }
 
-function token(value: number) {
-  return `urn:reserbase:sync:${value}`;
+function token(value: number, migrated: boolean) {
+  return `urn:reserbase:sync:${migrated ? "v2:" : ""}${value}`;
 }
 
 function objectLockKey(input: Readonly<{
@@ -283,49 +285,63 @@ async function retryWrite<T>(
   throw lastError;
 }
 
-async function nextSequence(
+type CollectionIdentity = Readonly<{ organizationId: string; principalId: string }>;
+
+async function lockCollection(
   manager: EntityManager,
-  context: Readonly<{ organizationId: string; principalId: string }>,
+  context: CollectionIdentity,
+  mode: "pessimistic_read" | "pessimistic_write",
 ) {
-  const latest = await manager.getRepository<CalendarSyncChangeRecord>(
-    calendarSyncChangeEntityName,
-  ).findOne({
-    where: context,
-    order: { sequence: "DESC" },
-    ...(manager.dataSource.options.type === "better-sqlite3"
-      ? {}
-      : { lock: { mode: "pessimistic_write" as const } }),
-  });
-  const sequence = (latest?.sequence ?? 0) + 1;
-  if (!Number.isSafeInteger(sequence)) {
-    throw new RangeError("CalDAV sync sequence is exhausted.");
-  }
-  return sequence;
+  if (manager.dataSource.options.type === "better-sqlite3") return;
+  // The principal row exists before the first calendar object or sync state.
+  await manager.getRepository(principalEntityName)
+    .createQueryBuilder("principal")
+    .where({ principalId: context.principalId })
+    .setLock(mode)
+    .getOne();
+}
+
+async function currentState(manager: EntityManager, context: CollectionIdentity) {
+  return manager.getRepository<CalendarSyncStateRecord>(calendarSyncStateEntityName)
+    .findOneBy(context);
 }
 
 async function appendChange(
   manager: EntityManager,
   input: Omit<CalendarSyncChangeRecord, "changedAt" | "sequence">,
 ) {
-  if (manager.dataSource.options.type !== "better-sqlite3") {
-    // Lock one existing row even when this calendar has no sync history.
-    // The sync sequence belongs to the collection, not its individual object.
-    await manager.getRepository(principalEntityName)
-      .createQueryBuilder("principal")
-      .where({ principalId: input.principalId })
-      .setLock("pessimistic_write")
-      .getOne();
+  const context = { organizationId: input.organizationId, principalId: input.principalId };
+  const state = await currentState(manager, context);
+  const sequence = (state?.head ?? 0) + 1;
+  if (!Number.isSafeInteger(sequence)) {
+    throw new RangeError("CalDAV sync sequence is exhausted.");
   }
-  await manager.getRepository<CalendarSyncChangeRecord>(
-    calendarSyncChangeEntityName,
-  ).insert({
+  const states = manager.getRepository<CalendarSyncStateRecord>(calendarSyncStateEntityName);
+  if (state === null) await states.insert({ ...context, head: sequence, retentionFloor: 0, migrated: false });
+  else await states.update(context, { head: sequence });
+  await manager.getRepository<CalendarSyncChangeRecord>(calendarSyncChangeEntityName).insert({
     ...input,
     changedAt: new Date(),
-    sequence: await nextSequence(manager, {
-      organizationId: input.organizationId,
-      principalId: input.principalId,
-    }),
+    sequence,
   });
+}
+
+export async function retainCalendarSyncFloor(
+  manager: EntityManager,
+  context: CollectionIdentity,
+  sequence: number,
+) {
+  await lockCollection(manager, context, "pessimistic_write");
+  const state = await currentState(manager, context);
+  const states = manager.getRepository<CalendarSyncStateRecord>(calendarSyncStateEntityName);
+  if (state === null) {
+    // Imports may add historical records before a collection has a sync state.
+    const latest = await manager.getRepository<CalendarSyncChangeRecord>(calendarSyncChangeEntityName)
+      .findOne({ where: context, order: { sequence: "DESC" } });
+    await states.insert({ ...context, head: latest?.sequence ?? sequence, retentionFloor: sequence, migrated: true });
+  } else if (sequence > state.retentionFloor) {
+    await states.update(context, { retentionFloor: sequence });
+  }
 }
 
 export async function readTypeOrmCalendarSeriesProjection(
@@ -359,10 +375,27 @@ export async function readTypeOrmCalendarSeriesProjection(
   return { series, members, overrides, excludedMembers };
 }
 
+interface CalendarObjectIdentity extends CollectionIdentity {
+  readonly href: string;
+}
+
+interface TypeOrmCalendarRepository {
+  withTransaction(transaction: object): TypeOrmCalendarRepository;
+  withObjectLock<T>(input: CalendarObjectIdentity, operation: () => Promise<T>): Promise<T>;
+  get(input: CalendarObjectIdentity): Promise<CalendarRepositoryObject | undefined>;
+  list(input: CollectionIdentity): Promise<readonly CalendarRepositoryObject[]>;
+  put(input: Readonly<{ expectedEtag: string | null; object: CalendarRepositoryObject }>): Promise<CalendarRepositoryObject | undefined>;
+  delete(input: CalendarObjectIdentity & Readonly<{ expectedEtag: string }>): Promise<boolean>;
+  changes(input: CollectionIdentity & Readonly<{ since?: string; initial?: boolean }>): Promise<Readonly<{
+    changes: readonly CalendarRepositorySyncChange[];
+    token: string;
+  }>>;
+}
+
 export function createTypeOrmCalendarRepository(
   dataSource: DataSource,
   activeManager?: EntityManager,
-) {
+): TypeOrmCalendarRepository {
   if (
     typeof dataSource !== "object"
     || dataSource === null
@@ -381,6 +414,10 @@ export function createTypeOrmCalendarRepository(
   );
 
   return Object.freeze({
+    withTransaction(transaction: object) {
+      return createTypeOrmCalendarRepository(dataSource, transaction as EntityManager);
+    },
+
     async withObjectLock<T>(
       input: Readonly<{
         href: string;
@@ -462,8 +499,13 @@ export function createTypeOrmCalendarRepository(
           organizationId: object.organizationId,
           principalId: object.principalId,
         };
+        const { organizationId, principalId } = identity;
+        await lockCollection(manager, { organizationId, principalId }, "pessimistic_write");
         if (expectedEtag === null) {
           if (await repository.existsBy(identity)) return undefined;
+          if (await repository.existsBy({ organizationId, principalId, uid: object.uid })) {
+            throw new StableError("DAV_UID_CONFLICT", "The calendar UID belongs to another resource.");
+          }
           await repository.insert(object);
         } else {
           const result = await repository.update(
@@ -499,6 +541,8 @@ export function createTypeOrmCalendarRepository(
         principalId: identifier(input.principalId, "Principal identifier"),
       };
       return write(async (manager) => {
+        const { organizationId, principalId } = identity;
+        await lockCollection(manager, { organizationId, principalId }, "pessimistic_write");
         const result = await manager.getRepository<CalendarObjectRecord>(
           calendarObjectEntityName,
         ).delete(identity);
@@ -518,6 +562,7 @@ export function createTypeOrmCalendarRepository(
       organizationId: string;
       principalId: string;
       since?: string;
+      initial?: boolean;
     }>) {
       const context = {
         organizationId: identifier(
@@ -526,35 +571,53 @@ export function createTypeOrmCalendarRepository(
         ),
         principalId: identifier(input.principalId, "Principal identifier"),
       };
-      const since = parseSyncToken(input.since);
-      const repository = readManager.getRepository<CalendarSyncChangeRecord>(
-        calendarSyncChangeEntityName,
-      );
-      const latest = await repository.findOne({
-        where: context,
-        order: { sequence: "DESC" },
-      });
-      const current = latest?.sequence ?? 0;
-      if (since > current) {
-        throw new TypeError("CalDAV sync token is ahead of the collection.");
-      }
-      const rows = await repository.find({
-        where: { ...context, sequence: MoreThan(since) },
-        order: { sequence: "ASC" },
-      });
-      const changes = new Map<string, CalendarRepositorySyncChange>();
-      for (const row of rows) {
-        changes.set(row.href, Object.freeze({
-          deleted: row.deleted,
-          etag: row.etag,
-          href: row.href,
-          sequence: row.sequence,
-        }));
-      }
-      return Object.freeze({
-        changes: Object.freeze([...changes.values()]),
-        token: token(current),
-      });
+      const read = async (manager: EntityManager) => {
+        await lockCollection(manager, context, "pessimistic_read");
+        const state = await currentState(manager, context);
+        const current = state?.head ?? 0;
+        const migrated = state?.migrated ?? false;
+        const initial = input.since === undefined || input.since === "";
+        const since = parseSyncToken(input.since, migrated);
+        if (since > current) {
+          throw new StableError("DAV_SYNC_TOKEN_INVALID", "CalDAV sync token is ahead of the collection.");
+        }
+        if (!initial && since < (state?.retentionFloor ?? 0)) {
+          throw new StableError("DAV_SYNC_TOKEN_INVALID", "CalDAV sync token has expired.");
+        }
+        const repository = manager.getRepository<CalendarSyncChangeRecord>(calendarSyncChangeEntityName);
+        const rows = since === current ? [] : await repository.find({
+          where: { ...context, sequence: Between(since + 1, current) },
+          order: { sequence: "ASC" },
+        });
+        const changes = new Map<string, CalendarRepositorySyncChange>();
+        for (const row of rows) {
+          changes.set(row.href, Object.freeze({
+            deleted: row.deleted,
+            etag: row.etag,
+            href: row.href,
+            sequence: row.sequence,
+          }));
+        }
+        if (input.initial || (initial && (state?.retentionFloor ?? 0) > 0)) {
+          const objects = await manager.getRepository<CalendarObjectRecord>(calendarObjectEntityName)
+            .find({ where: context, select: { href: true, etag: true } });
+          const liveHrefs = new Set(objects.map(({ href }) => href));
+          for (const href of changes.keys()) {
+            if (!liveHrefs.has(href)) changes.delete(href);
+          }
+          for (const { href, etag } of objects) {
+            const previous = changes.get(href);
+            if (previous?.etag !== etag || previous.deleted) {
+              changes.set(href, Object.freeze({ deleted: false, etag, href, sequence: current }));
+            }
+          }
+        }
+        return Object.freeze({
+          changes: Object.freeze([...changes.values()]),
+          token: token(current, migrated),
+        });
+      };
+      return activeManager === undefined ? transaction(dataSource, read) : read(readManager);
     },
   });
 }

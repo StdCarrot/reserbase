@@ -1,7 +1,9 @@
 import { readBoundedRequestBody, RequestBodyError } from "@reserbase/core";
 
 import { davErrorResponse } from "./dav-error.js";
+import { parsePropfindBody, parseReport } from "./dav-xml.js";
 import {
+  calendarOverlapsRange,
   maximumCalendarObjectBytes,
   parseDavCalendarMutation,
   type DavCalendarMutation,
@@ -10,12 +12,12 @@ import {
   collectionDiscovery,
   davMultistatus,
   homeDiscovery,
+  missingObjectDiscovery,
   objectDiscovery,
   principalDiscovery,
   rootDiscovery,
   syncChangeDiscovery,
   type DavPropertySelection,
-  type DavRequestedProperty,
 } from "../resources/discovery.js";
 import type {
   DavCalendarStore,
@@ -33,16 +35,20 @@ type DavMutationCommand = DavCalendarMutation & Readonly<{
   idempotencyKey: string;
 }>;
 
+type ProjectMutation = (bookingId: string, transaction: object) => Promise<void>;
+
 export interface DavBookingOperationPort {
   create(input: Readonly<{
     auth: DavAuthenticationContext;
     command: DavMutationCommand;
     request: Request;
+    project?: ProjectMutation;
   }>): Promise<Readonly<{ bookingId: string }>>;
   reschedule(input: Readonly<{
     auth: DavAuthenticationContext;
     command: DavMutationCommand & Readonly<{ bookingId: string }>;
     request: Request;
+    project?: ProjectMutation;
   }>): Promise<Readonly<{ bookingId: string }>>;
   cancel(input: Readonly<{
     auth: DavAuthenticationContext;
@@ -51,6 +57,7 @@ export interface DavBookingOperationPort {
       idempotencyKey: string;
     }>;
     request: Request;
+    project?: ProjectMutation;
   }>): Promise<void>;
 }
 
@@ -119,6 +126,10 @@ function notFound() {
 
 function preconditionFailed() {
   return response(null, 412);
+}
+
+function isEtagConflict(error: unknown) {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "DAV_ETAG_CONFLICT";
 }
 
 function preconditionRequired() {
@@ -225,177 +236,7 @@ function hasScope(
 }
 
 async function readDavBody(request: Request, maximumBytes: number) {
-  return new TextDecoder().decode(await readBoundedRequestBody(request, maximumBytes));
-}
-
-function namespaceDeclarations(attributes: string) {
-  const declarations = new Map<string, string>();
-  for (const match of attributes.matchAll(
-    /\sxmlns(?::([A-Za-z_][\w.-]*))?\s*=\s*(?:"([^"]*)"|'([^']*)')/gu,
-  )) {
-    declarations.set(match[1] ?? "", match[2] ?? match[3] ?? "");
-  }
-  return declarations;
-}
-
-function mergeNamespaceDeclarations(
-  inherited: ReadonlyMap<string, string>,
-  attributes: string,
-) {
-  const declarations = new Map(inherited);
-  for (const [prefix, namespace] of namespaceDeclarations(attributes)) {
-    declarations.set(prefix, namespace);
-  }
-  return declarations;
-}
-
-function requestedProperties(
-  content: string,
-  inherited: ReadonlyMap<string, string>,
-  label: string,
-) {
-  const properties: DavRequestedProperty[] = [];
-  const seen = new Set<string>();
-  const pattern = /<((?:[A-Za-z_][\w.-]*:)?)([A-Za-z_][\w.-]*)(\s[^<>]*?)?\/\s*>/gu;
-  let offset = 0;
-  for (const match of content.matchAll(pattern)) {
-    if (content.slice(offset, match.index).trim() !== "") {
-      throw new TypeError(`${label} properties are invalid.`);
-    }
-    offset = match.index + match[0].length;
-    const qualifiedPrefix = match[1]!;
-    const prefix = qualifiedPrefix.endsWith(":")
-      ? qualifiedPrefix.slice(0, -1)
-      : "";
-    const declarations = mergeNamespaceDeclarations(
-      inherited,
-      match[3] ?? "",
-    );
-    const namespace = declarations.get(prefix);
-    if (namespace === undefined) {
-      throw new TypeError(`${label} property namespace is invalid.`);
-    }
-    const requested = Object.freeze({
-      name: match[2]!,
-      namespace,
-    });
-    const key = `${requested.namespace}\0${requested.name}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      properties.push(requested);
-    }
-  }
-  if (content.slice(offset).trim() !== "" || properties.length === 0) {
-    throw new TypeError(`${label} properties are invalid.`);
-  }
-  return Object.freeze(properties);
-}
-
-function parsePropfindBody(value: string): DavPropertySelection {
-  const trimmed = value.trim();
-  if (trimmed === "") return Object.freeze({ kind: "allprop" });
-  const withoutDeclaration = trimmed.replace(
-    /^<\?xml\s[^?]*\?>\s*/u,
-    "",
-  );
-  const root = /^<((?:[A-Za-z_][\w.-]*:)?propfind)(\s[^>]*)?>([\s\S]*)<\/\1>$/u
-    .exec(withoutDeclaration);
-  if (root === null) throw new TypeError("CalDAV PROPFIND body is invalid.");
-  const rootName = root[1]!;
-  const rootPrefix = rootName.includes(":") ? rootName.split(":")[0]! : "";
-  const declarations = namespaceDeclarations(root[2] ?? "");
-  if (declarations.get(rootPrefix) !== "DAV:") {
-    throw new TypeError("CalDAV PROPFIND root namespace is invalid.");
-  }
-  const child = root[3]!.trim();
-  const marker = /^<((?:[A-Za-z_][\w.-]*:)?(allprop|propname))\s*\/\s*>$/u
-    .exec(child);
-  if (marker !== null) {
-    const prefix = marker[1]!.includes(":") ? marker[1]!.split(":")[0]! : "";
-    if (declarations.get(prefix) !== "DAV:") {
-      throw new TypeError("CalDAV PROPFIND selector namespace is invalid.");
-    }
-    return Object.freeze({ kind: marker[2] as "allprop" | "propname" });
-  }
-  const prop = /^<((?:[A-Za-z_][\w.-]*:)?prop)(\s[^>]*)?>([\s\S]*)<\/\1>$/u
-    .exec(child);
-  if (prop === null) throw new TypeError("CalDAV PROPFIND selector is invalid.");
-  const propPrefix = prop[1]!.includes(":") ? prop[1]!.split(":")[0]! : "";
-  const propDeclarations = mergeNamespaceDeclarations(
-    declarations,
-    prop[2] ?? "",
-  );
-  if (propDeclarations.get(propPrefix) !== "DAV:") {
-    throw new TypeError("CalDAV PROPFIND prop namespace is invalid.");
-  }
-  return Object.freeze({
-    kind: "prop",
-    properties: requestedProperties(
-      prop[3]!,
-      propDeclarations,
-      "CalDAV PROPFIND",
-    ),
-  });
-}
-
-function parseReport(value: string) {
-  const withoutDeclaration = value.trim().replace(
-    /^<\?xml\s[^?]*\?>\s*/u,
-    "",
-  );
-  const root = /^<((?:[A-Za-z_][\w.-]*:)?(sync-collection|calendar-query|calendar-multiget))(\s[^>]*)?>([\s\S]*)<\/\1>$/u
-    .exec(withoutDeclaration);
-  if (root === null) throw new TypeError("CalDAV REPORT body is invalid.");
-  const rootName = root[1]!;
-  const rootPrefix = rootName.includes(":") ? rootName.split(":")[0]! : "";
-  const declarations = namespaceDeclarations(root[3] ?? "");
-  const kind = root[2] as
-    | "calendar-multiget"
-    | "calendar-query"
-    | "sync-collection";
-  const expectedNamespace = kind === "sync-collection"
-    ? "DAV:"
-    : "urn:ietf:params:xml:ns:caldav";
-  if (declarations.get(rootPrefix) !== expectedNamespace) {
-    throw new TypeError("CalDAV REPORT root namespace is invalid.");
-  }
-  const prop = /<((?:[A-Za-z_][\w.-]*:)?prop)(\s[^>]*)?>([\s\S]*?)<\/\1>/u
-    .exec(root[4]!);
-  if (prop === null) throw new TypeError("CalDAV REPORT prop is missing.");
-  const propPrefix = prop[1]!.includes(":") ? prop[1]!.split(":")[0]! : "";
-  const propDeclarations = mergeNamespaceDeclarations(
-    declarations,
-    prop[2] ?? "",
-  );
-  if (propDeclarations.get(propPrefix) !== "DAV:") {
-    throw new TypeError("CalDAV REPORT prop namespace is invalid.");
-  }
-  return Object.freeze({
-    kind,
-    selection: Object.freeze({
-      kind: "prop",
-      properties: requestedProperties(
-        prop[3]!,
-        propDeclarations,
-        "CalDAV REPORT",
-      ),
-    }) satisfies DavPropertySelection,
-  });
-}
-
-function syncTokenFromXml(value: string) {
-  return /<(?:[A-Za-z][\w.-]*:)?sync-token(?:\s[^>]*)?>([^<]*)<\/(?:[A-Za-z][\w.-]*:)?sync-token>/u
-    .exec(value)?.[1];
-}
-
-function hrefsFromXml(value: string) {
-  const hrefs: string[] = [];
-  for (const match of value.matchAll(
-    /<(?:[A-Za-z][\w.-]*:)?href(?:\s[^>]*)?>([^<]+)<\/(?:[A-Za-z][\w.-]*:)?href>/gu,
-  )) {
-    if (match[1] !== undefined) hrefs.push(match[1]);
-  }
-  return hrefs;
+  return new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedRequestBody(request, maximumBytes));
 }
 
 export function createDavRouter(input: Readonly<{
@@ -410,6 +251,7 @@ export function createDavRouter(input: Readonly<{
   ): Promise<boolean>;
   store: DavCalendarStore;
   readonly isReadOnlyHref?: (href: string) => boolean;
+  readonly requireAtomicProjection?: boolean;
 }>): DavRouter {
   if (
     typeof input !== "object"
@@ -425,6 +267,8 @@ export function createDavRouter(input: Readonly<{
     || typeof input.store?.put !== "function"
     || typeof input.store?.delete !== "function"
     || typeof input.store?.changes !== "function"
+    || (input.requireAtomicProjection !== undefined && typeof input.requireAtomicProjection !== "boolean")
+    || (input.requireAtomicProjection === true && typeof input.store.withTransaction !== "function")
     || (input.isReadOnlyHref !== undefined && typeof input.isReadOnlyHref !== "function")
   ) {
     throw new TypeError("CalDAV router configuration is invalid.");
@@ -517,11 +361,9 @@ export function createDavRouter(input: Readonly<{
 
       if (request.method === "REPORT" && target.kind === "COLLECTION") {
         if (!hasScope(auth, "calendar:read")) return forbidden();
-        let body: string;
         let report: ReturnType<typeof parseReport>;
         try {
-          body = await readDavBody(request, maximumReportBytes);
-          report = parseReport(body);
+          report = parseReport(await readDavBody(request, maximumReportBytes));
         } catch (error) {
           return response(null, error instanceof RequestBodyError ? error.status : 400);
         }
@@ -529,9 +371,7 @@ export function createDavRouter(input: Readonly<{
           try {
             const changes = await input.store.changes({
               ...storeContext,
-              ...(syncTokenFromXml(body) === undefined
-                ? {}
-                : { since: syncTokenFromXml(body) }),
+              ...(report.since === undefined ? { initial: true } : { since: report.since }),
             });
             return multistatus(
               changes.changes.map((change) => syncChangeDiscovery(
@@ -540,23 +380,51 @@ export function createDavRouter(input: Readonly<{
               )),
               changes.token,
             );
-          } catch {
-            return response(null, 409);
+          } catch (error) {
+            if (error instanceof TypeError || (typeof error === "object" && error !== null
+              && "code" in error && error.code === "DAV_SYNC_TOKEN_INVALID")) {
+              return response('<D:error xmlns:D="DAV:"><D:valid-sync-token/></D:error>', 403, {
+                "content-type": "application/xml; charset=utf-8",
+              });
+            }
+            return davErrorResponse(error);
           }
         }
-        const all = await input.store.list(storeContext);
         if (report.kind === "calendar-multiget") {
-          const selected = new Set(hrefsFromXml(body));
-          return multistatus(all.filter((object) => selected.has(object.href))
-            .map((object) => objectDiscovery(object, report.selection)));
+          const resultForHref = async (href: string) => {
+            let selected: URL;
+            try {
+              selected = new URL(href, url);
+            } catch {
+              return missingObjectDiscovery(href);
+            }
+            if (selected.origin !== url.origin || selected.search !== "" || selected.hash !== ""
+              || !selected.pathname.startsWith(collectionHref)) return missingObjectDiscovery(href);
+            const object = await input.store.get({ ...storeContext, href: selected.pathname });
+            return object === undefined
+              ? missingObjectDiscovery(href)
+              : objectDiscovery(object, report.selection, href);
+          };
+          const results: string[] = [];
+          for (let offset = 0; offset < report.hrefs.length; offset += 8) {
+            const batch = await Promise.all(report.hrefs.slice(offset, offset + 8).map(resultForHref));
+            results.push(...batch);
+          }
+          return multistatus(results);
         }
-        if (report.kind === "calendar-query") {
-          return multistatus(all.map((object) => objectDiscovery(
-            object,
-            report.selection,
-          )));
+        const all = await input.store.list(storeContext);
+        const { range } = report;
+        try {
+          const matching = range === undefined ? all : all.filter((object) => (
+            calendarOverlapsRange(object.content, range)
+          ));
+          return multistatus(matching.map((object) => objectDiscovery(object, report.selection)));
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+          return response('<D:error xmlns:D="DAV:"><D:number-of-matches-within-limits/></D:error>', 507, {
+            "content-type": "application/xml; charset=utf-8",
+          });
         }
-        return response(null, 400);
       }
 
       if (
@@ -594,6 +462,7 @@ export function createDavRouter(input: Readonly<{
           content = await readDavBody(request, maximumCalendarObjectBytes);
         } catch (error) {
           if (error instanceof RequestBodyError) return response(null, error.status);
+          if (error instanceof TypeError) return response(null, 400);
           throw error;
         }
         return input.store.withObjectLock({
@@ -631,11 +500,35 @@ export function createDavRouter(input: Readonly<{
             return response(null, 409);
           }
           const nextEtag = await etag(content);
+          const createObject = (bookingId: string): DavStoredCalendarObject => Object.freeze({
+            bookingId,
+            content,
+            etag: nextEtag,
+            href: target.href,
+            organizationId: auth.organizationId,
+            principalId: auth.principalId,
+            sequence: mutation.sequence,
+            uid: mutation.uid,
+            updatedAt: new Date(),
+          });
+          let projected: DavStoredCalendarObject | undefined;
+          const project: ProjectMutation | undefined = input.store.withTransaction === undefined
+            ? undefined
+            : async (bookingId, transaction) => {
+                projected = await input.store.withTransaction!(transaction).put({
+                  expectedEtag: existing?.etag ?? null,
+                  object: createObject(bookingId),
+                });
+                if (projected === undefined) {
+                  throw Object.assign(new Error("CalDAV projection changed."), { code: "DAV_ETAG_CONFLICT" });
+                }
+              };
           try {
             const operation = existing === undefined
               ? await input.bookings.create({
                   auth,
                   request,
+                  ...(project === undefined ? {} : { project }),
                   command: Object.freeze({
                     ...mutation,
                     idempotencyKey: await idempotencyKey(
@@ -649,6 +542,7 @@ export function createDavRouter(input: Readonly<{
               : await input.bookings.reschedule({
                   auth,
                   request,
+                  ...(project === undefined ? {} : { project }),
                   command: Object.freeze({
                     ...mutation,
                     bookingId: existing.bookingId,
@@ -660,20 +554,12 @@ export function createDavRouter(input: Readonly<{
                     ),
                   }),
                 });
-            const object: DavStoredCalendarObject = Object.freeze({
-              bookingId: operation.bookingId,
-              content,
-              etag: nextEtag,
-              href: target.href,
-              organizationId: auth.organizationId,
-              principalId: auth.principalId,
-              sequence: mutation.sequence,
-              uid: mutation.uid,
-              updatedAt: new Date(),
-            });
-            const stored = await input.store.put({
+            if (input.requireAtomicProjection && projected === undefined) {
+              return davErrorResponse(new Error("The booking operation did not project in its transaction."));
+            }
+            const stored = projected ?? await input.store.put({
               expectedEtag: existing?.etag ?? null,
-              object,
+              object: createObject(operation.bookingId),
             });
             if (stored === undefined) return preconditionFailed();
             return response(null, existing === undefined ? 201 : 204, {
@@ -681,7 +567,7 @@ export function createDavRouter(input: Readonly<{
               location: new URL(stored.href, request.url).href,
             });
           } catch (error) {
-            return davErrorResponse(error);
+            return isEtagConflict(error) ? preconditionFailed() : davErrorResponse(error);
           }
         });
       }
@@ -702,10 +588,24 @@ export function createDavRouter(input: Readonly<{
           if (!matchesWriteEtag(supplied, existing.etag)) {
             return preconditionFailed();
           }
+          let projected = false;
+          const project: ProjectMutation | undefined = input.store.withTransaction === undefined
+            ? undefined
+            : async (_bookingId, transaction) => {
+                projected = await input.store.withTransaction!(transaction).delete({
+                  ...storeContext,
+                  href: target.href,
+                  expectedEtag: existing.etag,
+                });
+                if (!projected) {
+                  throw Object.assign(new Error("CalDAV projection changed."), { code: "DAV_ETAG_CONFLICT" });
+                }
+              };
           try {
             await input.bookings.cancel({
               auth,
               request,
+              ...(project === undefined ? {} : { project }),
               command: {
                 bookingId: existing.bookingId,
                 idempotencyKey: await idempotencyKey(
@@ -716,7 +616,10 @@ export function createDavRouter(input: Readonly<{
                 ),
               },
             });
-            return await input.store.delete({
+            if (input.requireAtomicProjection && !projected) {
+              return davErrorResponse(new Error("The booking operation did not project in its transaction."));
+            }
+            return projected || await input.store.delete({
               ...storeContext,
               expectedEtag: existing.etag,
               href: target.href,
@@ -724,7 +627,7 @@ export function createDavRouter(input: Readonly<{
               ? response(null, 204)
               : preconditionFailed();
           } catch (error) {
-            return davErrorResponse(error);
+            return isEtagConflict(error) ? preconditionFailed() : davErrorResponse(error);
           }
         });
       }

@@ -2,8 +2,10 @@ import { afterEach, describe, expect, test } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import {
   createDefaultIdentityService,
+  createExchangeCredentialService,
   createOAuthManagementStore,
 } from "@reserbase/auth";
+import { createTypeOrmExchangeCredentialRepository } from "@reserbase/typeorm";
 import { createReferenceReserbase } from "@reserbase/example-shared/reference";
 
 import {
@@ -230,6 +232,27 @@ describe("reference OAuth endpoints", () => {
     const davA = await resource(davPath, a.access_token, "PROPFIND");
     expect(davA.status).toBe(207);
     expect(await davA.text()).toContain(principalId);
+    const applicationPassword = await createExchangeCredentialService({
+      audience: `${origin}/api/reserbase/v1`,
+      credentialProtectionKey,
+      dataSource,
+      issuer,
+      permissionVersion: async () => 0,
+      repository: createTypeOrmExchangeCredentialRepository(dataSource),
+    }).createApplicationPassword({
+      label: "Calendar device",
+      organizationId: "oauth-organization-a",
+      principalId,
+    });
+    const basicDav = () => server.handle(new Request(`${origin}${davPath}`, {
+      method: "PROPFIND",
+      headers: {
+        authorization: `Basic ${Buffer.from(
+          `oauth-organization-a/${principalId}:${applicationPassword.secret}`,
+        ).toString("base64")}`,
+      },
+    }));
+    expect((await basicDav()).status).toBe(207);
 
     expect((await signIn("oauth-organization-b")).status).toBe(303);
     const b = await authorize("openid api:read");
@@ -262,6 +285,7 @@ describe("reference OAuth endpoints", () => {
     expect(inactive.status).toBe(anonymous.status);
     expect(inactive.ok).toBe(false);
     expect((await resource(davPath, next.access_token, "PROPFIND")).status).toBe(401);
+    expect((await basicDav()).status).toBe(401);
     const removed = await refresh(next.refresh_token);
     expect(removed.status).toBe(400);
     expect(await removed.json()).toMatchObject({ error: "invalid_grant" });
@@ -334,6 +358,10 @@ describe("reference OAuth endpoints", () => {
     }));
     expect(revoke.status).toBe(200);
     expect((await resource(restPath, renewed.access_token)).ok).toBe(false);
+    const activeBeforeClientRevocation = await authorize("openid api:read");
+    expect((await resource(restPath, activeBeforeClientRevocation.access_token)).status).toBe(200);
+    await expect(oauthClients.revoke("reserbase-reference-public")).resolves.toBe(true);
+    expect((await resource(restPath, activeBeforeClientRevocation.access_token)).ok).toBe(false);
   });
 
   test("rejects unconfigured cross-origin protocol requests", async () => {

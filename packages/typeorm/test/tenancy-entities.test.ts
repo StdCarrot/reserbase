@@ -94,6 +94,10 @@ const calendarProjectionEntities = [
   ["ReserbaseCalendarSyncChange", "calendar_sync_change"],
 ] as const;
 
+const calendarSyncStateEntity = [
+  "ReserbaseCalendarSyncState", "calendar_sync_state",
+] as const;
+
 const tenantKeys = new Map<string, readonly string[]>([
   ["ReserbaseOrganization", ["organizationId"]],
   ["ReserbaseScopeNode", ["organizationId", "scopeNodeId"]],
@@ -192,6 +196,7 @@ const tenantKeys = new Map<string, readonly string[]>([
     "principalId",
     "sequence",
   ]],
+  [calendarSyncStateEntity[0], ["organizationId", "principalId"]],
 ]);
 
 const tenantRelations = new Map<string, readonly (readonly string[])[]>([
@@ -394,6 +399,7 @@ describe("tenancy entity schemas", () => {
       protocolConfigurationEntities,
       exchangeCredentialEntities,
       calendarProjectionEntities,
+      [calendarSyncStateEntity],
     ]) {
       for (const [entityName, baseTableName] of entityGroup) {
         expect(options.get(entityName)).toMatchObject({
@@ -547,6 +553,8 @@ describe("tenancy entity schemas", () => {
       "0000000000021",
       "0000000000022",
       "0000000000023",
+      "0000000000024",
+      "0000000000025",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -571,6 +579,8 @@ describe("tenancy entity schemas", () => {
       "0000000000021",
       "0000000000022",
       "0000000000023",
+      "0000000000024",
+      "0000000000025",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -596,6 +606,8 @@ describe("tenancy entity schemas", () => {
       "0000000000021",
       "0000000000022",
       "0000000000023",
+      "0000000000024",
+      "0000000000025",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const namespace = createDatabaseNamespace(config);
@@ -603,16 +615,16 @@ describe("tenancy entity schemas", () => {
     const names = migrations.map(migrationVersion);
 
     expect(names).toEqual(expectedOrder);
-    const PaymentsMigration = migrations.at(-3)!;
-    const migration = new PaymentsMigration();
-    expect(PaymentsMigration.name).toBe(
-      "Payments0000000000021",
-    );
-    expect(migration.name).toBe(
-      `ReserbasePayments_${
-        databaseNamespaceFingerprint(namespace)
-      }_0000000000021`,
-    );
+    const fingerprint = databaseNamespaceFingerprint(namespace);
+    const PaymentsMigration = migrations.find((Migration) => (
+      migrationVersion(Migration) === "0000000000021"
+    ))!;
+    expect(PaymentsMigration.name).toBe("Payments0000000000021");
+    expect(new PaymentsMigration().name).toBe(`ReserbasePayments_${fingerprint}_0000000000021`);
+    expect(migrations.slice(-2).map((Migration) => new Migration().name)).toEqual([
+      `ReserbaseOutboxOriginalDelay_${fingerprint}_0000000000024`,
+      `ReserbaseCalendarSyncState_${fingerprint}_0000000000025`,
+    ]);
   });
 
   test("names the PostgreSQL idempotency status check deterministically", async () => {
@@ -771,6 +783,8 @@ describe("tenancy entity schemas", () => {
         "0000000000021",
         "0000000000022",
         "0000000000023",
+        "0000000000024",
+        "0000000000025",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -798,6 +812,7 @@ describe("tenancy entity schemas", () => {
         ...expectedProtocolConfigurationTableNames,
         ...expectedExchangeCredentialTableNames,
         ...expectedCalendarProjectionTableNames,
+        `tenant_${calendarSyncStateEntity[1]}`,
       ];
       expect(await sqliteTableNames(dataSource)).toEqual(
         expect.arrayContaining(expectedTableNames),
@@ -910,6 +925,7 @@ describe("tenancy entity schemas", () => {
           "principal_id",
           "sequence",
         ]],
+        [calendarSyncStateEntity[1], ["organization_id", "principal_id"]],
       ]);
       for (const [tableName, columns] of expectedPrimaryKeys) {
         await expect(sqlitePrimaryKey(dataSource, `tenant_${tableName}`))
@@ -1153,6 +1169,10 @@ describe("tenancy entity schemas", () => {
           ["organization_id"],
           ["principal_id"],
         ]],
+        [calendarSyncStateEntity[1], [
+          ["organization_id"],
+          ["principal_id"],
+        ]],
       ]);
       for (const [tableName, expectedForeignKeys] of expectedTenantForeignKeys) {
         const actualForeignKeys = await sqliteForeignKeyColumns(
@@ -1228,6 +1248,17 @@ describe("tenancy entity schemas", () => {
         "tenant_external_identity",
       )).toEqual([["principal_id"]]);
 
+      const outboxColumns = () => dataSource.query('PRAGMA table_info("tenant_outbox_record")')
+        .then((rows: Array<{ name: string }>) => rows.map(({ name }) => name));
+      await expect(outboxColumns()).resolves.toContain("original_delay_seconds");
+      await dataSource.undoLastMigration();
+      const tablesAfterCalendarSyncStateDown = await sqliteTableNames(dataSource);
+      expect(tablesAfterCalendarSyncStateDown)
+        .not.toContain(`tenant_${calendarSyncStateEntity[1]}`);
+      expect(tablesAfterCalendarSyncStateDown)
+        .toEqual(expect.arrayContaining(expectedCalendarProjectionTableNames));
+      await dataSource.undoLastMigration();
+      await expect(outboxColumns()).resolves.not.toContain("original_delay_seconds");
       await dataSource.undoLastMigration();
 
       expect(await sqliteTableNames(dataSource)).not.toContain("tenant_offering_invitation");

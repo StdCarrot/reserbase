@@ -92,7 +92,7 @@ export interface CoreOperationServiceFamilies {
     "read" | "create" | "editOccurrence" | "splitForward" | "editWhole"
   >;
   readonly waitlist: Family<
-    "join" | "readOwn" | "leave" | "listManaged" | "promote"
+    "join" | "readOwn" | "leave" | "accept" | "listManaged" | "promote"
   >;
   readonly webhookSubscription: Family<
     "create" | "read" | "update" | "disable" | "rotate" | "test" | "inspect",
@@ -165,7 +165,7 @@ const FAMILY_METHODS = Object.freeze({
   bookingSeries: [
     "read", "create", "editOccurrence", "splitForward", "editWhole",
   ],
-  waitlist: ["join", "readOwn", "leave", "listManaged", "promote"],
+  waitlist: ["join", "readOwn", "leave", "accept", "listManaged", "promote"],
   webhookSubscription: [
     "create", "read", "update", "disable", "rotate", "test", "inspect",
   ],
@@ -291,6 +291,7 @@ export function createCoreOperationServices(
     "waitlist.join": f.waitlist.join,
     "waitlist.readOwn": f.waitlist.readOwn,
     "waitlist.leave": f.waitlist.leave,
+    "waitlist.accept": f.waitlist.accept,
     "waitlist.listManaged": f.waitlist.listManaged,
     "waitlist.promote": f.waitlist.promote,
     "webhookSubscription.create": f.webhookSubscription.create,

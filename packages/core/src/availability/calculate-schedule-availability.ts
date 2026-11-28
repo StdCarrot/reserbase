@@ -8,6 +8,7 @@ import {
   requireTimeZone,
   requireUtcInstant,
   resolveLocalDateTime,
+  resolveLocalIntervalBoundary,
   type TimeZone,
   type UtcInstant,
 } from "../scheduling/local-date-time.js";
@@ -111,7 +112,7 @@ export function calculateScheduleAvailability(
     for (const interval of scheduleIntervalsForDate(schedule, localDate)) {
       const intervalStart = localTimeMinutes(interval.startTime);
       const lastStart = localTimeMinutes(interval.endTime) - durationMinutes;
-      const intervalEndCandidates = resolveLocalDateTime({
+      const intervalEndCandidates = resolveLocalIntervalBoundary({
         localDate,
         localTime: interval.endTime,
         timeZone: schedule.timeZone,

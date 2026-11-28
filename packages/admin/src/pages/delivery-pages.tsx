@@ -64,6 +64,7 @@ export const DELIVERY_ADMIN_PAGES = Object.freeze([
       "waitlist.join",
       "waitlist.readOwn",
       "waitlist.leave",
+      "waitlist.accept",
       "waitlist.listManaged",
       "waitlist.promote",
     ] as const),

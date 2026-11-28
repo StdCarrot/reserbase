@@ -295,6 +295,7 @@ function snapshotRequestContext(value: unknown) {
     "principal",
     "organizationId",
     "sessionId",
+    "authenticationMethod",
     "locale",
     "timeZone",
     "permissions",
@@ -336,10 +337,16 @@ function snapshotRequestContext(value: unknown) {
     "Organization identifier",
   );
   const sessionId = optionalContextText(context.sessionId, "Session identifier");
+  const authenticationMethod = context.authenticationMethod;
+  if (authenticationMethod !== undefined
+    && authenticationMethod !== "interactive" && authenticationMethod !== "delegated") {
+    return invalid("Authentication method", "is invalid");
+  }
   const safeContext: ReserbaseRequestContext = Object.freeze({
     principal,
     ...(organizationId === undefined ? {} : { organizationId }),
     ...(sessionId === undefined ? {} : { sessionId }),
+    ...(authenticationMethod === undefined ? {} : { authenticationMethod }),
     locale: requireContextText(context.locale, "Locale"),
     timeZone: requireContextText(context.timeZone, "Time zone"),
     permissions: Object.freeze(permissions.map((permissionId) => Object.freeze({
@@ -598,7 +605,6 @@ export function createPublicAuthorizationService(config: Readonly<{
       const definition = createPublicOperationDefinition(definitionInput);
       const target = snapshotTarget(targetInput);
       const principal = request.context.principal;
-
       if (principal.kind === "principal") {
         for (const alternative of definition.authorization.alternatives) {
           if (
@@ -652,6 +658,11 @@ export function createPublicAuthorizationService(config: Readonly<{
         organizationScope === null
         || !organizationActive
       ) {
+        throw denial();
+      }
+      if ((definition.operationId === "apiCredential.create"
+        || definition.operationId === "applicationPassword.create")
+        && request.context.authenticationMethod !== "interactive") {
         throw denial();
       }
 

@@ -1,5 +1,5 @@
 import type { AnonymousPrincipal, Principal } from "../principal.js";
-import type { ResolvedPermission } from "../request-context.js";
+import type { AuthenticationMethod, ResolvedPermission } from "../request-context.js";
 
 export type AuthManagementCapability =
   | "manage-users"
@@ -12,6 +12,7 @@ export interface AuthResolution {
   readonly principal: Principal | AnonymousPrincipal;
   readonly organizationId?: string;
   readonly sessionId?: string;
+  readonly authenticationMethod?: AuthenticationMethod;
   readonly permissions: readonly ResolvedPermission[];
 }
 

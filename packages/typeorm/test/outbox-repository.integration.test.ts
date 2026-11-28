@@ -129,6 +129,59 @@ function event(eventId: string, availableDelaySeconds = 0, jobId = "delivery.dis
 }
 
 describe("transactional outbox repository", () => {
+  test("deduplicates an identical append after retry reschedules the row", async () => {
+    const dataSource = await fixture();
+    const repository = adapter.createTypeOrmOutboxRepository(dataSource);
+    const input = event("retried-event");
+    await repository.append(input);
+    const [claim] = await repository.claim({
+      jobId: input.jobId, batchSize: 1, leaseOwner: "worker", leaseDurationSeconds: 30, attemptLimit: 2,
+    });
+    const retried = await repository.retry({
+      ...claim!,
+      failure: core.createOutboxFailureMetadata("CLASSIFIED_TRANSIENT_JOB_ERROR"),
+      retryDelaySeconds: 10,
+    });
+    await expect(repository.append(input)).resolves.toEqual(retried);
+    await expect(repository.append({ ...input, availableDelaySeconds: 10 })).rejects.toMatchObject({
+      code: "OUTBOX_EVENT_CONFLICT",
+    });
+  });
+
+  test("migrates stored delays and reverses without removing outbox records", async () => {
+    const dataSource = await fixture();
+    const namespace = adapter.createDatabaseNamespace({ dialect: "sqlite", tablePrefix: "outbox_" });
+    const Migration = adapter.createReserbaseDataSourceConfiguration(namespace).migrations
+      .find((constructor) => constructor.name === "OutboxOriginalDelay0000000000024")!;
+    const migration = new Migration();
+    const runner = dataSource.createQueryRunner();
+    try {
+      const repository = adapter.createTypeOrmOutboxRepository(dataSource);
+      await repository.append(event("legacy-queued", 12));
+      await repository.append(event("legacy-retried"));
+      const [claim] = await repository.claim({
+        jobId: "delivery.dispatch", batchSize: 1, leaseOwner: "worker", leaseDurationSeconds: 30, attemptLimit: 2,
+      });
+      await repository.retry({
+        ...claim!,
+        failure: core.createOutboxFailureMetadata("CLASSIFIED_TRANSIENT_JOB_ERROR"),
+        retryDelaySeconds: 13,
+      });
+      await migration.down(runner);
+      await expect(runner.query(
+        "SELECT event_id FROM outbox_outbox_record ORDER BY event_id",
+      )).resolves.toEqual([{ event_id: "legacy-queued" }, { event_id: "legacy-retried" }]);
+      await migration.up(runner);
+      await expect(runner.query(
+        "SELECT original_delay_seconds FROM outbox_outbox_record ORDER BY event_id",
+      )).resolves.toEqual([{ original_delay_seconds: 12 }, { original_delay_seconds: null }]);
+      await expect(repository.append(event("legacy-queued", 1))).rejects.toMatchObject({ code: "OUTBOX_EVENT_CONFLICT" });
+      await expect(repository.append(event("legacy-retried"))).resolves.toMatchObject({ state: "AVAILABLE", attemptCount: 1 });
+    } finally {
+      await runner.release();
+    }
+  });
+
   test("rejects a newer build marker when its source content digest differs", async () => {
     const fixtureDirectory = await mkdtemp(join(
       tmpdir(),

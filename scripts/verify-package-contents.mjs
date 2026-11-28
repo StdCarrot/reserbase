@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
@@ -251,7 +252,9 @@ async function main() {
     console.log(JSON.stringify({ selfTest: true }));
     return;
   }
-  assert.equal(process.argv.length, 2, "Use --self-test or no arguments");
+  const minimumArchives = process.argv[2] === "--minimum-consumer" && process.argv.length === 4
+    ? process.argv[3] : undefined;
+  assert(process.argv.length === 2 || minimumArchives !== undefined, "Use --self-test, --minimum-consumer DIRECTORY or no arguments");
   const registeredRoot = process.env.RESERBASE_PACKAGE_VERIFICATION_ROOT;
   if (registeredRoot !== undefined) {
     assert(isAbsolute(registeredRoot), "Package verification root must be absolute");
@@ -263,8 +266,23 @@ async function main() {
   try {
     assert.deepEqual((await readdir(join(root, "packages"), { withFileTypes: true }))
       .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort(), packages);
-    command("pnpm", ["--recursive", "--filter", "./packages/**", "--workspace-concurrency=1", "build"]);
     const version = JSON.parse(await readFile(join(root, "packages/core/package.json"), "utf8")).version;
+    if (minimumArchives !== undefined) {
+      assert.equal(process.version, "v22.13.0");
+      const tarballs = {};
+      const archives = [];
+      for (const name of packages) {
+        const filename = `reserbase-${name}-${version}.tgz`;
+        const copy = join(scratch, filename);
+        await copyFile(join(minimumArchives, filename), copy, constants.COPYFILE_EXCL);
+        tarballs[`@reserbase/${name}`] = copy;
+        archives.push({ filename, sha256: createHash("sha256").update(await readFile(copy)).digest("hex") });
+      }
+      const consumer = await runConsumer(scratch, tarballs);
+      console.log(`Packed consumer at minimum runtime: ${JSON.stringify({ runtime: process.version, archives, consumer })}`);
+      return;
+    }
+    command("pnpm", ["--recursive", "--filter", "./packages/**", "--workspace-concurrency=1", "build"]);
     const license = await readFile(join(root, "LICENSE"), "utf8");
     const notice = await readFile(join(root, "NOTICE"), "utf8");
     const tarballs = {};
@@ -272,7 +290,8 @@ async function main() {
     for (const name of packages) {
       const directory = join(root, "packages", name);
       command("pnpm", ["pack", "--pack-destination", scratch], directory);
-      const tarball = join(scratch, `reserbase-${name}-${version}.tgz`);
+      const filename = `reserbase-${name}-${version}.tgz`;
+      const tarball = join(scratch, filename);
       const entries = command("tar", ["-tzf", tarball]).trim().split("\n");
       assert(entries.every((entry) => entry.startsWith("package/")));
       const contents = (name) => command("tar", ["-xOf", tarball, `package/${name}`]);
@@ -285,11 +304,21 @@ async function main() {
       assertNoPrivateKey(command("tar", ["-xOzf", tarball]));
       if (name === "cli") assert.match(contents("dist/bin.js"), /^#!\/usr\/bin\/env node\b/u);
       tarballs[`@reserbase/${name}`] = tarball;
-      archives.push({ package: `@reserbase/${name}`, version, files: entries.length,
+      archives.push({ package: `@reserbase/${name}`, version, filename, files: entries.length,
         sha256: createHash("sha256").update(await readFile(tarball)).digest("hex") });
     }
     const consumer = await runConsumer(scratch, tarballs);
     const bookingDemo = await verifyBookingDemo({ scratch, tarballs, version });
+    const retained = process.env.RESERBASE_PACKAGE_ARTIFACTS;
+    if (retained !== undefined) {
+      assert(isAbsolute(retained), "Release archives must have an absolute destination");
+      await mkdir(retained, { mode: 0o700 });
+      for (const { filename, sha256 } of archives) {
+        const destination = join(retained, filename);
+        await copyFile(join(scratch, filename), destination, constants.COPYFILE_EXCL);
+        assert.equal(createHash("sha256").update(await readFile(destination)).digest("hex"), sha256);
+      }
+    }
     console.log(JSON.stringify({ archives, consumer, bookingDemo }));
   } finally {
     await rm(scratch, { recursive: true, force: true });

@@ -1,5 +1,6 @@
-import { readFile, stat, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const [directory] = process.argv.slice(2);
 const version = process.env.RESERBASE_VERSION;
@@ -12,11 +13,13 @@ const names = [
   "payments", "sdk", "server", "testing", "typeorm",
 ];
 const direct = ["auth", "cli", "core", "next", "sdk", "server", "typeorm"];
+const demoRoot = await realpath(fileURLToPath(new URL("..", import.meta.url)));
+const packagesRoot = await realpath(directory);
 const archives = {};
 for (const name of names) {
-  const file = join(resolve(directory), `reserbase-${name}-${version}.tgz`);
+  const file = join(packagesRoot, `reserbase-${name}-${version}.tgz`);
   if (!(await stat(file)).isFile()) throw new Error(`Expected an archive at ${file}`);
-  archives[name] = "file:" + file;
+  archives[name] = "file:" + relative(demoRoot, file).split(sep).join("/");
 }
 const manifestPath = new URL("../package.json", import.meta.url);
 const manifest = JSON.parse(await readFile(manifestPath, "utf8"));

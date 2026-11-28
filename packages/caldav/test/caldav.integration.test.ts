@@ -421,3 +421,38 @@ describe("booking CalDAV service", () => {
     )))?.status).toBe(403);
   });
 });
+
+test("applies a calendar query date range and includes every multiget result", async () => {
+  const { router: dav } = router();
+  const collection = `${basePath}/calendars/principal-1/bookings/`;
+  for (const [name, month] of [["summer", "08"], ["winter", "12"]] as const) {
+    const result = await dav.handle(request(`${collection}${name}.ics`, {
+      method: "PUT",
+      headers: { "content-type": "text/calendar", "if-none-match": "*" },
+      body: calendarObject.replaceAll("20260801", `2026${month}01`).replace(
+        "booking-calendar-1@example.test", `${name}@example.test`,
+      ),
+    }));
+    expect(result?.status).toBe(201);
+  }
+  const report = (kind: string, children: string) => dav.handle(request(collection, {
+    method: "REPORT",
+    body: `<C:${kind} xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">`
+      + `<D:prop><D:getetag/></D:prop>${children}</C:${kind}>`,
+  }));
+  const query = await report("calendar-query", '<C:filter><C:comp-filter name="VCALENDAR">'
+    + '<C:comp-filter name="VEVENT"><C:time-range start="20260801T000000Z" end="20260901T000000Z"/>'
+    + '</C:comp-filter></C:comp-filter></C:filter>');
+  expect(query?.status).toBe(207);
+  const queryBody = await query?.text();
+  expect(queryBody).toContain("summer.ics");
+  expect(queryBody).not.toContain("winter.ics");
+
+  const multiget = await report("calendar-multiget",
+    `<D:href>${origin}${collection}summer.ics</D:href><D:href>${collection}missing.ics</D:href>`);
+  expect(multiget?.status).toBe(207);
+  const multigetBody = await multiget?.text();
+  expect(multigetBody).toContain("summer.ics");
+  expect(multigetBody).toContain("missing.ics");
+  expect(multigetBody).toContain("HTTP/1.1 404 Not Found");
+});

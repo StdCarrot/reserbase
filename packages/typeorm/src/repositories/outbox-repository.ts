@@ -45,6 +45,7 @@ import {
 const MAX_BATCH_SIZE = 100;
 const MAX_LEASE_SECONDS = 3_600;
 const MAX_DELAY_SECONDS = 7 * 24 * 3_600;
+const ATTEMPT_START_DEADLINE = Symbol("outbox attempt start deadline");
 
 function boundedText(value: unknown, label: string, maximum: number) {
   if (typeof value !== "string" || value.trim().length === 0 || Array.from(value).length > maximum) {
@@ -197,6 +198,27 @@ async function leasedRow(manager: EntityManager, input: OutboxLeaseIdentity) {
   return row;
 }
 
+async function recordAttemptStart(
+  manager: EntityManager,
+  row: OutboxRecordRow,
+  leaseOwner: string,
+  leaseToken: string,
+  startedAt: Date,
+) {
+  await manager.getRepository<OutboxAttemptRow>(outboxAttemptEntityName).insert({
+    eventId: row.eventId,
+    attemptNumber: Number(row.attemptCount),
+    leaseOwner,
+    leaseToken,
+    startedAt,
+    completedAt: null,
+    outcome: "STARTED",
+    classification: null,
+    errorCode: null,
+    errorMessage: null,
+  });
+}
+
 export function createTypeOrmOutboxRepository(
   dataSource: DataSource,
   suppliedManager?: EntityManager,
@@ -227,8 +249,9 @@ export function createTypeOrmOutboxRepository(
             && existing.aggregateId === input.aggregate.id
             && existing.payload === input.payload.serialized
             && existing.jobId === input.jobId
-            && existing.availableAt.getTime() - existing.occurredAt.getTime()
-              === input.availableDelaySeconds * 1_000
+            // Retried legacy rows have no recoverable original delay.
+            && (existing.originalDelaySeconds === null
+              || existing.originalDelaySeconds === input.availableDelaySeconds)
             && Number(existing.attemptLimit) === input.attemptLimit;
           if (!same) throw new StableError("OUTBOX_EVENT_CONFLICT", "The outbox event identifier is already used by a different event.");
           return recordFromRow(existing);
@@ -246,6 +269,7 @@ export function createTypeOrmOutboxRepository(
           jobId: input.jobId,
           occurredAt: now,
           availableAt: new Date(now.getTime() + input.availableDelaySeconds * 1_000),
+          originalDelaySeconds: input.availableDelaySeconds,
           createdAt: now,
           state: "AVAILABLE",
           attemptLimit: input.attemptLimit,
@@ -270,6 +294,7 @@ export function createTypeOrmOutboxRepository(
       const hostAttemptLimit = positiveInteger(suppliedInput.attemptLimit, "Outbox host attempt limit", 100);
       const leaseOwner = boundedText(suppliedInput.leaseOwner, "Outbox lease owner", 128);
       const leaseDurationSeconds = positiveInteger(suppliedInput.leaseDurationSeconds, "Outbox lease duration", MAX_LEASE_SECONDS);
+      const deferAttempt = suppliedInput.deferAttempt === true;
       const operation = async (activeManager: EntityManager) => {
         const now = await readDatabaseTime(activeManager);
         const eligibleQuery = (
@@ -339,6 +364,8 @@ export function createTypeOrmOutboxRepository(
               {
                 eventId: row.eventId,
                 attemptNumber: Number(row.attemptCount),
+                // An expired reservation has no attempt with its lease token.
+                leaseToken: row.leaseToken,
                 outcome: "STARTED",
               },
               {
@@ -370,32 +397,21 @@ export function createTypeOrmOutboxRepository(
             }
           }
           const leaseToken = randomUUID();
-          const attemptNumber = Number(row.attemptCount) + 1;
-          const cycleAttemptCount = Number(row.cycleAttemptCount) + 1;
+          const attemptIncrement = deferAttempt ? 0 : 1;
+          const attemptNumber = Number(row.attemptCount) + attemptIncrement;
+          const cycleAttemptCount = Number(row.cycleAttemptCount) + attemptIncrement;
           const leaseExpiresAt = new Date(now.getTime() + leaseDurationSeconds * 1_000);
-          await activeManager.getRepository<OutboxRecordRow>(outboxRecordEntityName).update(
-            { eventId: row.eventId },
-            { state: "LEASED", attemptCount: attemptNumber, cycleAttemptCount, leaseOwner, leaseToken, leaseExpiresAt },
-          );
-          await activeManager.getRepository<OutboxAttemptRow>(outboxAttemptEntityName).insert({
-            eventId: row.eventId,
-            attemptNumber,
-            leaseOwner,
-            leaseToken,
-            startedAt: now,
-            completedAt: null,
-            outcome: "STARTED",
-            classification: null,
-            errorCode: null,
-            errorMessage: null,
-          });
+          const lease = { state: "LEASED" as const, attemptCount: attemptNumber, cycleAttemptCount, leaseOwner, leaseToken, leaseExpiresAt };
+          await activeManager.getRepository<OutboxRecordRow>(outboxRecordEntityName)
+            .update({ eventId: row.eventId }, lease);
+          if (!deferAttempt) {
+            await recordAttemptStart(activeManager, { ...row, ...lease }, leaseOwner, leaseToken, now);
+          }
           claimed.push(Object.freeze({
-            ...recordFromRow({ ...row, state: "LEASED", attemptLimit: effectiveAttemptLimit, attemptCount: attemptNumber, cycleAttemptCount, leaseOwner, leaseToken, leaseExpiresAt }),
-            state: "LEASED" as const,
-            leaseOwner,
-            leaseToken,
+            ...recordFromRow({ ...row, ...lease, attemptLimit: effectiveAttemptLimit }),
+            ...lease,
             leaseExpiresAt: leaseExpiresAt.toISOString(),
-            attemptNumber,
+            attemptNumber: deferAttempt ? attemptNumber + 1 : attemptNumber,
           }));
         }
         return Object.freeze(claimed);
@@ -403,6 +419,41 @@ export function createTypeOrmOutboxRepository(
       return manager === undefined
         ? writeTransaction(dataSource, operation, "READ COMMITTED")
         : operation(requireActiveTransactionManager(dataSource, manager));
+    },
+
+    async startAttempt(claim, deadlineAt) {
+      if (!Number.isSafeInteger(deadlineAt) || deadlineAt < 0) {
+        throw new TypeError("Outbox attempt start deadline is invalid.");
+      }
+      const operation = async (activeManager: EntityManager) => {
+        if (Date.now() >= deadlineAt) return null;
+        const row = await leasedRow(activeManager, claim);
+        const now = await readDatabaseTime(activeManager);
+        if (row.leaseExpiresAt === null || row.leaseExpiresAt.getTime() <= now.getTime()) throw leaseLost();
+        if (Date.now() >= deadlineAt) return null;
+        const attemptNumber = Number(row.attemptCount) + 1;
+        const cycleAttemptCount = Number(row.cycleAttemptCount) + 1;
+        if (attemptNumber !== claim.attemptNumber || cycleAttemptCount > claim.attemptLimit) throw leaseLost();
+        const counts = { attemptCount: attemptNumber, cycleAttemptCount };
+        const fenced = await activeManager.getRepository<OutboxRecordRow>(outboxRecordEntityName).update({
+          eventId: row.eventId,
+          state: "LEASED",
+          leaseOwner: claim.leaseOwner,
+          leaseToken: claim.leaseToken,
+          attemptCount: row.attemptCount,
+        }, counts);
+        if ((fenced.affected ?? 0) !== 1) throw leaseLost();
+        await recordAttemptStart(activeManager, { ...row, ...counts }, claim.leaseOwner, claim.leaseToken, now);
+        if (Date.now() >= deadlineAt) throw ATTEMPT_START_DEADLINE;
+        return Object.freeze({ ...claim, ...counts });
+      };
+      if (manager !== undefined) return operation(requireActiveTransactionManager(dataSource, manager));
+      try {
+        return await writeTransaction(dataSource, operation, "READ COMMITTED");
+      } catch (error) {
+        if (error === ATTEMPT_START_DEADLINE) return null;
+        throw error;
+      }
     },
 
     async complete(input) {
@@ -417,10 +468,11 @@ export function createTypeOrmOutboxRepository(
           leaseToken: input.leaseToken,
         }, completed);
         if ((fenced.affected ?? 0) !== 1) throw leaseLost();
-        await activeManager.getRepository<OutboxAttemptRow>(outboxAttemptEntityName).update(
-          { eventId: row.eventId, attemptNumber: Number(row.attemptCount) },
+        const attempt = await activeManager.getRepository<OutboxAttemptRow>(outboxAttemptEntityName).update(
+          { eventId: row.eventId, attemptNumber: Number(row.attemptCount), leaseToken: input.leaseToken, outcome: "STARTED" },
           { completedAt: now, outcome: "SUCCEEDED" },
         );
+        if ((attempt.affected ?? 0) !== 1) throw leaseLost();
         return recordFromRow(completed);
       };
       return manager === undefined ? writeTransaction(dataSource, operation) : operation(requireActiveTransactionManager(dataSource, manager));
@@ -460,10 +512,11 @@ export function createTypeOrmOutboxRepository(
           leaseToken: input.leaseToken,
         }, updated);
         if ((fenced.affected ?? 0) !== 1) throw leaseLost();
-        await activeManager.getRepository<OutboxAttemptRow>(outboxAttemptEntityName).update(
-          { eventId: row.eventId, attemptNumber: Number(row.attemptCount) },
+        const attempt = await activeManager.getRepository<OutboxAttemptRow>(outboxAttemptEntityName).update(
+          { eventId: row.eventId, attemptNumber: Number(row.attemptCount), leaseToken: input.leaseToken, outcome: "STARTED" },
           { completedAt: now, outcome: dead ? "DEAD_LETTER" : "RETRY", classification: input.failure.classification, errorCode: input.failure.code, errorMessage: input.failure.message },
         );
+        if ((attempt.affected ?? 0) !== 1) throw leaseLost();
         return recordFromRow(updated);
       };
       return manager === undefined ? writeTransaction(dataSource, operation) : operation(requireActiveTransactionManager(dataSource, manager));

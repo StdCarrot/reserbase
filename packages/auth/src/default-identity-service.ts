@@ -11,6 +11,7 @@ import {
   type Repository,
 } from "typeorm";
 
+import { runDatabaseOperation, runDatabaseTransaction } from "./database-operation.js";
 import {
   createCredentialProtectionContext,
   credentialDigest,
@@ -49,7 +50,6 @@ const maximumRateLimitKeyCharacters = 255;
 const totpEnrollmentPurpose = "interactive-totp-enrollment";
 const totpSessionProofPurpose = "interactive-totp-session-proof";
 const maximumTotpChallengeLength = 2_048;
-const identityWriteTails = new WeakMap<DataSource, Promise<unknown>>();
 
 type TotpFactorProof = Readonly<{
   expiresAt: number;
@@ -61,24 +61,6 @@ type TotpEnrollmentChallenge = TotpFactorProof & Readonly<{
   recoveryHash?: string;
   secret: string;
 }>;
-
-async function runIdentityTransaction<T>(
-  dataSource: DataSource,
-  operation: (manager: EntityManager) => Promise<T>,
-) {
-  if (dataSource.options.type !== "better-sqlite3") return dataSource.transaction(operation);
-  // SQLite's TypeORM driver shares one QueryRunner on this data source.
-  // Queue identity writes so independent requests cannot enter its transaction.
-  const previous = identityWriteTails.get(dataSource) ?? Promise.resolve();
-  const pending = previous.then(() => dataSource.transaction(operation));
-  const settled = pending.catch(() => undefined);
-  identityWriteTails.set(dataSource, settled);
-  try {
-    return await pending;
-  } finally {
-    if (identityWriteTails.get(dataSource) === settled) identityWriteTails.delete(dataSource);
-  }
-}
 
 type PrincipalCredentialRow = {
   credentialId: string;
@@ -214,7 +196,9 @@ export function createDefaultIdentityService(
   }
 
   async function readIdentityPrimary<T>(read: (manager: EntityManager) => Promise<T>) {
-    if (options.dataSource.options.type === "better-sqlite3") return read(options.dataSource.manager);
+    if (options.dataSource.options.type === "better-sqlite3") {
+      return runDatabaseOperation(options.dataSource, () => read(options.dataSource.manager));
+    }
     const runner = options.dataSource.createQueryRunner("master");
     try {
       return await read(runner.manager);
@@ -286,7 +270,7 @@ export function createDefaultIdentityService(
       "Principal identifier",
     );
     const secretHash = await hashPassword(input.password);
-    const credentialId = await runIdentityTransaction(options.dataSource, async (manager) => {
+    const credentialId = await runDatabaseTransaction(options.dataSource, async (manager) => {
       const repository = manager.getRepository<PrincipalCredentialRow>(
         principalCredentialEntityName,
       );
@@ -466,9 +450,9 @@ export function createDefaultIdentityService(
         input.principalId,
         "Principal identifier",
       );
-      await options.dataSource.getRepository<PrincipalRow>(
-        "ReserbasePrincipal",
-      ).insert({ kind: "principal", principalId });
+      await runDatabaseOperation(options.dataSource, () => options.dataSource
+        .getRepository<PrincipalRow>("ReserbasePrincipal")
+        .insert({ kind: "principal", principalId }));
       await audit({ action: "auth.user.created", principalId });
       return Object.freeze({ kind: "principal", principalId });
     },
@@ -493,7 +477,7 @@ export function createDefaultIdentityService(
         "Principal identifier",
       );
       const secretHash = await hashPassword(input.password);
-      const credentialId = await runIdentityTransaction(options.dataSource, async (manager) => {
+      const credentialId = await runDatabaseTransaction(options.dataSource, async (manager) => {
         const repository = manager.getRepository<PrincipalCredentialRow>(
           principalCredentialEntityName,
         );
@@ -593,7 +577,7 @@ export function createDefaultIdentityService(
         input.permissionVersion,
       );
       const source = requireSessionSource(input.source);
-      const session = await runIdentityTransaction(options.dataSource, async (manager) => {
+      const session = await runDatabaseTransaction(options.dataSource, async (manager) => {
         return storeSession(manager, {
           expiresInSeconds: input.expiresInSeconds,
           ...(organizationId === undefined ? {} : { organizationId }),
@@ -624,7 +608,7 @@ export function createDefaultIdentityService(
       if (credential?.secretHash == null
         || !await verifyEncodedPassword(credential.secretHash, input.password)) return undefined;
 
-      const result = await runIdentityTransaction(options.dataSource, async (manager) => {
+      const result = await runDatabaseTransaction(options.dataSource, async (manager) => {
         if (!await lockPrincipal(manager, principalId)) return undefined;
         const credentials = manager.getRepository<PrincipalCredentialRow>(principalCredentialEntityName);
         const password = await credentials.findOne({ where, ...identityLock });
@@ -684,7 +668,7 @@ export function createDefaultIdentityService(
       requireRateLimitKey(input.rateLimitKey);
       const code = validateRecoveryCode(input.code);
       if (code === undefined) return undefined;
-      const session = await runIdentityTransaction(options.dataSource, async (manager) => {
+      const session = await runDatabaseTransaction(options.dataSource, async (manager) => {
         if (!await lockPrincipal(manager, principalId)) return undefined;
         const now = await databaseTime(manager);
         if (!await consumeRecoveryProof(
@@ -728,10 +712,9 @@ export function createDefaultIdentityService(
           : { permissionVersion: currentPermissionVersion }),
         ...(organizationId === undefined ? {} : { organizationId }),
       };
-      // Read the SQLite database clock and row together without starting
-      // overlapping transactions on its single physical connection.
+      // Read the SQLite database clock and row in one query, after any active writer.
       const row = options.dataSource.options.type === "better-sqlite3"
-        ? await options.dataSource.getRepository<AuthSessionRow>(authSessionEntityName)
+        ? await readIdentityPrimary((manager) => manager.getRepository<AuthSessionRow>(authSessionEntityName)
           .createQueryBuilder("session")
           .where(where)
           .andWhere("julianday(session.expiresAt) > julianday('now')")
@@ -739,8 +722,8 @@ export function createDefaultIdentityService(
             "(:requireRecent = 0 OR julianday(session.createdAt) > julianday('now', :recentWindow))",
             { requireRecent: Number(requireRecent), recentWindow: `-${recentInteractiveSessionSeconds} seconds` },
           )
-          .getOne()
-        : await runIdentityTransaction(options.dataSource, async (manager) => {
+          .getOne())
+        : await runDatabaseTransaction(options.dataSource, async (manager) => {
           const now = await databaseTime(manager);
           const session = await manager.getRepository<AuthSessionRow>(
             authSessionEntityName,
@@ -772,7 +755,7 @@ export function createDefaultIdentityService(
 
     async revokeSession(input: Readonly<{ sessionId: string }>) {
       const sessionId = requireIdentifier(input.sessionId, "Session identifier");
-      const result = await runIdentityTransaction(options.dataSource, async (manager) => {
+      const result = await runDatabaseTransaction(options.dataSource, async (manager) => {
         const now = await databaseTime(manager);
         const repository = manager.getRepository<AuthSessionRow>(
           authSessionEntityName,
@@ -895,7 +878,7 @@ export function createDefaultIdentityService(
       const codes = Array.from({ length: 10 }, createRecoveryCode);
       let result: { credentialId: string; replaced: boolean } | undefined;
       try {
-        result = await runIdentityTransaction(options.dataSource, async (manager) => {
+        result = await runDatabaseTransaction(options.dataSource, async (manager) => {
           if (!await lockPrincipal(manager, principalId)) return undefined;
           const now = await databaseTime(manager);
           if (challenge.expiresAt <= now.getTime()) return undefined;
@@ -966,7 +949,7 @@ export function createDefaultIdentityService(
       );
       const secretBytes = createTotpSecret();
       const secret = encodeBase32(secretBytes);
-      const credentialId = await runIdentityTransaction(options.dataSource, async (manager) => {
+      const credentialId = await runDatabaseTransaction(options.dataSource, async (manager) => {
         if (!await lockPrincipal(manager, principalId)) throw new TypeError("Principal is unavailable.");
         const repository = manager.getRepository<PrincipalCredentialRow>(
           principalCredentialEntityName,
@@ -1046,7 +1029,7 @@ export function createDefaultIdentityService(
       principalId: string;
     }>) {
       const principalId = requireIdentifier(input.principalId, "Principal identifier");
-      return runIdentityTransaction(options.dataSource, async (manager) => {
+      return runDatabaseTransaction(options.dataSource, async (manager) => {
         if (!await lockPrincipal(manager, principalId)) return false;
         const repository = manager.getRepository<PrincipalCredentialRow>(principalCredentialEntityName);
         const row = await repository.findOne({
@@ -1079,7 +1062,7 @@ export function createDefaultIdentityService(
         throw new TypeError("Recovery code count is invalid.");
       }
       const codes = Array.from({ length: count }, createRecoveryCode);
-      await runIdentityTransaction(options.dataSource, async (manager) => {
+      await runDatabaseTransaction(options.dataSource, async (manager) => {
         const now = await databaseTime(manager);
         await storeRecoveryCodes(manager, principalId, codes, now);
       });
@@ -1101,7 +1084,7 @@ export function createDefaultIdentityService(
       if (code === undefined) {
         return false;
       }
-      const used = await runIdentityTransaction(options.dataSource, async (manager) => (
+      const used = await runDatabaseTransaction(options.dataSource, async (manager) => (
         consumeRecoveryProof(
           manager, principalId, credentialDigest(protection, "recovery-code", code),
           await databaseTime(manager),
@@ -1118,7 +1101,7 @@ export function createDefaultIdentityService(
         input.principalId,
         "Principal identifier",
       );
-      await runIdentityTransaction(options.dataSource, async (manager) => {
+      await runDatabaseTransaction(options.dataSource, async (manager) => {
         if (!await lockPrincipal(manager, principalId)) return;
         const now = await databaseTime(manager);
         await manager.getRepository<PrincipalCredentialRow>(

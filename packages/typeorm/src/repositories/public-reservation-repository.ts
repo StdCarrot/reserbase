@@ -40,6 +40,12 @@ import {
   type BookingSeriesRecord,
 } from "../entities/booking-series.js";
 import { bookingEntityName, type BookingRecord } from "../entities/booking.js";
+import { membershipEntityName } from "../entities/membership.js";
+import { membershipScopeAssignmentEntityName } from "../entities/membership-scope-assignment.js";
+import { organizationEntityName } from "../entities/organization.js";
+import { resourceEntityName } from "../entities/resource.js";
+import { resourceScopeAssignmentEntityName } from "../entities/resource-scope-assignment.js";
+import { scopeAncestryEntityName } from "../entities/scope-ancestry.js";
 import { occurrenceEntityName, type OccurrenceRecord } from "../entities/occurrence.js";
 import {
   scheduleExceptionEntityName,
@@ -609,12 +615,28 @@ export function createTypeOrmPublicBookingQueryRepository(
     throw new TypeError("The supplied DataSource must be initialized.");
   }
   return Object.freeze<PublicBookingQueryRepository>({
-    async list(scope: OrganizationOperationScope, query: PublicCursorQuery) {
+    async list(scope: OrganizationOperationScope, query: PublicCursorQuery, permissions) {
       const ownerOrganizationId = organizationId(scope);
       const validatedQuery = createPublicCursorQuery(query);
       const cursor = cursorIdentifier(validatedQuery);
-      return runDatabaseOperation(dataSource, async () => {
-        const builder = dataSource.manager.getRepository<BookingRecord>(
+      const principal = scope.principal;
+      if (principal.kind !== "principal") {
+        return page([], validatedQuery.limit, (item: Booking) => item.bookingId);
+      }
+      const isolation = dataSource.options.type === "better-sqlite3" ? undefined : "REPEATABLE READ";
+      return runInTransaction(dataSource, async (manager) => {
+        const membership = await manager.getRepository(membershipEntityName)
+          .createQueryBuilder("membership")
+          .innerJoin(organizationEntityName, "organization",
+            "organization.organizationId = membership.organizationId AND organization.state = :active")
+          .where({
+            organizationId: ownerOrganizationId, principalId: principal.principalId, state: "ACTIVE",
+          })
+          .setParameter("active", "ACTIVE")
+          .getOne();
+        const roles = Array.isArray(membership?.roles) ? membership.roles : [];
+        const livePermissions = Array.isArray(membership?.permissionIds) ? membership.permissionIds : [];
+        const builder = manager.getRepository<BookingRecord>(
           bookingEntityName,
         ).createQueryBuilder("booking")
           .where({ organizationId: ownerOrganizationId })
@@ -623,12 +645,66 @@ export function createTypeOrmPublicBookingQueryRepository(
         if (cursor !== null) {
           builder.andWhere("booking.bookingId > :cursor", { cursor });
         }
+        const visible: string[] = [];
+        if (permissions.own && livePermissions.includes("reserbase.booking.read")) {
+          const participant = dataSource.options.type === "postgres"
+            ? "CAST(booking.participantIds AS jsonb) @> CAST(:participant AS jsonb)"
+            : dataSource.options.type === "mysql"
+              ? "JSON_CONTAINS(booking.participantIds, :participant)"
+              : "EXISTS (SELECT 1 FROM json_each(booking.participantIds) WHERE value = :principalId)";
+          visible.push(`booking.createdByPrincipalId = :principalId OR ${participant}`);
+          builder.setParameters({
+            principalId: principal.principalId, participant: JSON.stringify([principal.principalId]),
+          });
+        }
+        const managed = permissions.managed && livePermissions.includes("reserbase.booking.manage");
+        if (managed && roles.includes("MANAGER")) {
+          const scopes = builder.subQuery().select("1")
+            .from(membershipScopeAssignmentEntityName, "assignment")
+            .innerJoin(scopeAncestryEntityName, "ancestry",
+              "ancestry.organizationId = assignment.organizationId AND ancestry.ancestorScopeNodeId = assignment.scopeNodeId")
+            .where("assignment.organizationId = booking.organizationId")
+            .andWhere("assignment.membershipId = :membershipId")
+            .andWhere("ancestry.descendantScopeNodeId = booking.scopeNodeId")
+            .getQuery();
+          visible.push(`EXISTS ${scopes}`);
+          builder.setParameter("membershipId", membership?.membershipId);
+        }
+        if (managed && roles.includes("EMPLOYEE")) {
+          const assigned = builder.subQuery().select("1")
+            .from(membershipScopeAssignmentEntityName, "assignment")
+            .innerJoin(scopeAncestryEntityName, "ancestry",
+              "ancestry.organizationId = assignment.organizationId AND ancestry.ancestorScopeNodeId = assignment.scopeNodeId")
+            .leftJoin(resourceScopeAssignmentEntityName, "resourceScope",
+              "resourceScope.organizationId = resource.organizationId AND resourceScope.resourceId = resource.resourceId")
+            .where("assignment.organizationId = resource.organizationId")
+            .andWhere("assignment.membershipId = :membershipId")
+            .andWhere("(ancestry.descendantScopeNodeId = resource.primaryScopeNodeId OR ancestry.descendantScopeNodeId = resourceScope.scopeNodeId)")
+            .getQuery();
+          const allocated = builder.subQuery().select("1")
+            .from(bookingAllocationEntityName, "allocation")
+            .innerJoin(resourceEntityName, "resource",
+              "resource.organizationId = allocation.organizationId AND resource.resourceId = allocation.targetId")
+            .where("allocation.organizationId = booking.organizationId")
+            .andWhere("allocation.bookingId = booking.bookingId")
+            .andWhere("allocation.targetKind = :resourceKind")
+            .andWhere(`(resource.ownerPrincipalId = :principalId OR EXISTS ${assigned})`)
+            .getQuery();
+          visible.push(`EXISTS ${allocated}`);
+          builder.setParameters({
+            membershipId: membership?.membershipId, principalId: principal.principalId, resourceKind: "RESOURCE",
+          });
+        }
+        if (!managed || !roles.includes("ORG_ADMIN")) {
+          if (visible.length === 0) return page([], validatedQuery.limit, (item: Booking) => item.bookingId);
+          builder.andWhere(`(${visible.join(" OR ")})`);
+        }
         const rows = await builder.getMany();
         const bookings = await Promise.all(
-          rows.map((row) => bookingFromRecord(dataSource.manager, row)),
+          rows.map((row) => bookingFromRecord(manager, row)),
         );
         return page(bookings, validatedQuery.limit, (item) => item.bookingId);
-      });
+      }, isolation);
     },
     async findById(scope: OrganizationOperationScope, bookingId: string) {
       const ownerOrganizationId = organizationId(scope);

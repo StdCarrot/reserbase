@@ -79,3 +79,4 @@ export * from "./tenancy/organization.js";
 export * from "./tenancy/scope-node.js";
 export * from "./tenancy/write-input.js";
 export * from "./waitlist/waitlist.js";
+export { runExclusiveOperation } from "./internal/operation-queue.js";

@@ -105,6 +105,7 @@ const CURRENT_CORE_OPERATION_IDS = Object.freeze([
   "waitlist.join",
   "waitlist.readOwn",
   "waitlist.leave",
+  "waitlist.accept",
   "waitlist.listManaged",
   "waitlist.promote",
   "webhookSubscription.create",
@@ -687,6 +688,32 @@ describe("reference public operation composition", () => {
     const bookingId = (
       bookingResult.payload as Readonly<{ bookingId: string }>
     ).bookingId;
+    async function listBookings(principalId: string) {
+      const session = await referenceReserbase.authAdapter.identity.issueSession({
+        organizationId, principalId, source: "PASSWORD", permissionVersion: 0, expiresInSeconds: 600,
+      });
+      const response = await referenceReserbase.server.handle(new Request(
+        "http://localhost:3000/api/reserbase/v1/bookings?limit=2",
+        { headers: { cookie: `__Host-reserbase.session=${session.token}` } },
+      ));
+      expect(response.status).toBe(200);
+      return response.json();
+    }
+    for (const role of ["CUSTOMER", "MANAGER", "EMPLOYEE"] as const) {
+      const principalId = `reference-booking-list-${role.toLowerCase()}`;
+      await dataSource.getRepository("ReserbasePrincipal").insert({ kind: "principal", principalId });
+      await tenancy.memberships.insert(organizationContext, {
+        membershipId: principalId, principalId, roles: [role], state: "ACTIVE",
+        assignedScopeNodeIds: role === "MANAGER" ? ["reference-operation-location"] : [],
+        permissionIds: [role === "CUSTOMER" ? "reserbase.booking.read" : "reserbase.booking.manage"],
+      });
+      await expect(listBookings(principalId)).resolves.toMatchObject({
+        items: role === "MANAGER" ? [expect.objectContaining({ bookingId })] : [],
+      });
+    }
+    await expect(listBookings(principalId)).resolves.toMatchObject({
+      items: [expect.objectContaining({ bookingId })],
+    });
     await expect(operations["oauthClient.create"]({
       context: systemContext,
       target: {},
@@ -713,7 +740,7 @@ describe("reference public operation composition", () => {
       payload: { keyId: expect.any(String) },
     });
     await expect(operations["apiCredential.create"]({
-      context: organizationRequestContext,
+      context: { ...organizationRequestContext, authenticationMethod: "interactive" },
       target: {},
       arguments: [{
         label: "Reference operation credential",

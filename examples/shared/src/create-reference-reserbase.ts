@@ -3,6 +3,7 @@ import {
   createAuthInteractionService,
   createExchangeCredentialService,
   createOAuthManagementStore,
+  hasActiveOrganizationMembership,
   verifyBearerAccessToken,
   type DefaultIdentityService,
   type DefaultAuthAdapter,
@@ -17,7 +18,6 @@ import {
   type ReserbaseInstance,
 } from "@reserbase/core";
 import {
-  composeReserbaseProxy,
   createNextAuthInteractionRenderer,
   createNextReserbase,
   type NextRequestContextConfig,
@@ -98,6 +98,7 @@ export interface ReferenceReserbaseConfig {
   readonly initializeDataSource: () => Promise<DataSource>;
   readonly checkReadiness: ReserbaseConfig["readinessProbe"]["check"];
   readonly migrationDiagnostics?: ReserbaseServerConfig<DataSource>["migrationDiagnostics"];
+  readonly diagnostics?: ReserbaseServerConfig<DataSource>["diagnostics"];
   readonly operationalProbeToken?: string;
   readonly identityConfiguration: ReturnType<typeof resolveReferenceIdentityConfiguration>;
   readonly credentialProtectionKey: Uint8Array;
@@ -316,7 +317,13 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
       service: authInteractionService,
     },
     caldav: {
-      authenticate: caldavAuthenticate,
+      requireAtomicProjection: true,
+      async authenticate(request) {
+        const auth = await caldavAuthenticate(request);
+        return auth !== undefined
+          && await hasActiveOrganizationMembership(dataSource, auth.principalId, auth.organizationId)
+          ? auth : undefined;
+      },
       resolveOccurrence: (scope, occurrenceId) => (
         createTypeOrmPublicOccurrenceRepository(dataSource).findById(scope, occurrenceId)
       ),
@@ -361,6 +368,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
       allowedOrigins: [identityConfiguration.publicOrigin],
     },
     publicMountPaths,
+    diagnostics: config.diagnostics,
     operationalProbeAccess: createOperationalProbeBearerAccess(config.operationalProbeToken),
     decorateResponse(response) {
       response.headers.set(
@@ -393,7 +401,12 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     HEAD: normalizeOrigin(initialNext.HEAD),
     OPTIONS: normalizeOrigin(initialNext.OPTIONS),
   });
-  const proxy = composeReserbaseProxy(next);
+  const proxy: NextProxy = (request) => {
+    const { pathname } = new URL(request.url);
+    const davPath = publicMountPaths.caldavPath;
+    if (pathname !== davPath && !pathname.startsWith(`${davPath}/`)) return;
+    return server.handle(withReferencePublicOrigin(request, identityConfiguration.publicOrigin));
+  };
 
   function normalizeOrigin(method: (request: Request) => Promise<Response>) {
     return (request: Request) => method(withReferencePublicOrigin(

@@ -723,6 +723,12 @@ export const CORE_OPERATIONS = Object.freeze([
     resultPolicy: "APPLICATION"
   },
   {
+    operationId: "waitlist.accept",
+    method: "POST",
+    path: "/waitlist/{waitlistEntryId}/accept",
+    resultPolicy: "APPLICATION"
+  },
+  {
     operationId: "waitlist.join",
     method: "POST",
     path: "/waitlist",
@@ -906,6 +912,7 @@ export type CoreOperationId = "apiCredential.create"
   | "systemOrganization.update"
   | "user.create"
   | "user.list"
+  | "waitlist.accept"
   | "waitlist.join"
   | "waitlist.leave"
   | "waitlist.listManaged"
@@ -1222,18 +1229,28 @@ export class ReserbaseClient {
     this.#headers = Object.freeze({ ...(config.headers ?? {}) });
   }
 
+  #requestHeaders(overrides?: Readonly<Record<string, string>>): Headers {
+    const headers = new Headers({ accept: "application/json" });
+    for (const [name, value] of Object.entries(this.#headers)) headers.set(name, value);
+    for (const [name, value] of Object.entries(overrides ?? {})) headers.set(name, value);
+    return headers;
+  }
+
   async #diagnostic(
     path: string,
-    schemas: Readonly<Record<string, OperationalSchema>>,
+    schemas: Readonly<Record<string, OperationalSchema | null>>,
     input: DiagnosticInput,
   ): Promise<{ readonly status: number; readonly body: unknown }> {
     const response = await this.#fetch(new Request(new URL(`${this.#baseUrl}${path}`), {
-      headers: new Headers({ accept: "application/json", ...this.#headers, ...input.headers }),
+      headers: this.#requestHeaders(input.headers),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     }));
-    const body: unknown = await response.json().catch(() => undefined);
     const schema = schemas[response.status];
-    if (schema !== undefined && validDiagnostic(schema, body)) {
+    if (schema === null && await response.text() === "") {
+      return { status: response.status, body: undefined };
+    }
+    const body: unknown = schema === null ? undefined : await response.json().catch(() => undefined);
+    if (schema != null && validDiagnostic(schema, body)) {
       return { status: response.status, body };
     }
     throw new ReserbaseApiError(response.status, apiErrorBody(body) ?? {
@@ -1262,11 +1279,7 @@ export class ReserbaseClient {
         url.searchParams.set(key, String(value));
       }
     }
-    const headers = new Headers({
-      accept: "application/json",
-      ...this.#headers,
-      ...(input.headers ?? {}),
-    });
+    const headers = this.#requestHeaders(input.headers);
     if (input.organizationId !== undefined) {
       headers.set("x-organization-id", input.organizationId);
     }
@@ -1712,6 +1725,10 @@ export class ReserbaseClient {
     return this.invoke("user.list", input);
   }
 
+  waitlistAccept(input: OperationInput = {}) {
+    return this.invoke("waitlist.accept", input);
+  }
+
   waitlistJoin(input: OperationInput = {}) {
     return this.invoke("waitlist.join", input);
   }
@@ -1779,6 +1796,7 @@ export class ReserbaseClient {
         "200": {
           "$ref": "#/components/schemas/OperationalMigrationCurrent"
         },
+        "404": null,
         "503": {
           "oneOf": [
             {
@@ -1791,7 +1809,7 @@ export class ReserbaseClient {
         }
       },
       input,
-    ) as Promise<{ readonly status: 200; readonly body: OperationalMigrationCurrent } | { readonly status: 503; readonly body: OperationalMigrationPending | OperationalMigrationUnavailable }>;
+    ) as Promise<{ readonly status: 200; readonly body: OperationalMigrationCurrent } | { readonly status: 404; readonly body: undefined } | { readonly status: 503; readonly body: OperationalMigrationPending | OperationalMigrationUnavailable }>;
   }
 
   diagnosticsReadiness(input: DiagnosticInput = {}) {
@@ -1801,12 +1819,13 @@ export class ReserbaseClient {
         "200": {
           "$ref": "#/components/schemas/OperationalProbe"
         },
+        "404": null,
         "503": {
           "$ref": "#/components/schemas/OperationalProbe"
         }
       },
       input,
-    ) as Promise<{ readonly status: 200; readonly body: OperationalProbe } | { readonly status: 503; readonly body: OperationalProbe }>;
+    ) as Promise<{ readonly status: 200; readonly body: OperationalProbe } | { readonly status: 404; readonly body: undefined } | { readonly status: 503; readonly body: OperationalProbe }>;
   }
 }
 

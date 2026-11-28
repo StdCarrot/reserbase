@@ -5,7 +5,7 @@ import {
 } from "@reserbase/admin";
 import {
   createClientSession,
-  resolveNextRequestContextConfig,
+  prepareNextRequest,
 } from "@reserbase/next";
 import { cookies, headers } from "next/headers.js";
 import * as React from "react";
@@ -30,6 +30,8 @@ export function renderMeetingRoomAdministration(input: Readonly<{
       mountPath={mountPath}
       currentPath={currentPath}
       session={input.session}
+      csrfHeaderName={meetingRoom.next.requestContext.csrfHeaderName}
+      availableOperations={Object.keys(meetingRoom.next.server.operations ?? {})}
       {...(input.csrfToken === undefined ? {} : { csrfToken: input.csrfToken })}
     />
   );
@@ -50,14 +52,14 @@ export default async function MeetingRoomAdministrationPage(props: Readonly<{
     { headers: requestHeaders },
   );
   const context = await meetingRoom.next.server.core.resolveRequestContext(
-    request,
+    prepareNextRequest(request, meetingRoom.next.requestContext).request,
   );
   const session = createClientSession({
     context,
     capabilities: ADMIN_CAPABILITY_PERMISSIONS,
   });
   const requestCookies = await cookies();
-  const csrfCookieName = resolveNextRequestContextConfig(undefined).csrfCookieName;
+  const csrfCookieName = meetingRoom.next.requestContext.csrfCookieName;
 
   return renderMeetingRoomAdministration({
     path,

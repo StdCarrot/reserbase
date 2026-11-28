@@ -133,6 +133,7 @@ export function serializeBookingCalendar(input: Readonly<{
   name: string;
   objects: readonly BookingCalendarObject[];
   productId?: string;
+  representation?: "FILE_EXPORT" | "CALDAV_OBJECT";
 }>) {
   if (
     typeof input !== "object"
@@ -210,7 +211,7 @@ export function serializeBookingCalendar(input: Readonly<{
     "VERSION:2.0",
     `PRODID:${text(productId)}`,
     "CALSCALE:GREGORIAN",
-    "METHOD:PUBLISH",
+    ...(input.representation === "CALDAV_OBJECT" ? [] : ["METHOD:PUBLISH"]),
     `X-WR-CALNAME:${text(input.name)}`,
   ];
   for (const [timeZone, range] of [...timeZones].sort(([left], [right]) => (

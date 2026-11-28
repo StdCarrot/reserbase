@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { CORE_PUBLIC_PERMISSION_IDS } from "@reserbase/core";
 
 import type { ReserbaseExtension } from "../extensions/extension-definition.js";
@@ -361,6 +363,9 @@ export function createCoreOpenApiDocument(
     paths: selection === undefined ? { ...paths, ...operationalPaths } : paths,
     components: {
       securitySchemes: {
+        ...(selection === undefined ? {
+          operationalProbeBearer: { type: "http", scheme: "bearer" },
+        } : {}),
         bearerAuth: {
           type: "http",
           scheme: "bearer",
@@ -438,6 +443,110 @@ function bodySchema(operation: Record<string, unknown>) {
   return record(media?.schema);
 }
 
+function resolveContract(
+  value: unknown,
+  document: unknown,
+  references: ReadonlySet<string> = new Set(),
+  namedEntries = false,
+): unknown {
+  if (Array.isArray(value)) return value.map((entry) => resolveContract(entry, document, references));
+  const object = record(value);
+  if (object === undefined) return value;
+
+  const { $ref, ...fields } = object;
+  if (!namedEntries && typeof $ref === "string" && $ref.startsWith("#/") && !references.has($ref)) {
+    const target = $ref.slice(2).split("/").reduce<unknown>((current, segment) => (
+      record(current)?.[segment.replaceAll("~1", "/").replaceAll("~0", "~")]
+    ), document);
+    if (record(target) !== undefined) {
+      return resolveContract({ ...record(target), ...fields }, document, new Set([...references, $ref]));
+    }
+  }
+  return Object.fromEntries(Object.entries(object)
+    .filter(([key]) => namedEntries || !["title", "description", "examples", "example"].includes(key))
+    .map(([key, entry]) => [
+      key,
+      resolveContract(entry, document, references, !namedEntries && [
+        "properties", "patternProperties", "$defs", "content", "headers",
+      ].includes(key)),
+    ]));
+}
+
+const lowerBounds = ["minimum", "exclusiveMinimum", "minLength", "minItems", "minProperties"];
+const upperBounds = ["maximum", "exclusiveMaximum", "maxLength", "maxItems", "maxProperties"];
+
+function requestNarrowed(baseline: unknown, candidate: unknown): boolean {
+  const previous = record(baseline) ?? {};
+  const next = record(candidate) ?? {};
+  const {
+    type, enum: values, required, properties, items, additionalProperties,
+    ...other
+  } = next;
+  const previousTypes = Array.isArray(previous.type) ? previous.type : [previous.type];
+  const nextTypes = Array.isArray(type) ? type : [type];
+  if (type !== undefined && previousTypes.some((kind) => !nextTypes.includes(kind))) return true;
+  const previousValues = previous.enum;
+  if (Array.isArray(values) && (!Array.isArray(previousValues)
+    || previousValues.some((entry) => !values.some((value) => isDeepStrictEqual(entry, value))))) return true;
+  if (stringArray(required).some((name) => !stringArray(previous.required).includes(name))) return true;
+  const beforeProperties = record(previous.properties) ?? {};
+  const afterProperties = record(properties) ?? {};
+  if (Object.entries(beforeProperties).some(([name, schema]) => (
+    Object.hasOwn(afterProperties, name)
+      ? requestNarrowed(schema, afterProperties[name])
+      : additionalProperties === false || requestNarrowed(schema, additionalProperties)
+  ))) return true;
+  if (items !== undefined && requestNarrowed(previous.items, items)) return true;
+  if (additionalProperties === false && previous.additionalProperties !== false) return true;
+  if (record(additionalProperties) !== undefined && previous.additionalProperties !== false
+    && requestNarrowed(previous.additionalProperties, additionalProperties)) return true;
+
+  for (const [key, value] of Object.entries(other)) {
+    const old = previous[key];
+    if (typeof value === "number" && lowerBounds.includes(key)) {
+      if (typeof old !== "number" || value > old) return true;
+    } else if (typeof value === "number" && upperBounds.includes(key)) {
+      if (typeof old !== "number" || value < old) return true;
+    } else if (!isDeepStrictEqual(value, old)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function securityAlternatives(operation: Record<string, unknown>, document: unknown) {
+  const value = operation.security ?? record(document)?.security;
+  return Array.isArray(value) && value.length > 0 ? value.map((entry) => record(entry) ?? {}) : [{}];
+}
+
+function accessNarrowed(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  baseline: unknown,
+  candidate: unknown,
+) {
+  const requirements = securityAlternatives(after, candidate);
+  return securityAlternatives(before, baseline).some((previous) => !requirements.some((next) => (
+    Object.entries(next).every(([name, scopes]) => (
+      Object.hasOwn(previous, name)
+      && stringArray(scopes).every((scope) => stringArray(previous[name]).includes(scope))
+    ))
+  )));
+}
+
+function operationParameters(operation: Record<string, unknown>, document: unknown) {
+  const entries = Array.isArray(operation.parameters) ? operation.parameters : [];
+  const parameters = new Map<string, Record<string, unknown>>();
+  for (const entry of entries) {
+    const parameter = record(resolveContract(entry, document));
+    if (typeof parameter?.name === "string" && typeof parameter.in === "string") {
+      const name = parameter.in === "header" ? parameter.name.toLowerCase() : parameter.name;
+      parameters.set(`${parameter.in} ${name}`, parameter);
+    }
+  }
+  return parameters;
+}
+
 export function findOpenApiBreakingChanges(
   baseline: unknown,
   candidate: unknown,
@@ -459,19 +568,30 @@ export function findOpenApiBreakingChanges(
     }
     const baselineSchema = bodySchema(baselineEntry.operation);
     const candidateSchema = bodySchema(candidateEntry.operation);
-    if (baselineSchema !== undefined) {
-      const baselineProperties = record(baselineSchema.properties) ?? {};
-      const candidateProperties = record(candidateSchema?.properties) ?? {};
-      const baselineRequired = new Set(stringArray(baselineSchema.required));
-      const candidateRequired = stringArray(candidateSchema?.required);
-      if (
-        Object.keys(baselineProperties).some((key) => (
-          !Object.hasOwn(candidateProperties, key)
-        ))
-        || candidateRequired.some((key) => !baselineRequired.has(key))
-      ) {
-        issues.push(`request narrowed: ${operationId}`);
+    const baselineBody = record(baselineEntry.operation.requestBody);
+    const candidateBody = record(candidateEntry.operation.requestBody);
+    if ((baselineBody?.required !== true && candidateBody?.required === true)
+      || (baselineSchema !== undefined && candidateSchema === undefined)
+      || requestNarrowed(resolveContract(baselineSchema, baseline), resolveContract(candidateSchema, candidate))) {
+      issues.push(`request narrowed: ${operationId}`);
+    }
+    const beforeParameters = operationParameters(baselineEntry.operation, baseline);
+    const afterParameters = operationParameters(candidateEntry.operation, candidate);
+    for (const [key, previous] of beforeParameters) {
+      const next = afterParameters.get(key);
+      if (next === undefined || (next.required === true && previous.required !== true)
+        || requestNarrowed(previous.schema, next.schema)
+        || ["style", "explode", "allowReserved"].some((field) => previous[field] !== next[field])) {
+        issues.push(`parameter narrowed: ${operationId} ${previous.in} ${previous.name}`);
       }
+    }
+    for (const [key, parameter] of afterParameters) {
+      if (!beforeParameters.has(key) && parameter.required === true) {
+        issues.push(`required parameter added: ${operationId} ${parameter.in} ${parameter.name}`);
+      }
+    }
+    if (accessNarrowed(baselineEntry.operation, candidateEntry.operation, baseline, candidate)) {
+      issues.push(`access narrowed: ${operationId}`);
     }
     const baselineErrors = stringArray(
       baselineEntry.operation["x-reserbase-errors"],
@@ -487,6 +607,11 @@ export function findOpenApiBreakingChanges(
     for (const status of Object.keys(baselineResponses)) {
       if (!Object.hasOwn(candidateResponses, status)) {
         issues.push(`response removed: ${operationId} ${status}`);
+      } else if (!isDeepStrictEqual(
+        resolveContract(baselineResponses[status], baseline),
+        resolveContract(candidateResponses[status], candidate),
+      )) {
+        issues.push(`response schema changed: ${operationId} ${status}`);
       }
     }
   }

@@ -19,6 +19,7 @@ export interface Stage5DeliveryOperationContract {
 
 const required = new Set([
   "waitlist.join",
+  "waitlist.accept",
   "waitlist.promote",
   "webhookSubscription.test",
   "paymentIntent.create",
@@ -35,6 +36,7 @@ const oneTime = new Set([
 const mutations = new Set([
   "waitlist.join",
   "waitlist.leave",
+  "waitlist.accept",
   "waitlist.promote",
   "webhookSubscription.create",
   "webhookSubscription.update",
@@ -73,6 +75,7 @@ const routes = Object.freeze({
   "waitlist.join": ["POST", "/waitlist"],
   "waitlist.readOwn": ["GET", "/waitlist/:waitlistEntryId"],
   "waitlist.leave": ["DELETE", "/waitlist/:waitlistEntryId"],
+  "waitlist.accept": ["POST", "/waitlist/:waitlistEntryId/accept"],
   "waitlist.listManaged": ["GET", "/waitlist/managed"],
   "waitlist.promote": ["POST", "/waitlist/:waitlistEntryId/promote"],
   "webhookSubscription.create": ["POST", "/webhook-subscriptions"],
@@ -131,6 +134,7 @@ export const STAGE_5_DELIVERY_OPERATION_CONTRACTS = Object.freeze([
   operation("waitlist.join", "reserbase.waitlist.join", "waitlists"),
   operation("waitlist.readOwn", "reserbase.waitlist.read", "waitlists"),
   operation("waitlist.leave", "reserbase.waitlist.join", "waitlists"),
+  operation("waitlist.accept", "reserbase.waitlist.join", "waitlists"),
   operation("waitlist.listManaged", "reserbase.waitlist.manage", "waitlists"),
   operation("waitlist.promote", "reserbase.waitlist.manage", "waitlists"),
   operation("webhookSubscription.create", "reserbase.webhook.manage", "webhooks"),

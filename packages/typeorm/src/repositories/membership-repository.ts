@@ -1,17 +1,21 @@
 import {
+  StableError,
   createOrganizationMembership,
   requireIdentifier,
   type CreateOrganizationMembershipInput,
   type OrganizationMembership,
   type OrganizationMembershipRepository,
+  type TrustedOrganizationContext,
   type UpdateOrganizationMembershipInput,
 } from "@reserbase/core";
-import type { DataSource, EntityManager, ObjectLiteral } from "typeorm";
+import { In, type DataSource, type EntityManager, type ObjectLiteral } from "typeorm";
 
 import { membershipScopeAssignmentEntityName } from "../entities/membership-scope-assignment.js";
 import { membershipEntityName } from "../entities/membership.js";
 import { principalEntityName } from "../entities/principal.js";
+import { scopeAncestryEntityName } from "../entities/scope-ancestry.js";
 import { scopeNodeEntityName } from "../entities/scope-node.js";
+import { requireOrganizationLock } from "./scope-hierarchy-repository.js";
 import {
   normalizeForeignKeyFailure,
   requireDistinctIdentifiers,
@@ -96,9 +100,46 @@ async function replaceAssignments(
   }
 }
 
+async function authorizeMembershipChange(
+  manager: EntityManager,
+  context: TrustedOrganizationContext,
+  before: OrganizationMembership | null,
+  after: OrganizationMembership | null,
+) {
+  const denial = () => new StableError("AUTHORIZATION_DENIED", "The membership change is not authorized.");
+  if (context.principal.kind !== "principal") throw denial();
+  const { organizationId } = context;
+  const actor = await manager.getRepository(membershipEntityName).findOneBy({
+    organizationId, principalId: context.principal.principalId, state: "ACTIVE",
+  });
+  const current = typeof actor?.membershipId === "string"
+    ? await findMembership(manager, { organizationId, membershipId: actor.membershipId })
+    : null;
+  if (!current?.permissionIds.includes("reserbase.membership.manage")) throw denial();
+  if (current.roles.includes("ORG_ADMIN")) return;
+  const permissions = new Set(context.permissions.map(({ permissionId }) => permissionId));
+  const targets = [before, after].filter((membership) => membership !== null);
+  if (!current.roles.includes("MANAGER") || targets.some((target) => (
+    target.roles.includes("ORG_ADMIN")
+    || target.assignedScopeNodeIds.length === 0
+    || target.permissionIds.some((permission) => !permissions.has(permission)
+      || !current.permissionIds.includes(permission))
+  ))) throw denial();
+  const scopes = [...new Set(targets.flatMap((target) => target.assignedScopeNodeIds))];
+  const ancestry = await manager.getRepository(scopeAncestryEntityName).findBy({
+    organizationId,
+    ancestorScopeNodeId: In([...current.assignedScopeNodeIds]),
+    descendantScopeNodeId: In(scopes),
+  });
+  if (new Set(ancestry.map(({ descendantScopeNodeId }) => descendantScopeNodeId)).size !== scopes.length) {
+    throw denial();
+  }
+}
+
 export function createMembershipRepository(
   dataSource: DataSource,
 ): OrganizationMembershipRepository {
+  const lock = dataSource.options.type !== "better-sqlite3";
   return Object.freeze<OrganizationMembershipRepository>({
     async findById(context, id) {
       const where = tenantIdentity(context, id, "membershipId") as {
@@ -110,7 +151,7 @@ export function createMembershipRepository(
         () => findMembership(dataSource.manager, where),
       );
     },
-    async insert(context, input: CreateOrganizationMembershipInput) {
+    async insert(context, input: CreateOrganizationMembershipInput, authorize = false) {
       const identity = tenantIdentity(
         context,
         input.membershipId,
@@ -129,6 +170,8 @@ export function createMembershipRepository(
       } as OrganizationMembership);
       try {
         return await runInTransaction(dataSource, async (manager) => {
+          await requireOrganizationLock(manager, membership.organizationId, lock, authorize);
+          if (authorize) await authorizeMembershipChange(manager, context, null, membership);
           await validateRelations(manager, membership);
           await manager.getRepository(membershipEntityName).insert({
             organizationId: membership.organizationId,
@@ -145,13 +188,14 @@ export function createMembershipRepository(
         return normalizeForeignKeyFailure(error);
       }
     },
-    async update(context, id, input: UpdateOrganizationMembershipInput) {
+    async update(context, id, input: UpdateOrganizationMembershipInput, authorize = false) {
       const where = tenantIdentity(context, id, "membershipId") as {
         organizationId: string;
         membershipId: string;
       };
       try {
         return await runInTransaction(dataSource, async (manager) => {
+          await requireOrganizationLock(manager, where.organizationId, lock, authorize);
           const existing = await findMembership(manager, where);
           if (existing === null) {
             throw tenantRecordNotFound();
@@ -165,6 +209,7 @@ export function createMembershipRepository(
             ),
             permissionIds: input.permissionIds,
           });
+          if (authorize) await authorizeMembershipChange(manager, context, existing, updated);
           await validateRelations(manager, updated);
           const result = await manager.getRepository(membershipEntityName).update(
             where,
@@ -187,12 +232,18 @@ export function createMembershipRepository(
         return normalizeForeignKeyFailure(error);
       }
     },
-    async deactivate(context, id) {
+    async deactivate(context, id, authorize = false) {
       const where = tenantIdentity(context, id, "membershipId") as {
         organizationId: string;
         membershipId: string;
       };
       return runInTransaction(dataSource, async (manager) => {
+        await requireOrganizationLock(manager, where.organizationId, lock, authorize);
+        if (authorize) {
+          const existing = await findMembership(manager, where);
+          if (existing === null) throw tenantRecordNotFound();
+          await authorizeMembershipChange(manager, context, existing, null);
+        }
         const result = await manager.getRepository(membershipEntityName).update(
           where,
           { state: "INACTIVE" },

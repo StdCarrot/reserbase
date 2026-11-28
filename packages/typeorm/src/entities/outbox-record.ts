@@ -24,6 +24,7 @@ export type OutboxRecordRow = Readonly<{
   jobId: string;
   occurredAt: Date;
   availableAt: Date;
+  originalDelaySeconds: number | null;
   createdAt: Date;
   state: OutboxState;
   attemptLimit: number;
@@ -67,6 +68,7 @@ export function createOutboxRecordEntity(namespace: DatabaseNamespace) {
       jobId: { name: "job_id", type: String, length: 128 },
       occurredAt: { name: "occurred_at", ...timestampColumnOptions(namespace) },
       availableAt: { name: "available_at", ...timestampColumnOptions(namespace) },
+      originalDelaySeconds: { name: "original_delay_seconds", type: Number, nullable: true },
       createdAt: { name: "created_at", ...timestampColumnOptions(namespace) },
       state: { type: String, length: 16 },
       attemptLimit: { name: "attempt_limit", type: "decimal", precision: 10, scale: 0, transformer: integerTransformer },

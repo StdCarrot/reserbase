@@ -151,6 +151,8 @@ export interface OutboxClaimInput {
   readonly jobId: string;
   readonly leaseOwner: string;
   readonly leaseDurationSeconds: number;
+  /** Reserve rows without recording attempts. Valid only with startAttempt. */
+  readonly deferAttempt?: boolean;
 }
 
 export interface OutboxLeaseIdentity {
@@ -179,6 +181,7 @@ export interface OutboxDiagnosticsSnapshot {
 export interface OutboxStore {
   append(input: OutboxAppendInput): Promise<OutboxRecord>;
   claim(input: OutboxClaimInput): Promise<readonly OutboxClaimedRecord[]>;
+  startAttempt?(claim: OutboxClaimedRecord, deadlineAt: number): Promise<OutboxClaimedRecord | null>;
   complete(input: OutboxLeaseIdentity): Promise<OutboxRecord>;
   retry(input: OutboxRetryInput): Promise<OutboxRecord>;
   replayDeadLetter(

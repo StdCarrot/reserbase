@@ -6,6 +6,7 @@ import { DataSource } from "typeorm";
 import { afterEach, describe, expect, test } from "vitest";
 
 import * as payments from "../../payments/src/index.js";
+import { createRejectedBookingRefundRecoveryEffect } from "../src/payments/payment-service.js";
 
 import {
   PAYMENT_PROVIDER_CALLBACK_JOB_ID,
@@ -197,6 +198,7 @@ function runner(
   dataSource: DataSource,
   provider: core.PaymentProvider,
   leaseOwner = "payment-worker",
+  attemptLimit = 8,
 ) {
   return createJobRunner({
     outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
@@ -210,7 +212,7 @@ function runner(
   }).runOnce({
     jobId: PAYMENT_PROVIDER_JOB_ID,
     batchSize: 1,
-    attemptLimit: 8,
+    attemptLimit,
     deadlineMilliseconds: 5_000,
     leaseDurationSeconds: 30,
     leaseOwner,
@@ -968,6 +970,150 @@ describe("payment saga", () => {
     expect(attemptMetadata).not.toContain(scenario.body.toString("utf8"));
   });
 
+  test.each([false, true])(
+    "records capture and refunds independently of booking delivery (capture first: %s)",
+    async (captureFirst) => {
+      const { context, dataSource } = await fixture();
+      const service = createPaymentSagaService({ dataSource });
+      const provider = createTestPaymentProvider();
+      await typeormAdapter.createTypeOrmTenancyRepositories(dataSource).memberships.insert(context, {
+        membershipId: "customer-management",
+        principalId: "customer",
+        roles: ["ORG_ADMIN"],
+        assignedScopeNodeIds: [],
+        permissionIds: ["reserbase.booking.reject"],
+        state: "ACTIVE",
+      });
+      await service.paymentIntent.create(context, {
+        bookingId: "booking-payment-saga",
+        idempotencyKey: "capture-reject",
+      });
+      if (captureFirst) {
+        await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+      }
+      await createBookingService({ dataSource }).reject(context, {
+        auditEntryId: "reject-with-payment",
+        bookingId: "booking-payment-saga",
+        idempotencyKey: "reject-with-payment",
+        rejectedInstant: new Date().toISOString(),
+      });
+      if (!captureFirst) {
+        await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+      }
+      await expect(dataSource.getRepository("ReserbasePaymentIntent").find())
+        .resolves.toMatchObject([{ state: "CAPTURED" }]);
+      await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+      await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+      await expect(dataSource.getRepository("ReserbaseRefundIntent").find())
+        .resolves.toMatchObject([{ state: "SUCCEEDED", amountMinor: 12_500 }]);
+      await expect(dataSource.getRepository("ReserbaseBooking").find())
+        .resolves.toMatchObject([{ status: "REJECTED" }]);
+      await expect(dataSource.getRepository("ReserbaseOutboxRecord").findOneBy({
+        eventType: "booking.rejected",
+      })).resolves.toMatchObject({ state: "AVAILABLE" });
+    },
+  );
+
+  test.each(["EXHAUSTED", "LEGACY_COMPLETED"] as const)(
+    "resumes cancellation after delayed creation (%s earlier job)",
+    async (priorJob) => {
+      const { context, dataSource } = await fixture();
+      const service = createPaymentSagaService({ dataSource });
+      const created = await service.paymentIntent.create(context, {
+        bookingId: "booking-payment-saga",
+        idempotencyKey: "delayed-create",
+      });
+      const paymentIntentId = (created.payload as { paymentIntentId: string }).paymentIntentId;
+      const provider = createTestPaymentProvider({ scenarios: { [paymentIntentId]: "PENDING" } });
+      const work = dataSource.getRepository("ReserbaseOutboxRecord");
+      const creation = await work.findOneByOrFail({ jobId: PAYMENT_PROVIDER_JOB_ID });
+      await work.update(creation.eventId, { availableAt: new Date(Date.now() + 3_600_000) });
+      await service.paymentIntent.cancel(context, {
+        paymentIntentId,
+        idempotencyKey: "cancel-while-creation-delayed",
+      });
+      if (priorJob === "EXHAUSTED") {
+        await expect(runner(dataSource, {
+          ...provider,
+          async reconcilePayment() {
+            throw Object.assign(new Error("provider intent not found"), { code: "PROVIDER_INTENT_NOT_FOUND" });
+          },
+        }, "first-cancel", 1)).resolves.toMatchObject({ deadLettered: 1 });
+      } else {
+        const outbox = typeormAdapter.createTypeOrmOutboxRepository(dataSource);
+        const [claim] = await outbox.claim({
+          jobId: PAYMENT_PROVIDER_JOB_ID,
+          leaseOwner: "legacy-cancel",
+          leaseDurationSeconds: 30,
+          batchSize: 1,
+          attemptLimit: 8,
+        });
+        await outbox.complete(claim!);
+      }
+      await work.update(creation.eventId, { availableAt: creation.occurredAt });
+      await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+      await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+      await expect(dataSource.getRepository("ReserbasePaymentIntent").find())
+        .resolves.toMatchObject([{ state: "CANCELLED" }]);
+      await expect(runner(dataSource, provider)).resolves.toMatchObject({ claimed: 0 });
+    },
+  );
+
+  test("restores a legacy cancellation request before a pending provider result", async () => {
+    const { context, dataSource } = await fixture();
+    const service = createPaymentSagaService({ dataSource });
+    const created = await service.paymentIntent.create(context, {
+      bookingId: "booking-payment-saga",
+      idempotencyKey: "legacy-cancel-create",
+    });
+    const paymentIntentId = (created.payload as { paymentIntentId: string }).paymentIntentId;
+    const provider = createTestPaymentProvider({ scenarios: { [paymentIntentId]: "PENDING" } });
+    await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+    await service.paymentIntent.cancel(context, { paymentIntentId, idempotencyKey: "legacy-cancel" });
+    const intents = dataSource.getRepository("ReserbasePaymentIntent");
+    await intents.update({ organizationId: context.organizationId, paymentIntentId }, {
+      state: "RECONCILING",
+    });
+    await expect(runner(dataSource, {
+      ...provider,
+      async cancel(input) {
+        return {
+          kind: "PENDING",
+          providerReference: input.providerReference,
+          providerSequence: 2,
+          simulation: true,
+        };
+      },
+    })).resolves.toMatchObject({ retried: 1 });
+    await expect(intents.find()).resolves.toMatchObject([{ state: "CANCEL_PENDING" }]);
+  });
+
+  test("cancels after discovering the reference of an ambiguously created intent", async () => {
+    const { context, dataSource } = await fixture();
+    const service = createPaymentSagaService({ dataSource });
+    const created = await service.paymentIntent.create(context, {
+      bookingId: "booking-payment-saga",
+      idempotencyKey: "cancel-discovery-create",
+    });
+    const paymentIntentId = (created.payload as { paymentIntentId: string }).paymentIntentId;
+    const provider = createTestPaymentProvider({ scenarios: { [paymentIntentId]: "PENDING" } });
+    await expect(runner(dataSource, {
+      ...provider,
+      async createIntent(input, options) {
+        await provider.createIntent(input, options);
+        throw Object.assign(new Error("ambiguous provider timeout"), { code: "PROVIDER_TIMEOUT" });
+      },
+    })).resolves.toMatchObject({ retried: 1 });
+    await service.paymentIntent.cancel(context, {
+      paymentIntentId,
+      idempotencyKey: "cancel-discovery",
+    });
+    await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+    await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+    await expect(dataSource.getRepository("ReserbasePaymentIntent").find())
+      .resolves.toMatchObject([{ state: "CANCELLED" }]);
+  });
+
   test("cancels a pending provider intent without satisfying payment", async () => {
     const { context, dataSource } = await fixture();
     const service = createPaymentSagaService({ dataSource });
@@ -1046,6 +1192,71 @@ describe("payment saga", () => {
     await expect(dataSource.getRepository("ReserbaseInventoryGuard").find())
       .resolves.toEqual(guardsBefore);
   });
+
+  test.each(["LEGACY_EVENT", "RECONCILIATION"] as const)(
+    "repairs compensation for an older captured and rejected booking through %s",
+    async (recoveryPath) => {
+      const { context, dataSource } = await fixture();
+      const service = createPaymentSagaService({ dataSource });
+      const provider = createTestPaymentProvider();
+      const bookingId = "booking-payment-saga";
+      await service.paymentIntent.create(context, { bookingId, idempotencyKey: "legacy-payment" });
+      await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+
+      const outbox = typeormAdapter.createTypeOrmOutboxRepository(dataSource);
+      const jobId = "delivery.booking-domain-event";
+      const eventId = "legacy-booking-rejected";
+      await typeormAdapter.runTypeOrmBookingTransitionTransaction(dataSource, async (manager) => {
+        const bookings = typeormAdapter.createTypeOrmBookingTransitionRepository(dataSource, manager);
+        const booking = await bookings.findById(context, bookingId);
+        await bookings.apply(context, core.rejectBooking(
+          booking!,
+          (await typeormAdapter.readDatabaseTime(manager)).toISOString(),
+        ));
+        await typeormAdapter.createTypeOrmOutboxRepository(dataSource, manager).append({
+          schemaVersion: 1,
+          eventId,
+          eventType: "booking.rejected",
+          scope: { kind: "ORGANIZATION", organizationId: context.organizationId },
+          aggregate: { type: "booking", id: bookingId },
+          payload: { status: "REJECTED" },
+          jobId,
+          attemptLimit: 8,
+        });
+      });
+      const recovery = createRejectedBookingRefundRecoveryEffect({
+        actorPrincipalId: "customer",
+        dataSource,
+      });
+      const records = await outbox.claim({
+        jobId,
+        leaseOwner: "legacy-recovery",
+        leaseDurationSeconds: 30,
+        batchSize: 10,
+        attemptLimit: 8,
+      });
+      const rejected = records.find((event) => event.eventId === eventId)!;
+      const execution = {
+        deadlineAt: new Date(Date.now() + 5_000).toISOString(),
+        signal: new AbortController().signal,
+      };
+      if (recoveryPath === "LEGACY_EVENT") {
+        await recovery.deliver(rejected, execution);
+        await recovery.deliver(rejected, execution);
+      } else {
+        const [intent] = await dataSource.getRepository("ReserbasePaymentIntent").find();
+        await service.paymentIntent.reconcile(context, {
+          paymentIntentId: intent!.paymentIntentId,
+          idempotencyKey: "repair-manually",
+        });
+        await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+      }
+      await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+      await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+      await expect(dataSource.getRepository("ReserbaseRefundIntent").find())
+        .resolves.toMatchObject([{ state: "SUCCEEDED" }]);
+    },
+  );
 
   test("creates one full refund from a committed booking rejection event", async () => {
     const { context, dataSource } = await fixture();

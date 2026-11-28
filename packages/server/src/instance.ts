@@ -254,7 +254,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         resolveRequestContext,
       });
   const caldavContexts = new WeakMap<
-    DavAuthenticationContext,
+    Request,
     Promise<Awaited<ReturnType<
       NonNullable<typeof config.caldav>["requestContext"]
     >>>
@@ -262,14 +262,14 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
   const caldavRequestContext = config.caldav === undefined
     ? undefined
     : (auth: DavAuthenticationContext, request: Request) => {
-        const existing = caldavContexts.get(auth);
+        const existing = caldavContexts.get(request);
         if (existing !== undefined) return existing;
         const resolved = Promise.resolve(config.caldav!.requestContext(auth, request))
           .then((context) => {
             correlateDiagnosticRequest(context);
             return context;
           });
-        caldavContexts.set(auth, resolved);
+        caldavContexts.set(request, resolved);
         return resolved;
       };
   let pendingDavAuthentications = 0;
@@ -306,6 +306,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
           return result.allowed;
         },
         store: config.caldav.store,
+        requireAtomicProjection: config.caldav.requireAtomicProjection,
         isReadOnlyHref: isSeriesCalendarProjectionHref,
       });
   const caldavRoutes: DavRouter | undefined = caldavRouter === undefined
@@ -403,7 +404,10 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       if (response !== null) return decorate(response);
     }
 
-    return decorate(jsonResponse({ code: "NOT_FOUND" }, { status: 404 }));
+    const missing = jsonResponse({ code: "NOT_FOUND" }, { status: 404 });
+    return decorate(request.method === "HEAD"
+      ? new Response(null, { status: missing.status, headers: missing.headers })
+      : missing);
   }
 
   return Object.freeze({

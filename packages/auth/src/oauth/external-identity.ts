@@ -6,6 +6,7 @@ import {
 import { IsNull, type DataSource, type EntityManager } from "typeorm";
 import type { PublicCursorQuery } from "@reserbase/core";
 
+import { runDatabaseTransaction } from "../database-operation.js";
 import {
   createCredentialProtectionContext,
   credentialDigest,
@@ -183,7 +184,7 @@ export function createExternalIdentityService(options: Readonly<{
         input.principalId,
         "Principal identifier",
       );
-      return options.dataSource.transaction(async (manager) => {
+      return runDatabaseTransaction(options.dataSource, async (manager) => {
         const createdAt = await databaseTime(manager);
         const row = {
           externalIdentityId: randomUUID(),
@@ -208,7 +209,7 @@ export function createExternalIdentityService(options: Readonly<{
       const redirectUri = requireUrl(input.redirectUri, "External redirect URI");
       const state = randomBytes(32).toString("base64url");
       const nonce = randomBytes(32).toString("base64url");
-      await options.dataSource.transaction(async (manager) => {
+      await runDatabaseTransaction(options.dataSource, async (manager) => {
         const createdAt = await databaseTime(manager);
         await manager.getRepository<ExternalIdentityTransactionRow>(
           externalIdentityTransactionEntityName,
@@ -255,7 +256,7 @@ export function createExternalIdentityService(options: Readonly<{
         "external-nonce",
         verified.nonce,
       );
-      return options.dataSource.transaction(async (manager) => {
+      return runDatabaseTransaction(options.dataSource, async (manager) => {
         const now = await databaseTime(manager);
         const transactions = manager.getRepository<ExternalIdentityTransactionRow>(
           externalIdentityTransactionEntityName,
@@ -314,7 +315,7 @@ export function createExternalIdentityService(options: Readonly<{
         externalIdentityId,
         "External identity identifier",
       );
-      return options.dataSource.transaction(async (manager) => {
+      return runDatabaseTransaction(options.dataSource, async (manager) => {
         const now = await databaseTime(manager);
         const result = await manager.getRepository<ExternalIdentityRow>(
           externalIdentityEntityName,

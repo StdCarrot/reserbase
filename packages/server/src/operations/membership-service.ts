@@ -65,7 +65,7 @@ export function createMembershipService(config: Readonly<{
         action: "membership.created",
         target: { type: "membership", id: input.membershipId },
         category: "CREATED",
-        run: () => config.mutations.insert(context, createInput),
+        run: () => config.mutations.insert(context, createInput, true),
       });
     },
     update(context, input) {
@@ -85,6 +85,7 @@ export function createMembershipService(config: Readonly<{
           context,
           input.membershipId,
           updateInput,
+          true,
         ),
       });
     },
@@ -96,7 +97,7 @@ export function createMembershipService(config: Readonly<{
         action: "membership.deactivated",
         target: { type: "membership", id: input.membershipId },
         category: "EMPTY",
-        run: () => config.mutations.deactivate(context, input.membershipId),
+        run: () => config.mutations.deactivate(context, input.membershipId, true),
       });
     },
   });

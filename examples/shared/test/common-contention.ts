@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 
+import { requireOrganizationContext } from "@reserbase/core";
+import { createTypeOrmTenancyRepositories } from "@reserbase/typeorm";
 import { REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID } from "@reserbase/server";
 import type { DataSource } from "typeorm";
 
@@ -86,13 +88,26 @@ async function transitionsFixture(
           ? booking.resourceSelections.map(({ targetKind, targetId }) => ({ targetKind, targetId }))
           : [],
       };
+  const { dataSource, organizationId } = options;
+  await createTypeOrmTenancyRepositories(dataSource).policyAssignments.put(
+    requireOrganizationContext({
+      organizationId, principal: { kind: "anonymous" }, permissions: [],
+      requestId: "contention-transition-waitlist-policy", locale: "en", timeZone: "UTC",
+    }),
+    {
+      owner: { organizationId, kind: "OFFERING", ownerId: booking.serviceOfferingId },
+      policyKey: "waitlist",
+      value: { state: "VALUE", value: "MANUAL" },
+    },
+  );
   const waitlist = await executeContentionCommand(context.origin, {
     path: primary.path.replace(/\/bookings$/u, "/waitlist"),
     headers: config.waitingHeaders ?? primary.headers,
-    body: { target: waitlistTarget, quantity: 1, promotionPolicy: "MANUAL" },
+    body: { target: waitlistTarget, quantity: 1 },
     idempotencyKey: "contention-transition-wait",
   });
   assert(waitlist.status >= 200 && waitlist.status < 300, `Fixture waitlist join failed: ${String(waitlist.body.code ?? "no code")}`);
+  assert.equal(waitlist.body.promotionPolicy, "MANUAL");
   const waitlistId = waitlist.body.waitlistEntryId;
   assert.equal(typeof waitlistId, "string");
   return [{

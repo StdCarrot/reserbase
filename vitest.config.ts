@@ -25,6 +25,7 @@ export default defineConfig({
           ],
           exclude: [
             "**/node_modules/**",
+            "**/.pnpm-store/**",
             "**/*.browser.ts",
             "**/*.integration.test.ts",
           ],
@@ -32,7 +33,7 @@ export default defineConfig({
       },
       {
         test: {
-          exclude: ["**/node_modules/**", "**/*.browser.ts"],
+          exclude: ["**/node_modules/**", "**/.pnpm-store/**", "**/*.browser.ts"],
           name: "integration",
           include: ["**/*.integration.test.ts"],
         },

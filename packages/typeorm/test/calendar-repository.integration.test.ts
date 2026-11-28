@@ -5,6 +5,7 @@ import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
   createTypeOrmCalendarRepository,
+  createTypeOrmMaintenanceJobRepository,
 } from "../src/index.js";
 
 const openDataSources = new Set<DataSource>();
@@ -193,4 +194,53 @@ describe("TypeORM calendar repository", () => {
       since: "urn:reserbase:sync:3",
     })).rejects.toThrow("ahead of the collection");
   });
+  test("keeps the collection head and rejects a stale token after cleanup", async () => {
+    const { dataSource, repository } = await fixture();
+    const projected = object();
+    const context = { organizationId: projected.organizationId, principalId: projected.principalId };
+    await repository.put({ expectedEtag: null, object: projected });
+    const initial = await repository.changes(context);
+    await repository.delete({ ...context, href: projected.href, expectedEtag: projected.etag });
+    const beforeCleanup = await repository.changes({ ...context, since: initial.token });
+    const changes = dataSource.getRepository("ReserbaseCalendarSyncChange");
+    await changes.update({ ...context, sequence: 2 }, { changedAt: new Date("2000-01-01T00:00:00Z") });
+    const maintenance = createTypeOrmMaintenanceJobRepository(dataSource, { actorPrincipalId: projected.principalId });
+    await maintenance.deleteCalendarTombstones({ batchSize: 10, retentionSeconds: 86_400 });
+    await expect(repository.changes({ ...context, since: initial.token })).rejects.toThrow(/expired/i);
+    await expect(repository.changes({ ...context, since: beforeCleanup.token }))
+      .resolves.toEqual({ changes: [], token: beforeCleanup.token });
+    await expect(repository.changes(context)).resolves.toEqual({ changes: [], token: beforeCleanup.token });
+    await repository.put({ expectedEtag: null, object: projected });
+    const afterCleanup = await repository.changes({ ...context, since: beforeCleanup.token });
+    expect(afterCleanup.changes[0]?.sequence).toBe(3);
+  });
+
+  test("migrates legacy sync history and restores the file representation on down", async () => {
+    const { dataSource, repository } = await fixture();
+    await dataSource.undoLastMigration();
+    const projected = object({
+      href: `/reserbase/dav/calendars/principal-1/bookings/reserbase-series-${"a".repeat(43)}.ics`,
+      content: "BEGIN:VCALENDAR\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\nX-WR-CALNAME:Bookings\r\nEND:VCALENDAR\r\n",
+    });
+    const context = { organizationId: projected.organizationId, principalId: projected.principalId };
+    const identity = { ...context, href: projected.href };
+    const changes = dataSource.getRepository("ReserbaseCalendarSyncChange");
+    await dataSource.getRepository("ReserbaseCalendarObject").insert(projected);
+    await changes.insert({ ...identity, sequence: 4, etag: projected.etag, deleted: false, changedAt: projected.updatedAt });
+
+    await dataSource.runMigrations();
+    const stored = await repository.get(identity);
+    expect(stored?.content).not.toContain("METHOD:");
+    expect(stored?.etag).not.toBe(projected.etag);
+    await expect(repository.changes({ ...context, since: "urn:reserbase:sync:4" })).rejects.toThrow(/expired/i);
+    await expect(repository.changes(context)).resolves.toEqual({
+      token: "urn:reserbase:sync:v2:4",
+      changes: [{ href: projected.href, deleted: false, etag: stored?.etag, sequence: 4 }],
+    });
+    await dataSource.undoLastMigration();
+    const revertedObject = await dataSource.getRepository("ReserbaseCalendarObject").findOneByOrFail(identity);
+    expect(revertedObject.content).toBe(projected.content);
+    expect(await changes.findOneByOrFail({ ...context, sequence: 4 })).toMatchObject({ etag: revertedObject.etag });
+  });
+
 });

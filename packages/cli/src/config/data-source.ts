@@ -13,6 +13,7 @@ export interface InstallationDatabaseOptions extends ExtensionOptions {
   readonly entities?: readonly HostEntity[];
   readonly migrations?: readonly HostMigration[];
   readonly migrationsTableName?: string;
+  readonly migrationsTransactionMode?: "all" | "each";
 }
 
 export interface InstallationDatabaseEnvironment {
@@ -25,7 +26,10 @@ export function createInstallationDataSource(
   supplied: InstallationDatabaseOptions = {},
   { root = process.cwd(), env = process.env }: InstallationDatabaseEnvironment = {},
 ): DataSource {
-  const allowed = ["entities", "migrations", "extensionEntities", "extensionMigrations", "migrationsTableName"];
+  const allowed = [
+    "entities", "migrations", "extensionEntities", "extensionMigrations",
+    "migrationsTableName", "migrationsTransactionMode",
+  ];
   if (
     typeof supplied !== "object" || supplied === null
     || Object.getPrototypeOf(supplied) !== Object.prototype
@@ -36,6 +40,8 @@ export function createInstallationDataSource(
     || (supplied.migrationsTableName !== undefined
       && (typeof supplied.migrationsTableName !== "string"
         || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/u.test(supplied.migrationsTableName)))
+    || (supplied.migrationsTransactionMode !== undefined
+      && supplied.migrationsTransactionMode !== "all" && supplied.migrationsTransactionMode !== "each")
     || (supplied.entities !== undefined && !Array.isArray(supplied.entities))
     || (supplied.migrations !== undefined && !Array.isArray(supplied.migrations))
   ) {
@@ -45,6 +51,7 @@ export function createInstallationDataSource(
   const migrations = createReserbaseDataSourceConfiguration(namespace, supplied);
   const common = {
     ...migrations,
+    migrationsTransactionMode: supplied.migrationsTransactionMode ?? migrations.migrationsTransactionMode,
     entities: [
       ...migrations.entities,
       ...(supplied.entities ?? []).map((entity) => typeof entity === "string" ? resolve(root, entity) : entity),

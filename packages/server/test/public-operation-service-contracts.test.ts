@@ -161,6 +161,7 @@ const CORRECTIVE_OPERATION_IDS = Object.freeze([
   "waitlist.join",
   "waitlist.readOwn",
   "waitlist.leave",
+  "waitlist.accept",
   "waitlist.listManaged",
   "waitlist.promote",
 ] as const satisfies readonly CoreOperationId[]);
@@ -421,7 +422,7 @@ describe("public operation service contracts", () => {
         splitForward: other(), editWhole: other(),
       },
       waitlist: {
-        join: other(), readOwn: other(), leave: other(), listManaged: other(),
+        join: other(), readOwn: other(), leave: other(), accept: other(), listManaged: other(),
         promote: other(),
       },
       webhookSubscription: {
@@ -687,7 +688,7 @@ describe("public operation service contracts", () => {
       }),
     };
     const waitlistMutations = {
-      insert: vi.fn(async (_trustedContext: unknown, entry: unknown) => entry),
+      insertConfigured: vi.fn(async (_trustedContext: unknown, entry: unknown) => entry),
       compareAndSetRemoved: vi.fn(async (
         _trustedContext: unknown,
         input: Readonly<{ removedEntry: unknown }>,
@@ -699,6 +700,10 @@ describe("public operation service contracts", () => {
       databaseTime: vi.fn(async () => "2026-07-21T00:01:00.000Z"),
       mutationSupport: mutation.support,
       promotion: {
+        accept: vi.fn(async () => createApplicationResult({
+          category: "VALUE",
+          payload: { state: "PROMOTED" },
+        })),
         promote: vi.fn(async () => createApplicationResult({
           category: "ACCEPTED",
           payload: { state: "NO_CANDIDATE" },
@@ -980,6 +985,10 @@ describe("public operation service contracts", () => {
       waitlistEntryId: "waitlist-existing",
       idempotencyKey: "waitlist-leave-key",
     });
+    await invoke("waitlist.accept", {
+      waitlistEntryId: "waitlist-existing",
+      idempotencyKey: "waitlist-accept-key",
+    });
     await invoke("waitlist.listManaged", query);
     await invoke("waitlist.promote", {
       waitlistEntryId: "waitlist-existing",
@@ -1034,7 +1043,7 @@ describe("public operation service contracts", () => {
     expect(occurrenceRepository.insert).toHaveBeenCalledOnce();
     expect(occurrenceRepository.update).toHaveBeenCalledOnce();
     expect(occurrenceRepository.deactivate).toHaveBeenCalledOnce();
-    expect(waitlistMutations.insert).toHaveBeenCalledOnce();
+    expect(waitlistMutations.insertConfigured).toHaveBeenCalledOnce();
     expect(waitlistMutations.compareAndSetRemoved).toHaveBeenCalledOnce();
   });
 

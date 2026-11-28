@@ -282,6 +282,7 @@ export function createNotificationHandler(
         : validatePreviouslyPreparedPlan(existing, event);
       let delivered = 0;
       let skipped = 0;
+      let failed: SmtpTransportError | undefined;
       for (const stored of prepared) {
         if (stored.state === "DELIVERED") {
           skipped += 1;
@@ -321,7 +322,8 @@ export function createNotificationHandler(
         } catch (error) {
           const safe = transportFailure(error);
           await config.deliveryStore.markFailed(deliveryIdentity, safe.failure);
-          throw safe.error;
+          failed ??= safe.error;
+          continue;
         }
         const completed = assertDeliveryBoundary(
           await config.deliveryStore.markDelivered(deliveryIdentity),
@@ -332,6 +334,7 @@ export function createNotificationHandler(
         }
         delivered += 1;
       }
+      if (failed !== undefined) throw failed;
       return Object.freeze({
         selected: true,
         planned: prepared.length,

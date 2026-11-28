@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "@reserbase/core": "workspace:*",
-    "ical.js": "catalog:"
+    "ical.js": "catalog:",
+    "saxes": "6.0.0"
   }
 }

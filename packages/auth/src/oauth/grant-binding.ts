@@ -40,6 +40,19 @@ export async function hasActiveOAuthMembership(
   }
 }
 
+async function hasActiveClient(dataSource: DataSource, clientId: string) {
+  const runner = dataSource.createQueryRunner("master");
+  try {
+    return await runner.manager.getRepository("ReserbaseOAuthClient")
+      .createQueryBuilder("client")
+      .where("client.clientId = :clientId", { clientId })
+      .andWhere("client.revokedAt IS NULL")
+      .getExists();
+  } finally {
+    await runner.release();
+  }
+}
+
 export function createOAuthGrantBindings(
   dataSource: DataSource,
   credentialProtectionKey: Uint8Array,
@@ -52,7 +65,8 @@ export function createOAuthGrantBindings(
   return {
     async find(grantId: string, principalId: string, clientId: string) {
       const grant = await grants.find(grantId);
-      if (grant?.accountId !== principalId || grant.clientId !== clientId) {
+      if (grant?.accountId !== principalId || grant.clientId !== clientId
+        || !await hasActiveClient(dataSource, clientId)) {
         return undefined;
       }
       const row = await bindings.find(grantId);

@@ -67,6 +67,8 @@ export interface CalDavServerConfig {
     request: Request,
   ): ReserbaseRequestContext | Promise<ReserbaseRequestContext>;
   readonly bookingOperations?: CalDavBookingOperations;
+  /** Require a transactional store and a booking operation that projects before commit. */
+  readonly requireAtomicProjection?: boolean;
   readonly resolveOccurrence?: CalDavOccurrenceResolver;
   readonly store: DavCalendarStore;
 }
@@ -215,6 +217,8 @@ export function resolveReserbaseServerConfig<
         || typeof config.caldav.store.delete !== "function"
         || typeof config.caldav.store.changes !== "function"
         || typeof config.caldav.store.withObjectLock !== "function"
+        || (config.caldav.requireAtomicProjection !== undefined && typeof config.caldav.requireAtomicProjection !== "boolean")
+        || (config.caldav.requireAtomicProjection === true && typeof config.caldav.store.withTransaction !== "function")
         || (
           config.caldav.bookingOperations !== undefined
           && !hasCalDavBookingOperations(

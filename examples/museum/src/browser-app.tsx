@@ -26,6 +26,8 @@ type CreatedAdmission = Readonly<{ bookingId: string; status: string }>;
 export function MuseumBrowserApp() {
   const [serviceOfferingId, setServiceOfferingId] = useState<string>(admissionProducts[0].id);
   const dateInput = useRef<HTMLInputElement>(null);
+  const availabilityGeneration = useRef(0);
+  const bookingAttempts = useRef(new Map<string, string>());
   const [slots, setSlots] = useState<readonly BookingAvailabilitySlot[]>([]);
   const [selection, setSelection] = useState(0);
   const partyInput = useRef<HTMLInputElement>(null);
@@ -48,12 +50,14 @@ export function MuseumBrowserApp() {
   }
 
   function clearSlots() {
+    availabilityGeneration.current += 1;
     setSlots([]);
     setSelection(0);
   }
 
   async function search() {
     clearSlots();
+    const generation = availabilityGeneration.current;
     const date = dateInput.current?.value;
     if (!date) {
       setStatus("Choose a visit date");
@@ -68,6 +72,7 @@ export function MuseumBrowserApp() {
         durationMinutes: 60,
       },
     });
+    if (generation !== availabilityGeneration.current) return;
     setSlots(found);
     setStatus(found.length === 0 ? "No admission times available" : "Admission times available");
   }
@@ -80,9 +85,12 @@ export function MuseumBrowserApp() {
       setStatus("Enter a valid party size");
       return;
     }
+    const intent = JSON.stringify([serviceOfferingId, slot.occurrenceId, slot.startInstant, slot.endInstant, partySize]);
+    const idempotencyKey = bookingAttempts.current.get(intent) ?? crypto.randomUUID();
+    bookingAttempts.current.set(intent, idempotencyKey);
     const reserved = await createReserbaseBookingClient(clientConfig()).bookingCreate({
       organizationId: museumOrganizationId,
-      idempotencyKey: crypto.randomUUID(),
+      idempotencyKey,
       body: {
         serviceOfferingId,
         requestedTime: slot.occurrenceId === undefined
@@ -98,6 +106,7 @@ export function MuseumBrowserApp() {
         resourceSelections: [],
       },
     }) as CreatedAdmission;
+    bookingAttempts.current.delete(intent);
     setBooking(reserved);
     setNewPartySize(partySize);
     setStatus(reserved.status);

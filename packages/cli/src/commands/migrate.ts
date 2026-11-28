@@ -59,12 +59,15 @@ export async function migrate(
     ? {}
     : await loadDatabaseOptions(root, config.adapters.database);
   const source = createInstallationDataSource(config, supplied, { root, env });
+  if (source.options.type === "better-sqlite3" && source.options.database === ":memory:") {
+    throw new TypeError("Reserbase installation migrations require a persistent SQLite file.");
+  }
   // TypeORM publishes migration errors even when its logging option is false.
   source.setOptions({ logger: migrationLogger });
   let appliedMigrationCount: number;
   try {
     await source.initialize();
-    const applied = await source.runMigrations({ transaction: "all" });
+    const applied = await source.runMigrations();
     appliedMigrationCount = applied.length;
   } catch {
     throw new Error("Reserbase migrations could not be applied.");

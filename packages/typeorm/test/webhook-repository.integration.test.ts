@@ -43,7 +43,7 @@ async function fixture(input: Readonly<{
     displayName: "Organization A",
     state: "ACTIVE",
   });
-  const outboxEvent = await dataSource.transaction(async (manager) => (
+  const outboxEvent = input.migrationCount === undefined ? await dataSource.transaction(async (manager) => (
     createTypeOrmOutboxRepository(dataSource, manager).append({
       schemaVersion: 1,
       eventId: "event-webhook-1",
@@ -54,7 +54,7 @@ async function fixture(input: Readonly<{
       jobId: "delivery.booking-domain-event",
       attemptLimit: 3,
     })
-  ));
+  )) : null;
   const scope = createOrganizationOperationScope(requireOrganizationContext({
     principal: { kind: "principal", principalId: "principal-a" },
     organizationId: "organization-a",
@@ -142,8 +142,41 @@ describe("webhook repository", () => {
     })).resolves.toEqual([]);
   });
 
+  test("applies the selection bound to subscriptions for the requested event", async () => {
+    const { dataSource, scope } = await fixture();
+    const repository = createTypeOrmWebhookRepository(dataSource);
+    for (let index = 0; index <= 100; index += 1) {
+      await repository.create(scope, {
+        subscriptionId: `subscription-${index}`,
+        endpointUrl: "https://hooks.example.test/reserbase",
+        eventTypes: ["booking.approved"],
+        currentSecret: { reference: "secret-reference", keyId: "key", version: 1 },
+      });
+    }
+    await repository.create(scope, {
+      subscriptionId: "selection-target",
+      endpointUrl: "https://hooks.example.test/reserbase",
+      eventTypes: ["booking.created"],
+      currentSecret: { reference: "secret-reference", keyId: "key", version: 1 },
+    });
+    await expect(repository.findActiveForEvent({
+      organizationId: "organization-a", eventType: "booking.created",
+    })).resolves.toEqual([expect.objectContaining({ subscriptionId: "selection-target" })]);
+    const selection = { organizationId: "organization-a", eventType: "booking.approved" };
+    const page = await repository.findActiveForEventPage(selection);
+    expect(page.items).toHaveLength(100);
+    expect(page.nextAfterSubscriptionId).toBe(page.items.at(-1)?.subscriptionId);
+    const remainder = await repository.findActiveForEventPage({
+      ...selection,
+      afterSubscriptionId: page.nextAfterSubscriptionId!,
+    });
+    expect(remainder.nextAfterSubscriptionId).toBeNull();
+    expect(remainder.items).toEqual([expect.objectContaining({ subscriptionId: "subscription-99" })]);
+  });
+
   test("freezes the endpoint per event and persists bounded attempt metadata", async () => {
     const { dataSource, scope, outboxEvent } = await fixture();
+    if (outboxEvent === null) throw new Error("Expected a migrated outbox fixture.");
     const repository = createTypeOrmWebhookRepository(dataSource);
     await repository.create(scope, {
       subscriptionId: "subscription-a",

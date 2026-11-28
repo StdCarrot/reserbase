@@ -410,4 +410,38 @@ describe("TypeORM scope hierarchy repository", () => {
       "root-b",
     )).resolves.toBe(true);
   });
+
+  test("applies scoped membership and hierarchy writes using current manager authority", async () => {
+    const fixture = await createFixture();
+    await createTree(fixture);
+    const { hierarchy, repositories, managerA, adminA } = fixture;
+    await repositories.memberships.insert(adminA, {
+      membershipId: "manage-region",
+      principalId: "manager-a",
+      roles: ["MANAGER"],
+      assignedScopeNodeIds: ["region"],
+      permissionIds: ["reserbase.membership.manage", "reserbase.scope.manage"],
+      state: "ACTIVE",
+    });
+    await repositories.memberships.insert(adminA, {
+      membershipId: "region-customer",
+      principalId: "customer-a",
+      roles: ["CUSTOMER"],
+      assignedScopeNodeIds: ["location"],
+      permissionIds: [],
+      state: "ACTIVE",
+    });
+    await expect(repositories.memberships.update(managerA, "region-customer", {
+      roles: ["EMPLOYEE"], assignedScopeNodeIds: ["region"], permissionIds: [],
+    }, true)).resolves.toMatchObject({ roles: ["EMPLOYEE"] });
+
+    await hierarchy.createScope(adminA, {
+      scopeNodeId: "managed-destination", displayName: "Managed destination",
+      kind: "REGION", parentScopeNodeId: "region", state: "ACTIVE",
+    });
+    await expect(hierarchy.moveScope(managerA, "location", "managed-destination", true))
+      .resolves.toMatchObject({ parentScopeNodeId: "managed-destination" });
+    await expect(hierarchy.moveScope(managerA, "location", null, true))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+  });
 });

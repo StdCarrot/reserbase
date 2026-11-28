@@ -41,6 +41,8 @@ export function clinicHeaders(token: string, origin?: string) {
 
 async function request(origin: string, token: string, path: string, body?: unknown) {
   const headers = new Headers(clinicHeaders(token, origin));
+  const requestId = randomUUID();
+  headers.set("x-request-id", requestId);
   if (body !== undefined) {
     headers.set("content-type", "application/json");
     headers.set("idempotency-key", randomUUID());
@@ -51,11 +53,24 @@ async function request(origin: string, token: string, path: string, body?: unkno
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(15_000),
   });
-  return { status: response.status, body: await response.json() as ResponseValue };
+  return { status: response.status, body: await response.json() as ResponseValue, requestId };
 }
 
 function jsonColumn(value: unknown) {
   return typeof value === "string" ? JSON.parse(value) as unknown : value;
+}
+
+async function privacyDiagnostics(ctx: ReleaseScenarioContext, requests: readonly { requestId: string; status: number }[]) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const { stdout, stderr } = ctx.originOutput(0);
+    const records = [...stdout.matchAll(/^Clinic request diagnostic (\{[^\r\n]+\})$/gmu)]
+      .map(([, record]) => JSON.parse(record) as { requestId?: string; status: number; event: string });
+    if (requests.every(({ requestId, status }) => records.some((record) =>
+      record.requestId === requestId && record.status === status && record.event === "request.completed"
+    ))) return stdout + "\n" + stderr;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("The production clinic did not emit request diagnostics for both booking outcomes.");
 }
 
 const nominations = {
@@ -188,21 +203,33 @@ async function clinicScenario(ctx: ReleaseScenarioContext) {
     assert.equal(intake.practitionerId, practitioner);
     assert.equal(intake.specialtyId, specialty);
     assert.deepEqual(jsonColumn(persisted.booking.externalIdentifiers), { clinicIntakeId: intake.intakeId });
+    let privacyEvidence;
     if (ctx.id === "CL-06") {
       const sentinel = "REJECTED_FREE_TEXT_SENTINEL";
       const before = await counts();
       const unsafe = await book({ ...nomination, clinicalNotes: sentinel });
       assert.equal(unsafe.status, 400, JSON.stringify(unsafe.body));
       assert.deepEqual(await counts(), before);
-      const captured = JSON.stringify([result.body, read.body, unsafe.body, persisted, intake]);
-      assert.doesNotMatch(captured, /clinicalNotes|diagnosis|prescription|medicalRecord|REJECTED_FREE_TEXT_SENTINEL/iu);
+      const requestIds = [result.requestId, unsafe.requestId];
+      const audits = await Promise.all(["ReserbaseAuditEntry", "ReserbaseSystemAuditEntry"].map((name) =>
+        host.dataSource.getRepository(name).findBy(requestIds.map((requestId) => ({ requestId }))),
+      ));
+      assert(audits[0]!.some(({ requestId, action }) => requestId === result.requestId && action === "booking.created"));
+      const output = await privacyDiagnostics(ctx, [result, unsafe]);
+      const captured = JSON.stringify([result.body, read.body, unsafe.body, persisted, intake, audits, output]);
+      assert(!/clinicalNotes|diagnosis|prescription|medicalRecord|REJECTED_FREE_TEXT_SENTINEL/iu.test(captured),
+        "Clinical fields appeared in production booking data, raw audit entries or host output.");
       assert.deepEqual(jsonColumn(persisted.booking.metadata), {});
       assert.equal(intake.visitType, "INITIAL");
       assert.equal(persisted.booking.startAt.toISOString(), dates.startInstant);
+      privacyEvidence = {
+        auditRows: requestIds.map((requestId) => audits.flat().filter((audit) => audit.requestId === requestId).length),
+        diagnosticOutcomes: [result.status, unsafe.status],
+      };
     }
     ctx.record({
       publicState: { status: read.body.status, startInstant: read.body.startInstant },
-      persistedState: { practitioner, specialty, allocations: persisted.allocations.length, audited: true },
+      persistedState: { practitioner, specialty, allocations: persisted.allocations.length, audited: true, ...privacyEvidence },
       locale: "en",
       timeZone: "UTC",
     });

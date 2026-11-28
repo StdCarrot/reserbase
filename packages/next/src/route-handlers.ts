@@ -22,7 +22,17 @@ export interface NextRouteHandlers {
   readonly OPTIONS: RouteHandler;
 }
 
-function boundaryError(error: NextRequestBoundaryError) {
+function boundaryError(error: NextRequestBoundaryError, head: boolean) {
+  if (head) {
+    return new Response(null, {
+      status: error.status,
+      headers: {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "x-request-id": error.requestId,
+      },
+    });
+  }
   return Response.json({
     code: error.code,
     message: error.message,
@@ -49,7 +59,7 @@ export function createNextRouteHandlers<
         prepareNextRequest(request, contextConfig).request,
       );
     } catch (error) {
-      if (error instanceof NextRequestBoundaryError) return boundaryError(error);
+      if (error instanceof NextRequestBoundaryError) return boundaryError(error, request.method === "HEAD");
       throw error;
     }
   };

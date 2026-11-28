@@ -19,7 +19,7 @@ The repository currently contains:
 
 Reserbase will not ship a customer-facing booking interface. Host applications will build that experience against the public API.
 
-The packages remain at workspace version `0.0.0` and are not published to a package registry. The bundled payment provider is deterministic test and example infrastructure. It does not move real funds.
+The packages remain at workspace version `0.0.0` and are not published to a package registry. The bundled payment provider simulates transactions in memory for tests and examples. Run its payment, refund, and reconciliation jobs in the same process for the lifetime of the simulated payment. Hosts that restart or distribute payment work across workers need a provider with durable transaction state.
 
 ## Documentation
 

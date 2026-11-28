@@ -58,6 +58,7 @@ export function createAdminPublicClient(config: Readonly<{
   apiBaseUrl: string;
   organizationId?: string;
   csrfToken?: string;
+  csrfHeaderName?: string;
   fetch?: typeof globalThis.fetch;
   createIdempotencyKey?: () => string;
 }>): AdminPublicClient {
@@ -67,7 +68,7 @@ export function createAdminPublicClient(config: Readonly<{
   });
   const headers = config.csrfToken === undefined
     ? undefined
-    : Object.freeze({ "x-csrf-token": config.csrfToken });
+    : Object.freeze({ [config.csrfHeaderName ?? "x-csrf-token"]: config.csrfToken });
   const commonInput = (input: OperationInput = {}): OperationInput => ({
     ...input,
     ...(config.organizationId === undefined

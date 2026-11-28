@@ -4,7 +4,11 @@ import type {
   ReserbaseDataSource,
   ReserbaseServerInstance,
 } from "@reserbase/server";
-import type { NextRequestContextConfig } from "./request-context.js";
+import {
+  resolveNextRequestContextConfig,
+  type NextRequestContextConfig,
+  type ResolvedNextRequestContextConfig,
+} from "./request-context.js";
 import {
   createNextRouteHandlers,
   type NextRouteHandlers,
@@ -26,6 +30,7 @@ export interface NextReserbaseInstance<
 > {
   readonly server: ReserbaseServerInstance<TDataSource>;
   readonly publicMountPaths: PublicMountPaths;
+  readonly requestContext: ResolvedNextRequestContextConfig;
   readonly GET: RouteHandler;
   readonly POST: RouteHandler;
   readonly PUT: RouteHandler;
@@ -90,18 +95,15 @@ export function createNextReserbase(
   ) {
     throw new TypeError("Next.js Reserbase configuration is invalid");
   }
-  const handlers = createNextRouteHandlers({
-    server,
-    ...(config.requestContext === undefined
-      ? {}
-      : { requestContext: config.requestContext }),
-  });
+  const requestContext = resolveNextRequestContextConfig(config.requestContext);
+  const handlers = createNextRouteHandlers({ server, requestContext });
   const authRouteHandlers = !isFullServer || server.authRoutes === undefined
     ? undefined
     : createNextAuthRouteHandlers(server);
 
   const routes = {
     publicMountPaths: server.publicMountPaths,
+    requestContext,
     ...handlers,
     isApiRequest(request: Request) {
       const pathname = new URL(request.url).pathname;

@@ -215,6 +215,11 @@ export async function runReleaseScenario(options: RunReleaseScenarioOptions): Pr
         if (childId === undefined) throw new Error("Release host is not running");
         return childId;
       },
+      originOutput(index: number) {
+        const worker = workers[index];
+        if (worker === undefined) throw new Error("Release host is not running");
+        return { stdout: worker.stdout, stderr: worker.stderr };
+      },
       interruptOrigin: stop,
       async replaceOrigin(index: number) {
         if (workers[index] !== undefined) await stop(index);

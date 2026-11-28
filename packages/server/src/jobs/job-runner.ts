@@ -140,23 +140,33 @@ export function createJobRunner(config: Readonly<{
       const deadlineAt = suppliedAbsoluteDeadline === undefined
         ? createAbsoluteJobDeadline(input.deadlineMilliseconds)
         : requireAbsoluteJobDeadline(suppliedAbsoluteDeadline);
+      const startAttempt = config.outboxStore.startAttempt?.bind(config.outboxStore);
       const claimed = await raceWithAbsoluteJobDeadline(() => config.outboxStore.claim({
         batchSize: input.batchSize,
         attemptLimit: input.attemptLimit,
         jobId: input.jobId,
         leaseDurationSeconds: input.leaseDurationSeconds,
         leaseOwner: input.leaseOwner,
+        ...(startAttempt === undefined ? {} : { deferAttempt: true }),
       }), deadlineAt);
       let succeeded = 0;
       let retried = 0;
       let deadLettered = 0;
       let timedOut = false;
-      for (const event of claimed) {
+      for (const claim of claimed) {
         if (Date.now() >= deadlineAt) { timedOut = true; break; }
         const controller = new AbortController();
         const remaining = deadlineAt - Date.now();
         const finalizeReserve = finalizationReserveMilliseconds(remaining);
         const handlerDeadlineAt = deadlineAt - finalizeReserve;
+        const event = startAttempt === undefined ? claim : await raceWithAbsoluteJobDeadline(
+          () => startAttempt(claim, handlerDeadlineAt),
+          handlerDeadlineAt,
+        ).catch((error: unknown) => {
+          if (isDeadlineExceeded(error)) return null;
+          throw error;
+        });
+        if (event === null) { timedOut = true; break; }
         let handlerCompleted = false;
         let handlerFailed: unknown;
         try {

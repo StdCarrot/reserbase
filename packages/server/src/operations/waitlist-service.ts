@@ -12,6 +12,7 @@ import {
   type TrustedOrganizationContext,
   type WaitlistPromotionPolicy,
   type WaitlistRepository,
+  type WaitlistEntry,
   type WaitlistTarget,
 } from "@reserbase/core";
 
@@ -22,6 +23,7 @@ import {
   type OrganizationMutationSupport,
 } from "./operation-service-support.js";
 import type {
+  WaitlistAcceptInput,
   WaitlistPromoteInput,
   WaitlistPromotionService,
 } from "../waitlist/promotion-service.js";
@@ -29,7 +31,7 @@ import type {
 export interface WaitlistJoinCommand {
   readonly target: WaitlistTarget;
   readonly quantity: number;
-  readonly promotionPolicy: WaitlistPromotionPolicy;
+  readonly promotionPolicy?: WaitlistPromotionPolicy;
   readonly idempotencyKey?: string;
 }
 
@@ -43,6 +45,7 @@ export interface WaitlistService {
   readOwn(context: TrustedOrganizationContext, waitlistEntryId: string): Promise<ReturnType<typeof operationResult>>;
   leave(context: TrustedOrganizationContext, input: WaitlistLeaveCommand): Promise<ReturnType<typeof operationResult>>;
   listManaged(context: TrustedOrganizationContext, query: PublicCursorQuery): Promise<ReturnType<typeof operationResult>>;
+  accept(context: TrustedOrganizationContext, input: WaitlistAcceptInput): ReturnType<WaitlistPromotionService["accept"]>;
   promote(context: TrustedOrganizationContext, input: WaitlistPromoteInput): ReturnType<WaitlistPromotionService["promote"]>;
 }
 
@@ -53,7 +56,9 @@ function actor(context: TrustedOrganizationContext): string {
 
 export function createWaitlistService(config: Readonly<{
   queries: PublicWaitlistQueryRepository;
-  mutations: WaitlistRepository;
+  mutations: Pick<WaitlistRepository, "compareAndSetRemoved"> & Readonly<{
+    insertConfigured(context: TrustedOrganizationContext, entry: WaitlistEntry): Promise<WaitlistEntry>;
+  }>;
   databaseTime: () => Promise<string>;
   mutationSupport: OrganizationMutationSupport;
   promotion: WaitlistPromotionService;
@@ -73,7 +78,6 @@ export function createWaitlistService(config: Readonly<{
         requestValue: {
           target,
           quantity: input.quantity,
-          promotionPolicy: input.promotionPolicy,
         },
         action: "waitlist.joined",
         target: { type: "waitlist_entry", id: waitlistEntryId },
@@ -86,7 +90,7 @@ export function createWaitlistService(config: Readonly<{
             createdByPrincipalId: actor(context),
             target,
             quantity: input.quantity,
-            promotionPolicy: input.promotionPolicy,
+            promotionPolicy: "FIFO_HOLD",
             state: "WAITING",
             eligibility: { status: "ELIGIBLE" },
             offerExpiresAt: null,
@@ -94,7 +98,7 @@ export function createWaitlistService(config: Readonly<{
             createdAt: now,
             updatedAt: now,
           });
-          return config.mutations.insert(context, entry);
+          return config.mutations.insertConfigured(context, entry);
         },
       });
     },
@@ -145,6 +149,9 @@ export function createWaitlistService(config: Readonly<{
         "VALUE",
         await config.queries.listManaged(organizationScope(context), query),
       );
+    },
+    accept(context, input) {
+      return config.promotion.accept(context, input);
     },
     promote(context, input) {
       return config.promotion.promote(context, input);

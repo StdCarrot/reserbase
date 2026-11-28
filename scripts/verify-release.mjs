@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { access, appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, appendFile, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -24,6 +24,8 @@ const requiredProofs = [
 ];
 const targets = ["postgres-schema", "mysql-database", "mysql-prefix", "sqlite-prefix"];
 const databaseResults = [137, 9, 127, 127];
+const packageNames = ["admin", "auth", "caldav", "cli", "core", "next", "notifications",
+  "payments", "sdk", "server", "testing", "typeorm"];
 const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const privatePaths = ["ai-docs", "AGENTS.md", ".agents", ".codex", ".aws", "CLAUDE.md"];
 const publicDocuments = [
@@ -212,7 +214,7 @@ async function ledger(output, name, source, expected) {
   return { records, sha256: createHash("sha256").update(content).digest("hex") };
 }
 
-async function runtimeProof(output, source) {
+async function runtimeProof(output, source, packages) {
   const { records, sha256 } = await ledger(output, "runtime.jsonl", source, ["runtime"]);
   const reports = records.filter((row) => row.type === "runtime" && row.state === "finished");
   requireEvidenceKeys(["current", "minimum"], reports.map(({ runtime }) => runtime));
@@ -224,12 +226,20 @@ async function runtimeProof(output, source) {
   assert(min?.exitCode === 0 && min.memory === 1152 * 1024 ** 2 && min.oomKilled === false
     && records.some((row) => row.type === "runtime" && row.runtime === "minimum" && row.state === "removed"),
   "Minimum runtime did not complete its owned container lifecycle");
-  return { sha256, runtimes: reports.map(({ runtime, version, files, tests }) => ({ runtime, version, files, tests })) };
+  const packedConsumer = reports[1].packedConsumer;
+  assert.equal(packedConsumer?.runtime, "v22.13.0", "Missing minimum-runtime packed consumer");
+  assert.deepEqual(packedConsumer.archives, packages.archives.map(({ filename, sha256 }) => ({ filename, sha256 })));
+  assert.deepEqual(packedConsumer.consumer, packages.consumer, "Minimum-runtime packed consumer verification differs");
+  return { sha256, runtimes: reports.map(({ runtime, version, files, tests }) => ({ runtime, version, files, tests })), packedConsumer };
 }
 
-async function databaseProof(output, source) {
+async function databaseProof(output, source, packages) {
   const required = ["migration", "functional", "contention"].flatMap((phase) => targets.map((target) => `${phase}/${target}`));
   const { records, sha256 } = await ledger(output, "database.jsonl", source, required);
+  const migration = records.find(({ type, state, phase, target }) =>
+    type === "gate" && state === "passed" && phase === "migration" && target === "sqlite-prefix");
+  assert.equal(migration?.proof?.applied?.length, packages.consumer.migrations,
+    "Packed SQLite migrations differ from the verified database catalog");
   const plans = records.filter((row) => row.type === "representative-plan");
   const rows = records.filter((row) => row.type === "representative-row");
   assert(plans.length === 8, "Representative plans are incomplete");
@@ -242,20 +252,32 @@ async function databaseProof(output, source) {
     surface, rows.filter(({ key }) => key.split("/")[2] === surface).length,
   ]));
   assert.deepEqual(surfaces, { headless: 124, browser: 23, protocol: 15, contention: 238 });
-  return { sha256, gates: required.length, representative: rows.length, surfaces };
+  return { sha256, gates: required.length, sqliteMigrations: packages.consumer.migrations, representative: rows.length, surfaces };
 }
 
 export function packageProof(output) {
   const proof = JSON.parse(output.trim());
-  assert(Array.isArray(proof.archives) && proof.archives.length === 12
-    && new Set(proof.archives.map((archive) => archive.package)).size === 12
-    && proof.archives.every((item) => /^[0-9a-f]{64}$/u.test(item.sha256) && item.version),
+  assert(Array.isArray(proof.archives) && proof.archives.length === packageNames.length
+    && proof.archives.every((item, index) => {
+      const name = packageNames[index];
+      return item.package === `@reserbase/${name}` && /^[0-9a-f]{64}$/u.test(item.sha256)
+        && /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?$/iu.test(item.version)
+        && item.version === proof.archives[0].version && item.filename === `reserbase-${name}-${item.version}.tgz`;
+    }),
   "Package archive evidence is incomplete");
   assert(proof.consumer?.nextBuild === true && proof.consumer.sdkImport === true
     && proof.consumer.repeat === 0 && proof.consumer.migrations > 0, "Packed consumer evidence is incomplete");
   assert(proof.bookingDemo?.nextBuild === true && proof.bookingDemo.bookingFlow === true
     && proof.bookingDemo.repeat === 0 && proof.bookingDemo.migrations === proof.consumer.migrations, "Packed booking demo evidence is incomplete");
   return proof;
+}
+
+export async function verifyRetainedArchives(directory, proof) {
+  requireEvidenceKeys(proof.archives.map(({ filename }) => filename).sort(), (await readdir(directory)).sort());
+  for (const { filename, sha256 } of proof.archives) {
+    const path = join(directory, filename);
+    assert((await lstat(path)).isFile() && await fileDigest(path) === sha256, `Retained package digest changed: ${filename}`);
+  }
 }
 
 async function benchmarkProof(output, source, execute) {
@@ -284,6 +306,7 @@ async function priorReleaseProgress(output, ledgerPath, source) {
   assert(!records.some((row) => row.type === "complete"), "Release evidence is already complete");
   const passed = records.filter((record) => record.type === "step" && record.state === "passed");
   if (passed.length > 0) requireEvidenceKeys(requiredProofs.slice(0, passed.length), passed.map(({ id }) => id));
+  let packages;
   for (const receipt of passed) {
     const attempt = receipt.attempt;
     assert(Number.isSafeInteger(attempt) && attempt > 0, "Release resume evidence has an invalid attempt");
@@ -294,10 +317,17 @@ async function priorReleaseProgress(output, ledgerPath, source) {
     }
     assert.equal(receipt.logSha256, await fileDigest(join(directory, `${receipt.id}.log`)), "Release log changed before resume");
     assert.equal(receipt.stdoutSha256, await fileDigest(join(directory, `${receipt.id}.stdout`)), "Release stdout changed before resume");
-    if (receipt.id === "runtime-verification") assert.deepEqual(receipt.proof, await runtimeProof(directory, source));
-    if (receipt.id === "database-verification") assert.deepEqual(receipt.proof, await databaseProof(directory, source));
+    if (receipt.id === "package-contents") {
+      const proof = packageProof(await readFile(join(directory, `${receipt.id}.stdout`), "utf8"));
+      const archives = join(directory, "packages");
+      await verifyRetainedArchives(archives, proof);
+      assert.deepEqual(receipt.proof, { ...proof, directory: relative(output, archives) });
+      packages = { proof, directory: archives };
+    }
+    if (receipt.id === "runtime-verification") assert.deepEqual(receipt.proof, await runtimeProof(directory, source, packages.proof));
+    if (receipt.id === "database-verification") assert.deepEqual(receipt.proof, await databaseProof(directory, source, packages.proof));
   }
-  return { executed: passed.map(({ id }) => id), attempt: 2 + records.filter(({ type }) => type === "resume").length };
+  return { executed: passed.map(({ id }) => id), attempt: 2 + records.filter(({ type }) => type === "resume").length, packages };
 }
 
 async function main() {
@@ -321,7 +351,9 @@ async function main() {
   const environment = { ...process.env, NO_COLOR: "1", NEXT_TELEMETRY_DISABLED: "1" };
   try {
     const source = await archiveSource();
-    const { attempt, executed } = values.resume ? await priorReleaseProgress(output, ledgerPath, source) : { attempt: 1, executed: [] };
+    const { attempt, executed, packages: priorPackages } = values.resume
+      ? await priorReleaseProgress(output, ledgerPath, source) : { attempt: 1, executed: [] };
+    let packages = priorPackages;
     const runDirectory = join(output, `attempt-${attempt}`);
     await mkdir(runDirectory, { mode: 0o700 });
     const steps = releaseSteps(runDirectory);
@@ -376,9 +408,14 @@ async function main() {
               step.id, step.invocation[1], step.invocation[0], databaseEnvironment,
             ), { project, signal: abort.signal });
           } else if (step.invocation !== undefined) {
-            stdout = await execute(step.id, step.invocation[1], step.invocation[0], {
+            const args = step.id === "runtime-verification"
+              ? [...step.invocation[1], "--packed-archives", packages.directory] : step.invocation[1];
+            stdout = await execute(step.id, args, step.invocation[0], {
               ...(project === undefined ? {} : { RESERBASE_DELIVERY_PROJECT: project }),
-              ...(step.id === "package-contents" ? { RESERBASE_PACKAGE_VERIFICATION_ROOT: scratch } : {}),
+              ...(step.id === "package-contents" ? {
+                RESERBASE_PACKAGE_VERIFICATION_ROOT: scratch,
+                RESERBASE_PACKAGE_ARTIFACTS: join(runDirectory, "packages"),
+              } : {}),
               ...(step.id === "lambda-artifact" ? { npm_config_cache: scratch } : {}),
             });
           }
@@ -398,9 +435,15 @@ async function main() {
         }
         let proof;
         if (step.id === "public-contents") proof = await verifyPublicContents(source);
-        if (step.id === "package-contents") proof = packageProof(stdout);
-        if (step.id === "runtime-verification") proof = await runtimeProof(runDirectory, source);
-        if (step.id === "database-verification") proof = await databaseProof(runDirectory, source);
+        if (step.id === "package-contents") {
+          const parsed = packageProof(stdout);
+          const directory = join(runDirectory, "packages");
+          await verifyRetainedArchives(directory, parsed);
+          packages = { proof: parsed, directory };
+          proof = { ...parsed, directory: relative(output, directory) };
+        }
+        if (step.id === "runtime-verification") proof = await runtimeProof(runDirectory, source, packages.proof);
+        if (step.id === "database-verification") proof = await databaseProof(runDirectory, source, packages.proof);
         if (step.id === "reference-benchmarks") proof = await benchmarkProof(runDirectory, source, execute);
         const logs = step.invocation === undefined ? {} : {
           logSha256: await fileDigest(join(runDirectory, `${step.id}.log`)),
@@ -418,7 +461,9 @@ async function main() {
     }
     abort.signal.throwIfAborted();
     requireEvidenceKeys(requiredProofs, executed);
-    await write({ type: "complete", ...source, executed, completedAt: new Date().toISOString() });
+    await verifyRetainedArchives(packages.directory, packages.proof);
+    await write({ type: "complete", ...source, executed, packageDirectory: relative(output, packages.directory),
+      completedAt: new Date().toISOString() });
   } finally {
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);

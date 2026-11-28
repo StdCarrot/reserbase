@@ -12,6 +12,7 @@ import { createBookingOccurrenceOverrideEntity } from "./booking-occurrence-over
 import { createBookingSeriesEntity } from "./booking-series.js";
 import { createBookingEntity } from "./booking.js";
 import { createCalendarObjectEntity } from "./calendar-object.js";
+import { createCalendarSyncStateEntity } from "./calendar-sync-state.js";
 import { createCalendarSyncChangeEntity } from "./calendar-sync-change.js";
 import { createCompatibilityProofEntity } from "./compatibility-proof.js";
 import { createIdempotencyRecordEntity } from "./idempotency-record.js";
@@ -187,6 +188,7 @@ export function createReserbaseEntities(
     createApplicationPasswordEntity(namespace),
     createCalendarObjectEntity(namespace),
     createCalendarSyncChangeEntity(namespace),
+    createCalendarSyncStateEntity(namespace),
     createOutboxRecordEntity(namespace),
     createOutboxAttemptEntity(namespace),
     createNotificationTemplateEntity(namespace),

@@ -9,6 +9,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 
 import { createServer } from "vite";
 
+import { verifyFunctionalReceipt } from "./run-stage-6-database-functional.mjs";
 import { archiveSource, command, withDatabases } from "./verify-representative-scenarios.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -132,27 +133,21 @@ async function runFunctionalChecks(specs, environment, scratch, target, observe)
   const ids = new Set();
   for (const spec of specs) {
     assert(/^[a-z0-9-]+$/u.test(spec.id) && !ids.has(spec.id), "Invalid or duplicate functional suite");
-    assert(Number.isSafeInteger(spec.expectedTests) && spec.expectedTests > 0
-      && Number.isSafeInteger(spec.expectedSkips) && spec.expectedSkips >= 0, "Functional suite counts must be declared");
-    if (spec.expectedSkips > 0) assert(typeof spec.skipReason === "string" && spec.skipReason.trim() !== "");
     ids.add(spec.id);
+    const collectPath = join(scratch, `${target.key}-${spec.id}-collection.json`);
     const reportPath = join(scratch, `${target.key}-${spec.id}.json`);
     const startedAt = new Date().toISOString();
+    const env = { ...environment, ...spec.env, NEXT_TELEMETRY_DISABLED: "1" };
     await observe({ type: "functional-suite", target: target.key, id: spec.id, state: "started", startedAt });
-    await command("pnpm", [...spec.args, "--reporter", "default", "--reporter", "json", "--outputFile", reportPath],
-      { ...environment, ...spec.env, NEXT_TELEMETRY_DISABLED: "1" });
+    await command("pnpm", [...spec.collectArgs, collectPath], env);
+    await command("pnpm", [...spec.args, "--reporter", "default", "--reporter", "json", "--outputFile", reportPath], env);
+    const collected = JSON.parse(await readFile(collectPath, "utf8"));
     const report = JSON.parse(await readFile(reportPath, "utf8"));
-    assert(report.success && report.numPassedTests > 0 && report.numFailedTests === 0
-      && report.numFailedTestSuites === 0 && (report.numRuntimeErrorTestSuites ?? 0) === 0,
-    `Functional suite ${spec.id} did not pass`);
-    assert.equal(report.numPassedTests, spec.expectedTests);
-    assert.equal(report.numPendingTests, spec.expectedSkips);
-    assert.equal(report.numTodoTests, 0);
-    assert.equal(report.numTotalTests, spec.expectedTests + spec.expectedSkips);
+    const cases = verifyFunctionalReceipt(root, spec, collected, report);
     const proof = {
       id: spec.id, passed: report.numPassedTests, skipped: report.numPendingTests,
       todo: report.numTodoTests, total: report.numTotalTests, args: spec.args,
-      skipReason: spec.skipReason,
+      cases, ...(spec.pattern === undefined ? {} : { skipReason: "Outside this suite's declared test-name selection." }),
       completedAt: new Date().toISOString(),
     };
     proofs.push(proof);
@@ -184,6 +179,7 @@ async function main() {
       "skip-build": { type: "boolean" },
       plan: { type: "boolean" },
       output: { type: "string" },
+      "packed-archives": { type: "string" },
       "representative-receipt": { type: "string" },
       "representative-commit": { type: "string" },
     },
@@ -205,6 +201,7 @@ async function main() {
     const phases = select(RELEASE_DATABASE_PHASES, values.phase, (value) => value);
     const targets = select(RELEASE_DATABASE_TARGETS, values.target, (value) => value.key);
     const fullMatrix = values.phase === undefined && values.target === undefined;
+    assert(values["packed-archives"] === undefined || phases.includes("runtime"), "Packed archives require the runtime phase");
     assert(!values["skip-build"] || !fullMatrix, "A full database release must build its source");
     assert(!phases.includes("runtime") || values.target === undefined, "Runtime verification requires all engines");
     const sourceDirectory = join(scratch, "source");
@@ -298,6 +295,7 @@ finally { db.close(); }`, join(root, "examples", "meeting-room", "package.json")
         },
         runtime: () => runtime.runRuntimeVerification({
           ...database, root, sourceDirectory, source, signal: abort.signal,
+          packedArchives: values["packed-archives"] === undefined ? undefined : resolve(values["packed-archives"]),
           observe: (receipt) => write({ ...receipt, type: "runtime" }),
         }),
       });

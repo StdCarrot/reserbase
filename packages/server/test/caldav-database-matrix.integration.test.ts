@@ -20,6 +20,7 @@ import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
   createTypeOrmCalendarRepository,
+  createTypeOrmMaintenanceJobRepository,
   createTypeOrmResourceRequirementRepository,
   createTypeOrmScheduleRepository,
   createTypeOrmTenancyRepositories,
@@ -425,6 +426,7 @@ describe("CalDAV database behavior matrix", () => {
             });
           },
           bookingOperations,
+          requireAtomicProjection: true,
           requestContext(_auth, request) {
             return requestContext(
               request.headers.get("x-matrix-request-id") ?? "matrix-request",
@@ -511,6 +513,16 @@ describe("CalDAV database behavior matrix", () => {
           sequence: 1,
         }],
       });
+
+      const duplicate = await server.handle(davRequest(`${collectionPath}different-href.ics`, {
+        body: mainCreateBody
+          .replace("20270110T100000Z", "20270110T140000Z")
+          .replace("20270110T110000Z", "20270110T150000Z"),
+        headers: { "content-type": "text/calendar", "if-none-match": "*" },
+        method: "PUT",
+      }));
+      expect(await storedState(dataSource)).toEqual(afterCreate);
+      expect(duplicate.status).toBe(409);
 
       const stale = await server.handle(davRequest(mainObjectPath, {
         body: mainCreateBody
@@ -729,6 +741,7 @@ describe("CalDAV database behavior matrix", () => {
       );
       expect(authorizedOperationIds).toEqual([
         "booking.create",
+        "booking.create",
         "booking.reschedule",
         "booking.create",
         "booking.create",
@@ -744,4 +757,67 @@ describe("CalDAV database behavior matrix", () => {
       }
     }
   }, 120_000);
+  test.each(matrixTargets)("migrates and retains a legacy collection on $name", async (target) => {
+    const fixture = await createDatabaseFixture(target.fixtureDialect);
+    let dataSource: DataSource | undefined;
+    try {
+      const configuration = createReserbaseDataSourceConfiguration(target.namespace(fixture));
+      dataSource = fixture.createDataSource({
+        entities: configuration.entities,
+        migrations: configuration.migrations,
+        synchronize: false,
+      });
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      await dataSource.undoLastMigration();
+      await seed(dataSource);
+
+      const context = { organizationId, principalId };
+      const identity = { ...context, href: `${collectionPath}reserbase-series-${"a".repeat(43)}.ics` };
+      const content = "BEGIN:VCALENDAR\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\nX-WR-CALNAME:Bookings\r\nEND:VCALENDAR\r\n";
+      const oldEtag = '"legacy-ical"';
+      const oldDate = new Date("2000-01-01T00:00:00Z");
+      await dataSource.getRepository("ReserbaseCalendarObject").insert({
+        ...identity, bookingId: "legacy-series-booking", content, etag: oldEtag,
+        uid: "legacy-series", sequence: 0, updatedAt: oldDate,
+      });
+      const history = dataSource.getRepository("ReserbaseCalendarSyncChange");
+      await history.insert({ ...identity, sequence: 4, etag: oldEtag, deleted: false, changedAt: oldDate });
+
+      await dataSource.runMigrations();
+      const calendar = createTypeOrmCalendarRepository(dataSource);
+      const projected = await calendar.get(identity);
+      expect(projected?.content).not.toContain("METHOD:");
+      expect(projected?.etag).not.toBe(oldEtag);
+      await expect(calendar.changes({ ...context, since: "urn:reserbase:sync:4" })).rejects.toThrow(/expired/i);
+      const migrated = await calendar.changes({ ...context, initial: true });
+      expect(migrated).toEqual({
+        changes: [{ href: identity.href, etag: projected?.etag, deleted: false, sequence: 4 }],
+        token: "urn:reserbase:sync:v2:4",
+      });
+
+      await expect(calendar.delete({ ...identity, expectedEtag: projected!.etag })).resolves.toBe(true);
+      const deleted = await calendar.changes({ ...context, since: migrated.token });
+      expect(deleted.changes).toMatchObject([{ href: identity.href, deleted: true, sequence: 5 }]);
+      await history.update({ ...context, sequence: 5 }, { changedAt: oldDate });
+      const maintenance = createTypeOrmMaintenanceJobRepository(dataSource, { actorPrincipalId: principalId });
+      await expect(maintenance.deleteCalendarTombstones({ batchSize: 10, retentionSeconds: 86_400 }))
+        .resolves.toMatchObject({ affected: 1 });
+      await expect(calendar.changes({ ...context, since: migrated.token })).rejects.toThrow(/expired/i);
+      await expect(calendar.changes({ ...context, since: deleted.token })).resolves.toEqual({
+        changes: [], token: deleted.token,
+      });
+      await expect(calendar.changes({ ...context, initial: true })).resolves.toEqual({
+        changes: [], token: deleted.token,
+      });
+      await dataSource.undoLastMigration();
+    } finally {
+      try {
+        if (dataSource?.isInitialized) await dataSource.destroy();
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  });
+
 });

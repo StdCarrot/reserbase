@@ -92,6 +92,27 @@ test("applies shipped, extension, and host migrations in one ledger and reruns i
   }
 });
 
+test("rejects in-memory SQLite before applying installation migrations", async () => {
+  const root = await fixture("export const databaseOptions = {};");
+  await expect(migrate(root, { apply: true, env: { BOOKING_DB_FILE: ":memory:" } }))
+    .rejects.toThrow("Reserbase installation migrations require a persistent SQLite file.");
+});
+
+test("accepts a reviewed transaction mode for host migrations", async () => {
+  const root = await fixture(`
+    class Host1900000000000 {
+      transaction = false;
+      async up(runner) { await runner.query("CREATE TABLE host_record (id INTEGER PRIMARY KEY)"); }
+      async down() { throw new Error("forward only"); }
+    }
+    export const databaseOptions = { migrations: [Host1900000000000], migrationsTransactionMode: "each" };
+  `);
+  await expect(migrate(root, { apply: true, env })).resolves.toMatchObject({
+    appliedMigrationCount: packageMigrations + 1,
+  });
+  await expect(migrate(root, { apply: true, env })).resolves.toMatchObject({ appliedMigrationCount: 0 });
+});
+
 test("rejects a destructive adapter option before opening its database", async () => {
   const root = await fixture("export const databaseOptions = { synchronize: true };");
   await expect(migrate(root, { apply: true, env }))

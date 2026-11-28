@@ -37,6 +37,9 @@ function xml(value: string) {
 }
 
 function propertyTag(property: DavRequestedProperty, value = "") {
+  if (property.namespace === "") {
+    return value === "" ? `<${property.name}/>` : `<${property.name}>${value}</${property.name}>`;
+  }
   const prefix = property.namespace === namespaces.dav
     ? "D"
     : property.namespace === namespaces.caldav
@@ -45,7 +48,9 @@ function propertyTag(property: DavRequestedProperty, value = "") {
         ? "A"
         : property.namespace === namespaces.calendarServer
           ? "CS"
-          : "X";
+          : property.namespace === "http://www.w3.org/XML/1998/namespace"
+            ? "xml"
+            : "X";
   const declaration = prefix === "X"
     ? ` xmlns:X="${xml(property.namespace)}"`
     : "";
@@ -66,7 +71,7 @@ function response(
   selection: DavPropertySelection = { kind: "allprop" },
 ) {
   let successful: readonly DavProperty[];
-  let unsupported: readonly DavRequestedProperty[] = [];
+  const unsupported: DavRequestedProperty[] = [];
 
   if (selection.kind === "prop") {
     const available = new Map(properties.map((property) => [
@@ -76,7 +81,7 @@ function response(
     successful = selection.properties.flatMap((requested) => {
       const property = available.get(`${requested.namespace}\0${requested.name}`);
       if (property === undefined) {
-        unsupported = [...unsupported, requested];
+        unsupported.push(requested);
         return [];
       }
       return [property];
@@ -215,8 +220,9 @@ export function collectionDiscovery(
 export function objectDiscovery(
   object: DavStoredCalendarObject,
   selection?: DavPropertySelection,
+  href = object.href,
 ) {
-  return response(object.href, [
+  return response(href, [
     property(namespaces.dav, "getetag", xml(object.etag)),
     property(
       namespaces.dav,
@@ -231,12 +237,7 @@ export function syncChangeDiscovery(
   change: DavSyncChange,
   selection?: DavPropertySelection,
 ) {
-  if (change.deleted) {
-    return "<D:response>"
-      + `<D:href>${xml(change.href)}</D:href>`
-      + "<D:status>HTTP/1.1 404 Not Found</D:status>"
-      + "</D:response>";
-  }
+  if (change.deleted) return missingObjectDiscovery(change.href);
   return response(change.href, [
     property(
       namespaces.dav,
@@ -245,4 +246,11 @@ export function syncChangeDiscovery(
     ),
     property(namespaces.dav, "getetag", xml(change.etag ?? "")),
   ], selection);
+}
+
+export function missingObjectDiscovery(href: string) {
+  return "<D:response>"
+    + `<D:href>${xml(href)}</D:href>`
+    + "<D:status>HTTP/1.1 404 Not Found</D:status>"
+    + "</D:response>";
 }

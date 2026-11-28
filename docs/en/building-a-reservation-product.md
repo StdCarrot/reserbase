@@ -15,6 +15,10 @@ A product can combine modes. The museum’s [admission model](../../examples/mus
 
 When a series edit excludes or moves an occurrence, the booking transaction accounts for capacity the replacement bookings retain before recording the release. The waitlist worker uses the net release. For a finite fixed occurrence, eligible entries for the occurrence and entries for the edited series compete in queue order. A series entry must match a stored recurrence for the same occurrence, offering, and scope.
 
+FIFO promotion offers a hold. In a full host, the customer who joined the waitlist accepts their unexpired offer with `waitlistAccept({ path: { waitlistEntryId }, idempotencyKey })`. Acceptance applies the booking's payment and approval requirements.
+
+A series edit that would replace a booking with a payment intent returns `PAYMENT_STATE_CONFLICT` before replacing the booking. Preserve the existing booking and handle its payment state through the supported payment and refund operations. [Payment operations](../../OPERATIONS.md#scheduled-jobs-and-delivery).
+
 ## Compose public operations
 
 Build one server and one namespaced TypeORM `DataSource` per application process. Include host and extension entities and migrations in that same source when their writes must participate in booking transactions. Apply migrations during deployment before enabling traffic. Runtime initialization opens the connection. [Migration workflow](../../MIGRATIONS.md).
@@ -28,6 +32,8 @@ Mount the App Router adapter on the Node.js runtime. Keep the API, administratio
 When mounting administration, derive the page’s client session from verified server context. The server still authorizes each administration operation against current permissions, even when the corresponding page or action is hidden.
 
 To enable CalDAV, route its configured mount through the root Proxy and configure the server to verify a bearer token or per-device application password with the applicable `calendar:read` or `calendar:write` scopes. Keep the primary account password for normal account sign-in. The [reference composition](../../examples/shared/src/create-reference-reserbase.ts) shows both CalDAV credential verifiers.
+
+The reference host enables `caldav.requireAtomicProjection: true` with the TypeORM calendar store. To enable it in a custom host, supply a `DavCalendarStore` whose `withTransaction(transaction)` binds calendar writes to the booking transaction. Inside each custom booking create, reschedule, or cancel operation, await `projectCalDavBookingInTransaction` from `@reserbase/server` with the operation, idempotency key, booking ID, and active transaction before committing. Propagate a projection error so the booking, calendar projection, and sync change roll back together. The compatibility path for legacy stores can write the calendar projection separately.
 
 ## Handle customer mutations and retries
 

@@ -40,7 +40,7 @@ function docker(arguments_, cwd) {
   }).trim();
 }
 
-export function minimumRuntimeArguments(sourceDirectory, databaseNetwork, owner) {
+export function minimumRuntimeArguments(sourceDirectory, databaseNetwork, owner, packedArchives) {
   return [
     "run", "--init", "--name", owner, "--label", `reserbase.verification.runtime=${owner}`,
     "--memory", `${memoryMiB}m`, "--network", databaseNetwork,
@@ -50,6 +50,7 @@ export function minimumRuntimeArguments(sourceDirectory, databaseNetwork, owner)
     "--env", "RESERBASE_TEST_DIALECTS=postgres,mysql,sqlite",
     "--env", "RESERBASE_POSTGRES_HOST=postgres", "--env", "RESERBASE_POSTGRES_PORT=5432",
     "--env", "RESERBASE_MYSQL_HOST=mysql", "--env", "RESERBASE_MYSQL_PORT=3306",
+    ...(packedArchives === undefined ? [] : ["--volume", `${packedArchives}:/release-archives:ro`]),
     `node:${minimumNode}-bookworm`, "sh", "-euc", [
       "test ! -e /workspace",
       "cp -a /source /workspace",
@@ -57,6 +58,7 @@ export function minimumRuntimeArguments(sourceDirectory, databaseNetwork, owner)
       'test "$(node --version)" = v' + minimumNode,
       `npm install --global pnpm@${pnpmVersion}`,
       ...verify,
+      ...(packedArchives === undefined ? [] : ["node scripts/verify-package-contents.mjs --minimum-consumer /release-archives"]),
     ].join("\n"),
   ];
 }
@@ -93,6 +95,7 @@ export async function readRuntimeEvidence(log, runtime) {
   let version;
   let files;
   let tests;
+  let packedConsumer;
   const lines = createInterface({ input: createReadStream(log), crlfDelay: Infinity });
   for await (const line of lines) {
     const header = /^Runtime: ((v\d+\.\d+\.\d+) (\w+) (\w+) ABI (\d+) SQLite \d+\.\d+\.\d+)$/u.exec(line);
@@ -105,8 +108,13 @@ export async function readRuntimeEvidence(log, runtime) {
     }
     files = /^\s*Test Files\s+(.+)$/u.exec(line)?.[1]?.trim() ?? files;
     tests = /^\s*Tests\s+(.+)$/u.exec(line)?.[1]?.trim() ?? tests;
+    const packed = /^Packed consumer at minimum runtime: (\{.*\})$/u.exec(line);
+    if (packed !== null) {
+      if (packedConsumer !== undefined) throw new Error("Duplicate minimum packed consumer receipt");
+      packedConsumer = JSON.parse(packed[1]);
+    }
   }
-  return { version, files, tests };
+  return { version, files, tests, ...(packedConsumer === undefined ? {} : { packedConsumer }) };
 }
 
 export function successfulRuntimeReceipt({ exitCode, version, files, tests }) {
@@ -114,7 +122,7 @@ export function successfulRuntimeReceipt({ exitCode, version, files, tests }) {
 }
 
 export async function runRuntimeVerification({
-  root, sourceDirectory, source, environment, databaseNetwork, postgresContainer, mysqlContainer,
+  root, sourceDirectory, source, environment, databaseNetwork, postgresContainer, mysqlContainer, packedArchives,
   observe, signal,
 }) {
   if (![databaseNetwork, postgresContainer, mysqlContainer, sourceDirectory].every(Boolean)) {
@@ -181,7 +189,7 @@ export async function runRuntimeVerification({
   signal?.throwIfAborted();
   try {
     recordResult(await run("minimum", "docker", minimumRuntimeArguments(
-      sourceDirectory, databaseNetwork, owner,
+      sourceDirectory, databaseNetwork, owner, packedArchives,
     ), root));
   } finally {
     const id = ownedRuntime(owner, root);

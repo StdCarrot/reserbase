@@ -18,6 +18,8 @@ export interface DavSyncChange {
 }
 
 export interface DavCalendarStore {
+  /** Bind projection persistence to the supplied booking transaction when supported. */
+  withTransaction?(transaction: object): DavCalendarStore;
   withObjectLock<T>(
     input: Readonly<{
       href: string;
@@ -49,6 +51,7 @@ export interface DavCalendarStore {
     organizationId: string;
     principalId: string;
     since?: string;
+    initial?: boolean;
   }>): Promise<Readonly<{
     changes: readonly DavSyncChange[];
     token: string;

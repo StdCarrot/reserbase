@@ -1,4 +1,5 @@
 import {
+  StableError,
   createScopeNode,
   requireDisplayName,
   requireIdentifier,
@@ -6,7 +7,6 @@ import {
   validateScopeCreateParent,
   validateScopeMove,
   type CreateScopeInput,
-  type OrganizationRole,
   type ScopeAncestryRecord,
   type ScopeHierarchyRepository,
   type ScopeNode,
@@ -36,15 +36,17 @@ function shouldUsePessimisticLock(dataSource: DataSource): boolean {
   return dataSource.options.type !== "better-sqlite3";
 }
 
-async function requireOrganizationLock(
+export async function requireOrganizationLock(
   manager: EntityManager,
   organizationId: string,
   lock: boolean,
+  active = false,
 ): Promise<void> {
   const query = manager.createQueryBuilder()
     .select("organization.organizationId")
     .from(organizationEntityName, "organization")
     .where("organization.organizationId = :organizationId", { organizationId });
+  if (active) query.andWhere("organization.state = :state", { state: "ACTIVE" });
   if (lock) {
     query.setLock("pessimistic_write");
   }
@@ -108,27 +110,30 @@ function scopeInput(
   });
 }
 
-function rolesFromRaw(value: unknown): readonly OrganizationRole[] {
+function stringsFromRaw(value: unknown): readonly string[] {
   const parsed = typeof value === "string" ? JSON.parse(value) : value;
-  return Array.isArray(parsed) ? parsed as OrganizationRole[] : [];
+  return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
 }
 
 async function managerCanManageScope(
   manager: EntityManager,
   context: TrustedOrganizationContext,
-  scopeNodeId: string,
+  scopeNodeId: string | null,
+  permissionId?: string,
 ): Promise<boolean> {
   const organizationId = requireTrustedOrganizationId(context);
-  const targetId = requireIdentifier(scopeNodeId);
+  const targetId = scopeNodeId === null ? null : requireIdentifier(scopeNodeId);
   if (context.principal.kind !== "principal") {
     return false;
   }
 
   const rows = await manager.createQueryBuilder()
     .select("membership.roles", "membership_roles")
+    .addSelect("membership.permissionIds", "membership_permissions")
     .addSelect("ancestry.depth", "ancestry_depth")
+    .addSelect("target.scopeNodeId", "target_scope_node_id")
     .from(membershipEntityName, "membership")
-    .innerJoin(
+    .leftJoin(
       scopeNodeEntityName,
       "target",
       "target.organizationId = membership.organizationId "
@@ -153,12 +158,19 @@ async function managerCanManageScope(
       principalId: context.principal.principalId,
     })
     .andWhere("membership.state = :state", { state: "ACTIVE" })
-    .getRawMany<{ membership_roles: unknown; ancestry_depth: unknown }>();
+    .getRawMany<{
+      membership_roles: unknown; membership_permissions: unknown; ancestry_depth: unknown;
+      target_scope_node_id: unknown;
+    }>();
 
   return rows.some((row) => {
-    const roles = rolesFromRaw(row.membership_roles);
+    if ((targetId !== null && row.target_scope_node_id !== targetId)
+      || (permissionId !== undefined && !stringsFromRaw(row.membership_permissions).includes(permissionId))) {
+      return false;
+    }
+    const roles = stringsFromRaw(row.membership_roles);
     return roles.includes("ORG_ADMIN")
-      || (roles.includes("MANAGER") && row.ancestry_depth !== null);
+      || (targetId !== null && roles.includes("MANAGER") && row.ancestry_depth != null);
   });
 }
 
@@ -204,14 +216,18 @@ export function createScopeHierarchyRepository(
       }
     },
 
-    async moveScope(context, scopeNodeId, newParentScopeNodeId) {
+    async moveScope(context, scopeNodeId, newParentScopeNodeId, authorize = false) {
       const organizationId = requireTrustedOrganizationId(context);
       const movedScopeNodeId = requireIdentifier(scopeNodeId);
       const parentScopeNodeId = newParentScopeNodeId === null
         ? null
         : requireIdentifier(newParentScopeNodeId);
       return runInTransaction(dataSource, async (manager) => {
-        await requireOrganizationLock(manager, organizationId, lock);
+        await requireOrganizationLock(manager, organizationId, lock, authorize);
+        if (authorize && (!await managerCanManageScope(manager, context, movedScopeNodeId, "reserbase.scope.manage")
+          || !await managerCanManageScope(manager, context, parentScopeNodeId, "reserbase.scope.manage"))) {
+          throw new StableError("AUTHORIZATION_DENIED", "The scope move is not authorized.");
+        }
         const scope = await findScope(
           manager,
           organizationId,

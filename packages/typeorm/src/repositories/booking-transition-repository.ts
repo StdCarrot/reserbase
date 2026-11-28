@@ -46,6 +46,7 @@ import {
   occurrenceEntityName,
   type OccurrenceRecord,
 } from "../entities/occurrence.js";
+import { paymentIntentEntityName, type PaymentIntentRow } from "../entities/payment-intent.js";
 import { resourcePoolEntityName } from "../entities/resource-pool.js";
 import { resourceRequirementEntityName } from "../entities/resource-requirement.js";
 import { resourceScopeAssignmentEntityName } from "../entities/resource-scope-assignment.js";
@@ -992,6 +993,14 @@ export function createTypeOrmBookingTransitionRepository(
         );
         if (record === null) {
           throw tenantRecordNotFound();
+        }
+        if (await activeManager.getRepository<PaymentIntentRow>(
+          paymentIntentEntityName,
+        ).existsBy({ organizationId, bookingId: currentBookingId })) {
+          throw new StableError(
+            "PAYMENT_STATE_CONFLICT",
+            "A booking with a payment intent cannot be replaced.",
+          );
         }
         const allocationRecords = await loadAllocationRecords(
           activeManager,

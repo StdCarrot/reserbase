@@ -23,7 +23,10 @@ export function createBookingQueryService(config: Readonly<{
     async list(context, query) {
       return operationResult(
         "VALUE",
-        await config.repository.list(organizationScope(context), query),
+        await config.repository.list(organizationScope(context), query, {
+          own: context.permissions.some(({ permissionId }) => permissionId === "reserbase.booking.read"),
+          managed: context.permissions.some(({ permissionId }) => permissionId === "reserbase.booking.manage"),
+        }),
       );
     },
     async read(context, bookingId) {

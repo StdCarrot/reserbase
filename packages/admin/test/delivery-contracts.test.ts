@@ -7,10 +7,10 @@ import {
 
 describe("Stage 5 delivery administration ownership", () => {
   test("observes one production administration owner for every declared operation", () => {
-    expect(DELIVERY_ADMIN_OPERATION_OWNERSHIP).toHaveLength(26);
+    expect(DELIVERY_ADMIN_OPERATION_OWNERSHIP).toHaveLength(27);
     expect(new Set(DELIVERY_ADMIN_OPERATION_OWNERSHIP.map(
       ({ operationId }) => operationId,
-    )).size).toBe(26);
+    )).size).toBe(27);
     const pageIds = new Set(DELIVERY_ADMIN_PAGES.map(({ id }) => id));
     expect(DELIVERY_ADMIN_OPERATION_OWNERSHIP.every(
       ({ administrationPageId }) => pageIds.has(administrationPageId),

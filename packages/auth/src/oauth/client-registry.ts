@@ -8,6 +8,7 @@ import type { ClientMetadata } from "oidc-provider";
 import { IsNull, type DataSource, type EntityManager } from "typeorm";
 import type { PublicCursorQuery } from "@reserbase/core";
 
+import { runDatabaseTransaction } from "../database-operation.js";
 import {
   createCredentialProtectionContext,
   protectCredential,
@@ -392,7 +393,7 @@ export function createOAuthClientRegistry(options: Readonly<{
             input.clientId,
             Buffer.from(clientSecret, "utf8"),
           );
-      await options.dataSource.transaction("SERIALIZABLE", async (manager) => {
+      await runDatabaseTransaction(options.dataSource, async (manager) => {
         const now = await databaseTime(manager);
         const repository = manager.getRepository<OAuthClientRow>(
           oauthClientEntityName,
@@ -420,7 +421,7 @@ export function createOAuthClientRegistry(options: Readonly<{
             updatedAt: now,
             revokedAt: null,
         });
-      });
+      }, "SERIALIZABLE");
       return Object.freeze({
         clientId: input.clientId,
         ...(clientSecret === undefined ? {} : { clientSecret }),
@@ -435,8 +436,8 @@ export function createOAuthClientRegistry(options: Readonly<{
       let lastError: unknown;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
-          await options.dataSource.transaction(
-            "SERIALIZABLE",
+          await runDatabaseTransaction(
+            options.dataSource,
             async (manager) => {
               const repository = manager.getRepository<OAuthClientRow>(
                 oauthClientEntityName,
@@ -468,6 +469,7 @@ export function createOAuthClientRegistry(options: Readonly<{
                 revokedAt: null,
               });
             },
+            "SERIALIZABLE",
           );
           return;
         } catch (error) {
@@ -504,7 +506,7 @@ export function createOAuthClientRegistry(options: Readonly<{
     },
 
     async revoke(clientId: string) {
-      return options.dataSource.transaction(async (manager) => {
+      return runDatabaseTransaction(options.dataSource, async (manager) => {
         const now = await databaseTime(manager);
         const result = await manager.getRepository<OAuthClientRow>(
           oauthClientEntityName,

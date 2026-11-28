@@ -1,3 +1,4 @@
+import { runExclusiveOperation } from "@reserbase/core";
 import type { DataSource, EntityManager, QueryRunner } from "typeorm";
 
 import { startInventoryLockMeasurement } from "../diagnostics.js";
@@ -7,7 +8,6 @@ type TransactionIsolation =
   | "REPEATABLE READ"
   | "SERIALIZABLE";
 
-const sqliteTransactionTails = new WeakMap<DataSource, Promise<void>>();
 const sqliteTransactionOwners = new WeakMap<QueryRunner, {
   manager: EntityManager;
   immediate: boolean;
@@ -41,19 +41,7 @@ export function runDatabaseOperation<T>(
     return operation();
   }
 
-  const previous = sqliteTransactionTails.get(dataSource) ?? Promise.resolve();
-  const current = previous.then(operation);
-  const tail = current.then(
-    () => undefined,
-    () => undefined,
-  );
-  sqliteTransactionTails.set(dataSource, tail);
-
-  return current.finally(() => {
-    if (sqliteTransactionTails.get(dataSource) === tail) {
-      sqliteTransactionTails.delete(dataSource);
-    }
-  });
+  return runExclusiveOperation(dataSource, operation);
 }
 
 export function runInTransaction<T>(

@@ -290,6 +290,28 @@ describe("schedule availability", () => {
     })).toEqual([]);
   });
 
+  test.each(["02:00", "02:30"])("clips a spring-forward interval closing at %s", (endTime) => {
+    const schedule = createSchedule({
+      ...weekdayScheduleInput,
+      timeZone: "America/New_York",
+      rules: [{ weekdays: [7], intervals: [{ startTime: "00:00", endTime }] }],
+      setupBufferMinutes: 0,
+      cleanupBufferMinutes: 0,
+    });
+    expect(calculateScheduleAvailability({
+      schedule,
+      startLocalDate: "2026-03-08",
+      endLocalDate: "2026-03-08",
+      durationMinutes: 30,
+      nowInstant: "2026-03-07T00:00:00.000Z",
+    }).map(({ startInstant }) => startInstant)).toEqual([
+      "2026-03-08T05:00:00.000Z",
+      "2026-03-08T05:30:00.000Z",
+      "2026-03-08T06:00:00.000Z",
+      "2026-03-08T06:30:00.000Z",
+    ]);
+  });
+
   test("keeps fall-back candidates within the resolved absolute interval end", () => {
     const schedule = createSchedule({
       ...weekdayScheduleInput,

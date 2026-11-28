@@ -48,8 +48,16 @@ import type { DataSource, EntityManager } from "typeorm";
 
 import { createAuditService } from "../audit/audit-service.js";
 import { createIdempotencyService } from "../idempotency/idempotency-service.js";
+import {
+  projectCalDavBookingInTransaction,
+  rejectRetiredCalDavReplay,
+} from "../caldav/calendar-booking-transaction.js";
 import { projectBookingSeriesCalendar } from "../caldav/calendar-series-projection.js";
-import { appendWaitlistPromotionRequest } from "../waitlist/promotion-outbox.js";
+import { appendRejectedBookingRefund } from "../payments/payment-service.js";
+import {
+  appendBookingInventoryReleaseRequests,
+  appendWaitlistPromotionRequest,
+} from "../waitlist/promotion-outbox.js";
 import {
   createPublicBookingApproveCommand,
   createPublicBookingAssignCommand,
@@ -679,13 +687,22 @@ export function createBookingService(config: Readonly<{
                   key: plan.idempotencyKey as string,
                   requestValue: plan.requestValue,
                 });
-            if (claim?.state === "REPLAY") return claim.outcome;
+            if (claim?.state === "REPLAY") {
+              rejectRetiredCalDavReplay(plan.operation, plan.idempotencyKey);
+              return claim.outcome;
+            }
 
             const repository = createTypeOrmBookingTransitionRepository(
               dataSource,
               manager,
             );
             const booking = await plan.run(repository, manager);
+            if (plan.operation === "booking.create" || plan.operation === "booking.reschedule" || plan.operation === "booking.cancel") {
+              await projectCalDavBookingInTransaction({
+                operation: plan.operation, idempotencyKey: plan.idempotencyKey,
+                bookingId: booking.bookingId, transaction: manager,
+              });
+            }
             if (plan.operation === "booking.cancel" && booking.bookingSeriesId !== null
               && config.calendarBasePath !== undefined) {
               await projectBookingSeriesCalendar({
@@ -734,6 +751,9 @@ export function createBookingService(config: Readonly<{
               jobId: "delivery.booking-domain-event",
               attemptLimit: 8,
             });
+            if (plan.action === "booking.rejected") {
+              await appendRejectedBookingRefund(dataSource, manager, context, booking);
+            }
             const completedOutcome = idempotency === null || claim === null
               ? storedOutcome
               : await idempotency.complete(
@@ -890,9 +910,10 @@ export function createBookingService(config: Readonly<{
 
     rejectPublic(context, suppliedInput) {
       const input = createPublicBookingRejectCommand(suppliedInput);
+      const auditEntryId = randomUUID();
       return mutate(context, {
         action: "booking.rejected",
-        auditEntryId: randomUUID(),
+        auditEntryId,
         bookingId: input.bookingId,
         idempotencyKey: input.idempotencyKey,
         operation: "booking.reject",
@@ -904,10 +925,16 @@ export function createBookingService(config: Readonly<{
             booking,
             resourceIds(booking.allocations),
           );
-          return repository.apply(
+          const rejected = await repository.apply(
             context,
             rejectBooking(booking, await currentInstant(manager)),
           );
+          await appendWaitlistPromotionRequest(dataSource, manager, {
+            booking,
+            releasedQuantity: cancellationReleasedQuantity(booking),
+            sourceEventId: auditEntryId,
+          });
+          return rejected;
         },
       });
     },
@@ -1093,7 +1120,9 @@ export function createBookingService(config: Readonly<{
               preserveResourceTargets: authority === "PARTICIPANT",
             },
           );
-          if (booking.occurrenceId !== changed.occurrenceId) {
+          if (booking.occurrenceId === null) {
+            await appendBookingInventoryReleaseRequests(dataSource, manager, auditEntryId, [booking], [changed]);
+          } else if (booking.occurrenceId !== changed.occurrenceId) {
             await appendWaitlistPromotionRequest(dataSource, manager, {
               booking,
               releasedQuantity: cancellationReleasedQuantity(booking),
@@ -1469,7 +1498,7 @@ export function createBookingService(config: Readonly<{
           startInstant: input.startInstant,
           timeZone: input.timeZone,
         },
-        async run(repository) {
+        async run(repository, manager) {
           const booking = await find(repository, context, input.bookingId);
           const authority = await requireParticipantOrManager(
             repository,
@@ -1477,7 +1506,7 @@ export function createBookingService(config: Readonly<{
             booking,
             resourceIds([...booking.allocations, ...input.allocations]),
           );
-          return repository.apply(
+          const changed = await repository.apply(
             context,
             rescheduleBooking(booking, {
               allocations: input.allocations,
@@ -1492,6 +1521,10 @@ export function createBookingService(config: Readonly<{
               preserveResourceTargets: authority === "PARTICIPANT",
             },
           );
+          if (booking.occurrenceId === null) {
+            await appendBookingInventoryReleaseRequests(dataSource, manager, input.auditEntryId, [booking], [changed]);
+          }
+          return changed;
         },
       });
     },
@@ -1600,17 +1633,23 @@ export function createBookingService(config: Readonly<{
           bookingId: input.bookingId,
           rejectedInstant: input.rejectedInstant,
         },
-        async run(repository) {
+        async run(repository, manager) {
           const booking = await find(repository, context, input.bookingId);
           await repository.requireManagementAuthority(
             context,
             booking,
             resourceIds(booking.allocations),
           );
-          return repository.apply(
+          const rejected = await repository.apply(
             context,
             rejectBooking(booking, input.rejectedInstant),
           );
+          await appendWaitlistPromotionRequest(dataSource, manager, {
+            booking,
+            releasedQuantity: cancellationReleasedQuantity(booking),
+            sourceEventId: input.auditEntryId,
+          });
+          return rejected;
         },
       });
     },

@@ -330,6 +330,8 @@ export function createAuthAdapter(
               ? {}
               : { organizationId: session.organizationId }),
             sessionId: session.sessionId,
+            authenticationMethod: session.source === "PASSWORD" || session.source === "EXTERNAL"
+              ? "interactive" as const : "delegated" as const,
             permissions: await resolvePermissions(
               session.principalId,
               session.organizationId,
@@ -349,6 +351,7 @@ export function createAuthAdapter(
               : { permissionVersion }),
           });
           return {
+            authenticationMethod: "delegated" as const,
             principal: {
               kind: "principal" as const,
               principalId: resolved.principalId,

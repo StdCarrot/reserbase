@@ -1,3 +1,4 @@
+import { runCalDavBookingMutation } from "./calendar-booking-transaction.js";
 import type {
   DavAuthenticationContext,
   DavBookingOperationPort,
@@ -211,20 +212,23 @@ export function createCalDavBookingAdapter(
         resourceSelections: invocation.command.resourceSelections,
         serviceOfferingId: invocation.command.serviceOfferingId,
       });
-      const result = await input.operations["booking.create"]({
-        context,
-        target: {
-          ...(command.resourceSelections.length === 0
-            ? {}
-            : {
-                resourceIds: command.resourceSelections
-                  .filter(({ targetKind }) => targetKind === "RESOURCE")
-                  .map(({ targetId }) => targetId),
-              }),
-          visibleServiceOfferingId: command.serviceOfferingId,
-        },
-        arguments: [command],
-      });
+      const result = await runCalDavBookingMutation(
+        "booking.create", command.idempotencyKey, invocation.project,
+        () => input.operations["booking.create"]({
+          context,
+          target: {
+            ...(command.resourceSelections.length === 0
+              ? {}
+              : {
+                  resourceIds: command.resourceSelections
+                    .filter(({ targetKind }) => targetKind === "RESOURCE")
+                    .map(({ targetId }) => targetId),
+                }),
+            visibleServiceOfferingId: command.serviceOfferingId,
+          },
+          arguments: [command],
+        }),
+      );
       return Object.freeze({ bookingId: bookingId(result.payload) });
     },
 
@@ -245,14 +249,17 @@ export function createCalDavBookingAdapter(
       const resourceIds = command.resourceSelections
         .filter(({ targetKind }) => targetKind === "RESOURCE")
         .map(({ targetId }) => targetId);
-      const result = await input.operations["booking.reschedule"]({
-        context,
-        target: {
-          bookingId: command.bookingId,
-          ...(resourceIds.length === 0 ? {} : { resourceIds }),
-        },
-        arguments: [command],
-      });
+      const result = await runCalDavBookingMutation(
+        "booking.reschedule", command.idempotencyKey, invocation.project,
+        () => input.operations["booking.reschedule"]({
+          context,
+          target: {
+            bookingId: command.bookingId,
+            ...(resourceIds.length === 0 ? {} : { resourceIds }),
+          },
+          arguments: [command],
+        }),
+      );
       return Object.freeze({ bookingId: bookingId(result.payload) });
     },
 
@@ -269,11 +276,14 @@ export function createCalDavBookingAdapter(
         idempotencyKey: invocation.command.idempotencyKey,
         reason: null,
       });
-      await input.operations["booking.cancel"]({
-        context,
-        target: { bookingId: command.bookingId },
-        arguments: [command],
-      });
+      await runCalDavBookingMutation(
+        "booking.cancel", command.idempotencyKey, invocation.project,
+        () => input.operations["booking.cancel"]({
+          context,
+          target: { bookingId: command.bookingId },
+          arguments: [command],
+        }),
+      );
     },
   });
 }

@@ -10,6 +10,7 @@ import {
   createWaitlistPromotionCompleteInput,
   requireCreatedWaitlistTarget,
   requireIdentifier,
+  releaseBookingHold,
   requireOrganizationContext,
   startBooking,
   type ApplicationResult,
@@ -53,7 +54,13 @@ export interface WaitlistPromoteInput {
   readonly waitlistEntryId?: string;
 }
 
+export interface WaitlistAcceptInput {
+  readonly waitlistEntryId: string;
+  readonly idempotencyKey: string;
+}
+
 export interface WaitlistPromotionService {
+  accept(context: TrustedOrganizationContext, input: WaitlistAcceptInput): Promise<ApplicationResult>;
   promote(
     context: TrustedOrganizationContext,
     input: WaitlistPromoteInput,
@@ -74,7 +81,7 @@ function idempotencyKey(value: unknown) {
     || value.trim().length === 0
     || Array.from(value).length > 512
   ) {
-    throw new TypeError("Waitlist promotion requires an idempotency key.");
+    throw new TypeError("Waitlist mutation requires an idempotency key.");
   }
   return value.normalize("NFC").trim();
 }
@@ -197,6 +204,84 @@ function publicPayload(input: Readonly<{
   });
 }
 
+async function reserveCandidate(
+  dataSource: DataSource,
+  manager: EntityManager,
+  context: TrustedOrganizationContext,
+  entry: WaitlistEntry,
+  requestKey: string,
+  prepare: PublicBookingCreationPreparation | undefined,
+) {
+  const target = entry.target;
+  const customerContext = entryContext(context, entry);
+  const source = await createTypeOrmBookingCommandSourceRepository(
+    dataSource,
+    manager,
+  ).load(createOrganizationOperationScope(customerContext), {
+    serviceOfferingId: target.serviceOfferingId,
+    occurrenceId: target.kind === "FIXED_OCCURRENCE"
+      ? target.occurrenceId
+      : null,
+    requestedResourceIds: requestedResourceIds(target),
+  });
+  const selections = resourceSelections(target, source);
+  const command = createPublicBookingCreateCommand({
+    serviceOfferingId: target.serviceOfferingId,
+    requestedTime: target.kind === "FIXED_OCCURRENCE"
+      ? { kind: "FIXED_OCCURRENCE", occurrenceId: target.occurrenceId }
+      : {
+          kind: "ON_DEMAND",
+          startInstant: target.startInstant,
+          endInstant: target.endInstant,
+          timeZone: target.timeZone,
+        },
+    partySize: entry.quantity,
+    participantIds: [],
+    resourceSelections: selections,
+    idempotencyKey: requestKey,
+  });
+  const bookingId = stableId(
+    "waitlist-promotion-booking",
+    context.organizationId,
+    entry.waitlistEntryId,
+  );
+  const extension = await preparePublicBookingExtension({
+    prepare,
+    context: customerContext,
+    manager,
+    offering: source.offering,
+    extensionData: command.extensionData,
+  });
+  const prepared = preparePublicBookingStartInput(
+    customerContext,
+    command,
+    source,
+    bookingId,
+  );
+  const shouldOffer = entry.promotionPolicy === "FIFO_HOLD"
+    || prepared.unmetRequirements.length > 0;
+  const completedAt = source.databaseTime;
+  const offerExpiresAt = shouldOffer
+    ? new Date(
+        new Date(completedAt).getTime()
+        + WAITLIST_PROMOTION_HOLD_MINUTES * 60_000,
+      ).toISOString()
+    : null;
+  const booking = await createTypeOrmBookingTransitionRepository(
+    dataSource,
+    manager,
+  ).apply(customerContext, startBooking({
+    ...prepared,
+    externalIdentifiers: extension?.externalIdentifiers ?? prepared.externalIdentifiers,
+    holdExpiresInstant: offerExpiresAt,
+    metadata: {
+      waitlistEntryId: entry.waitlistEntryId,
+    },
+  }));
+  await extension?.persist(booking.bookingId);
+  return { booking, bookingId, completedAt, offerExpiresAt };
+}
+
 export function createWaitlistPromotionService(config: Readonly<{
   dataSource: DataSource;
   preparePublicCreation?: PublicBookingCreationPreparation;
@@ -210,6 +295,76 @@ export function createWaitlistPromotionService(config: Readonly<{
   }
   const dataSource = config.dataSource;
   return Object.freeze<WaitlistPromotionService>({
+    accept(context, supplied) {
+      const input = Object.freeze({
+        waitlistEntryId: requireIdentifier(supplied.waitlistEntryId),
+        idempotencyKey: idempotencyKey(supplied.idempotencyKey),
+      });
+      return retryInventoryTransaction(() => runTypeOrmBookingTransitionTransaction(
+        dataSource,
+        async (manager) => {
+          const scope = createOrganizationOperationScope(context);
+          const executor = createPublicMutationExecutor({
+            idempotency: createIdempotencyService({
+              store: createTypeOrmIdempotencyRepository(dataSource, manager),
+            }),
+          });
+          return executor.execute(scope, {
+            operationId: "waitlist.accept",
+            idempotencyKey: input.idempotencyKey,
+            requestValue: input,
+            async run() {
+              const waitlist = createTypeOrmWaitlistRepository(dataSource, manager);
+              const entry = await waitlist.findById(context, input.waitlistEntryId);
+              if (entry === null || scope.principal.kind !== "principal"
+                || entry.createdByPrincipalId !== scope.principal.principalId) {
+                throw new StableError("TENANT_RECORD_NOT_FOUND", "The requested record was not found.");
+              }
+              const bookingId = stableId(
+                "waitlist-promotion-booking",
+                context.organizationId,
+                entry.waitlistEntryId,
+              );
+              const bookings = createTypeOrmBookingTransitionRepository(dataSource, manager);
+              const booking = await bookings.findById(context, bookingId);
+              const now = (await readDatabaseTime(manager)).toISOString();
+              if (entry.state !== "OFFERED" || entry.offerExpiresAt === null
+                || booking?.status !== "HOLD" || booking.createdByPrincipalId !== entry.createdByPrincipalId
+                || booking.holdExpiresInstant !== entry.offerExpiresAt || now >= entry.offerExpiresAt
+                || !await waitlist.acceptOffer(context, entry.waitlistEntryId, entry.offerExpiresAt, now)) {
+                throw new StableError("WAITLIST_PROMOTION_CONFLICT", "The waitlist offer is unavailable.");
+              }
+              const accepted = await bookings.apply(context, releaseBookingHold(booking, now));
+              const eventId = stableId("waitlist-accepted", context.organizationId, entry.waitlistEntryId);
+              const payload = {
+                bookingId,
+                bookingStatus: accepted.status,
+                state: "PROMOTED",
+                waitlistEntryId: entry.waitlistEntryId,
+                offerExpiresAt: null,
+              } as const;
+              await createTypeOrmAuditRepository(dataSource, manager).append(context, createAuditAppendInput({
+                auditEntryId: eventId,
+                action: "waitlist.promoted",
+                target: { type: "waitlist-entry", id: entry.waitlistEntryId },
+                changeSummary: payload,
+              }));
+              await createTypeOrmOutboxRepository(dataSource, manager).append({
+                schemaVersion: 1,
+                eventId,
+                eventType: "waitlist.promoted",
+                scope: { kind: "ORGANIZATION", organizationId: context.organizationId },
+                aggregate: { type: "booking", id: bookingId },
+                payload,
+                jobId: "delivery.booking-domain-event",
+                attemptLimit: 8,
+              });
+              return { category: "VALUE", payload };
+            },
+          });
+        },
+      ));
+    },
     promote(context, supplied, releasedSeats) {
       const input = promotionInput(supplied);
       if (releasedSeats !== undefined && (!("target" in input)
@@ -277,179 +432,134 @@ export function createWaitlistPromotionService(config: Readonly<{
                 availableQuantity: capacity,
                 claimId,
               });
-              const claim = "waitlistEntryId" in input
-                ? await waitlist.claimById(context, createWaitlistPromotionClaimByIdInput({
-                    target: requestedTarget,
-                    waitlistEntryId: input.waitlistEntryId,
-                    availableQuantity: capacity,
-                    claimId,
-                  }))
-                : releasedSeats === undefined
-                  ? await waitlist.claimNext(context, claimInput)
-                  : await waitlist.claimNextAfterSeriesRelease(context, claimInput, releasedSeats);
-              if (claim === null) {
-                outcome = "NO_CANDIDATE";
-                return { category: "ACCEPTED" as const, payload: { state: "NO_CANDIDATE" } };
-              }
-              const target = claim.entry.target;
-              const customerContext = entryContext(context, claim.entry);
-              const source = await createTypeOrmBookingCommandSourceRepository(
-                dataSource,
-                manager,
-              ).load(createOrganizationOperationScope(customerContext), {
-                serviceOfferingId: target.serviceOfferingId,
-                occurrenceId: target.kind === "FIXED_OCCURRENCE"
-                  ? target.occurrenceId
-                  : null,
-                requestedResourceIds: requestedResourceIds(target),
-              });
-              const selections = resourceSelections(target, source);
-              const command = createPublicBookingCreateCommand({
-                serviceOfferingId: target.serviceOfferingId,
-                requestedTime: target.kind === "FIXED_OCCURRENCE"
-                  ? { kind: "FIXED_OCCURRENCE", occurrenceId: target.occurrenceId }
-                  : {
-                      kind: "ON_DEMAND",
-                      startInstant: target.startInstant,
-                      endInstant: target.endInstant,
-                      timeZone: target.timeZone,
-                    },
-                partySize: claim.entry.quantity,
-                participantIds: [],
-                resourceSelections: selections,
-                idempotencyKey: input.idempotencyKey,
-              });
-              const bookingId = stableId(
-                "waitlist-promotion-booking",
-                context.organizationId,
-                claim.entry.waitlistEntryId,
-              );
-              const extension = await preparePublicBookingExtension({
-                prepare: config.preparePublicCreation,
-                context: customerContext,
-                manager,
-                offering: source.offering,
-                extensionData: command.extensionData,
-              });
-              const prepared = preparePublicBookingStartInput(
-                customerContext,
-                command,
-                source,
-                bookingId,
-              );
-              const shouldOffer = claim.entry.promotionPolicy === "FIFO_HOLD"
-                || prepared.unmetRequirements.length > 0;
-              const completedAt = source.databaseTime;
-              const offerExpiresAt = shouldOffer
-                ? new Date(
-                    new Date(completedAt).getTime()
-                    + WAITLIST_PROMOTION_HOLD_MINUTES * 60_000,
-                  ).toISOString()
-                : null;
-              const booking = await createTypeOrmBookingTransitionRepository(
-                dataSource,
-                manager,
-              ).apply(customerContext, startBooking({
-                ...prepared,
-                externalIdentifiers: extension?.externalIdentifiers ?? prepared.externalIdentifiers,
-                holdExpiresInstant: offerExpiresAt,
-                metadata: {
-                  waitlistEntryId: claim.entry.waitlistEntryId,
-                },
-              }));
-              await extension?.persist(booking.bookingId);
-              const completedEntry = completeWaitlistPromotion(claim.entry, {
-                completedAt,
-                offerExpiresAt,
-              });
-              if (await waitlist.completePromotion(
-                context,
-                createWaitlistPromotionCompleteInput({
-                  expectedClaimId: claimId,
-                  completedEntry,
-                }),
-              ) === null) {
-                throw new StableError(
-                  "WAITLIST_PROMOTION_CONFLICT",
-                  "The waitlist promotion state changed concurrently.",
-                );
-              }
-              const eventId = stableId(
-                "waitlist-promotion-event",
-                context.organizationId,
-                claim.entry.waitlistEntryId,
-                input.idempotencyKey,
-              );
-              await createTypeOrmAuditRepository(dataSource, manager).append(
-                context,
-                createAuditAppendInput({
-                  auditEntryId: eventId,
-                  action: booking.status === "HOLD"
-                    ? "waitlist.offered"
-                    : "waitlist.promoted",
-                  target: {
-                    type: "waitlist-entry",
-                    id: claim.entry.waitlistEntryId,
-                  },
-                  changeSummary: {
-                    bookingId,
-                    bookingStatus: booking.status,
-                    state: completedEntry.state,
-                  },
-                }),
-              );
-              await createTypeOrmOutboxRepository(dataSource, manager).append({
-                schemaVersion: 1,
-                eventId,
-                eventType: booking.status === "HOLD"
-                  ? "waitlist.offered"
-                  : "waitlist.promoted",
-                scope: {
-                  kind: "ORGANIZATION",
-                  organizationId: context.organizationId,
-                },
-                aggregate: { type: "booking", id: bookingId },
-                payload: publicPayload({
-                  bookingId,
-                  bookingStatus: booking.status,
-                  entry: completedEntry,
-                }),
-                jobId: "delivery.booking-domain-event",
-                attemptLimit: 8,
-              });
-              if (target.kind === "FIXED_OCCURRENCE") {
-                const available = await availableQuantity(
-                  manager,
-                  context.organizationId,
-                  target,
-                );
-                const remainingQuantity = releasedSeats === undefined
-                  ? available
-                  : Math.min(available, releasedSeats - claim.entry.quantity);
-                if (remainingQuantity > 0) {
-                  await appendWaitlistPromotionTargetRequest(
-                    dataSource,
-                    manager,
-                    {
-                      aggregateId: bookingId,
-                      organizationId: context.organizationId,
-                      releasedQuantity: remainingQuantity,
-                      sourceEventId: eventId,
-                      target: releasedSeats === undefined ? target : requestedTarget,
-                      seriesRelease: releasedSeats === undefined ? undefined : true,
-                    },
+              let previousCandidate: WaitlistEntry | undefined;
+              for (;;) {
+                const claim = "waitlistEntryId" in input
+                  ? await waitlist.claimById(context, createWaitlistPromotionClaimByIdInput({
+                      target: requestedTarget,
+                      waitlistEntryId: input.waitlistEntryId,
+                      availableQuantity: capacity,
+                      claimId,
+                    }))
+                  : releasedSeats === undefined
+                    ? await waitlist.claimNext(context, claimInput, previousCandidate)
+                    : await waitlist.claimNextAfterSeriesRelease(context, claimInput, releasedSeats, previousCandidate);
+                if (claim === null) {
+                  outcome = "NO_CANDIDATE";
+                  return { category: "ACCEPTED" as const, payload: { state: "NO_CANDIDATE" } };
+                }
+                const target = claim.entry.target;
+                const result = await manager.transaction(async (candidateManager) => {
+                  return reserveCandidate(dataSource, candidateManager, context, claim.entry,
+                    input.idempotencyKey, config.preparePublicCreation);
+                }).catch(async (error: unknown) => {
+                  if (!await waitlist.recordIneligibleClaim(context, claim.entry.waitlistEntryId, claimId, error)) {
+                    throw error;
+                  }
+                  return null;
+                });
+                if (result === null) {
+                  if ("waitlistEntryId" in input) {
+                    outcome = "NO_CANDIDATE";
+                    return { category: "ACCEPTED" as const, payload: { state: "NO_CANDIDATE" } };
+                  }
+                  previousCandidate = claim.entry;
+                  continue;
+                }
+                const { booking, bookingId, completedAt, offerExpiresAt } = result;
+                const completedEntry = completeWaitlistPromotion(claim.entry, {
+                  completedAt,
+                  offerExpiresAt,
+                });
+                if (await waitlist.completePromotion(
+                  context,
+                  createWaitlistPromotionCompleteInput({
+                    expectedClaimId: claimId,
+                    completedEntry,
+                  }),
+                ) === null) {
+                  throw new StableError(
+                    "WAITLIST_PROMOTION_CONFLICT",
+                    "The waitlist promotion state changed concurrently.",
                   );
                 }
+                const eventId = stableId(
+                  "waitlist-promotion-event",
+                  context.organizationId,
+                  claim.entry.waitlistEntryId,
+                  input.idempotencyKey,
+                );
+                await createTypeOrmAuditRepository(dataSource, manager).append(
+                  context,
+                  createAuditAppendInput({
+                    auditEntryId: eventId,
+                    action: booking.status === "HOLD"
+                      ? "waitlist.offered"
+                      : "waitlist.promoted",
+                    target: {
+                      type: "waitlist-entry",
+                      id: claim.entry.waitlistEntryId,
+                    },
+                    changeSummary: {
+                      bookingId,
+                      bookingStatus: booking.status,
+                      state: completedEntry.state,
+                    },
+                  }),
+                );
+                await createTypeOrmOutboxRepository(dataSource, manager).append({
+                  schemaVersion: 1,
+                  eventId,
+                  eventType: booking.status === "HOLD"
+                    ? "waitlist.offered"
+                    : "waitlist.promoted",
+                  scope: {
+                    kind: "ORGANIZATION",
+                    organizationId: context.organizationId,
+                  },
+                  aggregate: { type: "booking", id: bookingId },
+                  payload: publicPayload({
+                    bookingId,
+                    bookingStatus: booking.status,
+                    entry: completedEntry,
+                  }),
+                  jobId: "delivery.booking-domain-event",
+                  attemptLimit: 8,
+                });
+                if (target.kind === "FIXED_OCCURRENCE") {
+                  const available = await availableQuantity(
+                    manager,
+                    context.organizationId,
+                    target,
+                  );
+                  const remainingQuantity = releasedSeats === undefined
+                    ? available
+                    : Math.min(available, releasedSeats - claim.entry.quantity);
+                  if (remainingQuantity > 0) {
+                    await appendWaitlistPromotionTargetRequest(
+                      dataSource,
+                      manager,
+                      {
+                        aggregateId: bookingId,
+                        organizationId: context.organizationId,
+                        releasedQuantity: remainingQuantity,
+                        sourceEventId: eventId,
+                        target: releasedSeats === undefined ? target : requestedTarget,
+                        seriesRelease: releasedSeats === undefined ? undefined : true,
+                      },
+                    );
+                  }
+                }
+                outcome = booking.status === "HOLD" ? "OFFERED" : "PROMOTED";
+                return {
+                  category: "ACCEPTED" as const,
+                  payload: publicPayload({
+                    bookingId,
+                    bookingStatus: booking.status,
+                    entry: completedEntry,
+                  }),
+                };
               }
-              outcome = booking.status === "HOLD" ? "OFFERED" : "PROMOTED";
-              return {
-                category: "ACCEPTED" as const,
-                payload: publicPayload({
-                  bookingId,
-                  bookingStatus: booking.status,
-                  entry: completedEntry,
-                }),
-              };
             },
           });
           return { executed, outcome };

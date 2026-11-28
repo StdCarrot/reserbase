@@ -8,6 +8,7 @@ import {
   PAYMENT_PROVIDER_JOB_ID,
   WAITLIST_PROMOTION_JOB_ID,
 } from "@reserbase/server";
+import { createTypeOrmTenancyRepositories } from "@reserbase/typeorm";
 import { runAgentBrowserSmoke, type ReleaseScenarioCase, type ReleaseScenarioContext } from "@reserbase/testing";
 
 import { museumOrganizationId, museumScopeNodeId } from "../src/admission.ts";
@@ -156,7 +157,7 @@ async function unlimitedFixed(context: ReleaseScenarioContext) {
   assert.equal(current.body.reservedQuantity, null);
   const invalidWaitlist = await museumRequest(context, "/waitlist", {
     method: "POST",
-    body: { target: waitlistTarget("open-gallery-tour", "UNLIMITED"), quantity: 1, promotionPolicy: "FIFO_HOLD" },
+    body: { target: waitlistTarget("open-gallery-tour", "UNLIMITED"), quantity: 1 },
   });
   assert.equal(invalidWaitlist.status, 400);
   context.record({
@@ -233,13 +234,19 @@ function waitlistTarget(product: string, capacityState: "FINITE" | "UNLIMITED" =
 }
 
 async function promotesWaitlist(context: ReleaseScenarioContext) {
+  const { dataSource, manager } = preparedMuseum(context);
+  await createTypeOrmTenancyRepositories(dataSource).policyAssignments.put(manager, {
+    owner: { organizationId: museumOrganizationId, kind: "OFFERING", ownerId: "scheduled-visit" },
+    policyKey: "waitlist",
+    value: { state: "VALUE", value: "AUTO_CONFIRM" },
+  });
   const first = await order(context, fixedAdmission("scheduled-visit", 2));
   const second = await order(context, fixedAdmission("scheduled-visit", 2), { actor: "companion" });
   assert.equal(first.status, 201);
   assert.equal(second.status, 201);
   const joined = await museumRequest(context, "/waitlist", {
     method: "POST", actor: "companion",
-    body: { target: waitlistTarget("scheduled-visit"), quantity: 2, promotionPolicy: "AUTO_CONFIRM" },
+    body: { target: waitlistTarget("scheduled-visit"), quantity: 2 },
   });
   assert.equal(joined.status, 201, JSON.stringify(joined.body));
   const cancel = (bookingId: string, actor: "visitor" | "companion", origin?: string) => museumRequest(
@@ -364,12 +371,20 @@ async function visitsPaidExhibition(context: ReleaseScenarioContext) {
   });
   assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
   assert.equal(rejected.body.status, "REJECTED");
-  await runMuseumJob(context, BOOKING_DOMAIN_DELIVERY_JOB_ID);
+  const refundIntents = dataSource.getRepository("ReserbaseRefundIntent");
+  assert.deepEqual(await refundIntents.findBy({ paymentIntentId }), []);
   if (!isProtocol) {
+    const requested = await runMuseumJob(context, PAYMENT_PROVIDER_JOB_ID);
+    assert.equal(requested.succeeded, 1, JSON.stringify(requested));
+    const pending = await refundIntents.findBy({ paymentIntentId });
+    assert.deepEqual(pending.map(({ state, amountMinor }) => ({
+      state, amountMinor: Number(amountMinor),
+    })), [{ state: "DISPATCH_PENDING", amountMinor: 800 }]);
     const dispatched = await runMuseumJob(context, PAYMENT_PROVIDER_JOB_ID);
     assert.equal(dispatched.succeeded, 1, JSON.stringify(dispatched));
   }
-  const refunds = await dataSource.getRepository("ReserbaseRefundIntent").findBy({ paymentIntentId });
+  await runMuseumJob(context, BOOKING_DOMAIN_DELIVERY_JOB_ID);
+  const refunds = await refundIntents.findBy({ paymentIntentId });
   assert.deepEqual(refunds.map(({ state }) => state), isProtocol ? [] : ["SUCCEEDED"]);
   const inventory = await occurrence(context, "paid-exhibition");
   assert.equal(inventory.body.reservedQuantity, 0);

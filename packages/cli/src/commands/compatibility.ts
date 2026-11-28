@@ -94,22 +94,29 @@ export async function checkCompatibility(
   );
   const warnsAboutOidc = supported && nodeVersion === process.versions.node
     && process.release.lts === undefined;
-  const packages = await Promise.all(
-    [...dependencies, drivers[config.database.namespace.dialect]].map(async (dependency: VersionRequirement) => {
-      const metadata = await packageVersion(root, dependency.packageName);
-      const installed = versionParts(metadata);
-      const compatible = installed !== undefined
-        && (dependency.version === undefined || (
-          installed[0] === dependency.version[0] && meetsMinimum(installed, dependency.version)
-        ));
-      return Object.freeze({
-        name: dependency.packageName,
-        status: metadata === undefined ? "MISSING" as const
-          : compatible ? "SUPPORTED" as const : "UNSUPPORTED" as const,
-        ...(installed === undefined ? {} : { version: installed.join(".") }),
-      });
-    }),
-  );
+  const checkedDependencies: VersionRequirement[] = [...dependencies, drivers[config.database.namespace.dialect]];
+  const versions = new Map(await Promise.all(checkedDependencies.map(async ({ packageName }) => [
+    packageName, await packageVersion(root, packageName),
+  ] as const)));
+  const cliVersion = versions.get("@reserbase/cli");
+  const expectedVersion = typeof cliVersion === "string" ? cliVersion.replace(/^v/u, "") : undefined;
+  const packages = checkedDependencies.map((dependency) => {
+    const metadata = versions.get(dependency.packageName);
+    const installed = versionParts(metadata);
+    const distributionVersion = typeof metadata === "string" ? metadata.replace(/^v/u, "") : undefined;
+    const compatible = installed !== undefined
+      && (dependency.version === undefined
+        ? expectedVersion === undefined || distributionVersion === expectedVersion
+        : installed[0] === dependency.version[0] && meetsMinimum(installed, dependency.version));
+    return Object.freeze({
+      name: dependency.packageName,
+      status: metadata === undefined ? "MISSING" as const
+        : compatible ? "SUPPORTED" as const : "UNSUPPORTED" as const,
+      ...(installed === undefined ? {} : {
+        version: (dependency.version === undefined ? distributionVersion : undefined) ?? installed.join("."),
+      }),
+    });
+  });
   return Object.freeze({
     ok: supported && packages.every(({ status }) => status === "SUPPORTED"),
     node: Object.freeze({

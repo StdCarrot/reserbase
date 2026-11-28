@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { requireOrganizationContext } from "@reserbase/core";
 import { createReserbaseClient, ReserbaseApiError, type JsonObject } from "@reserbase/sdk";
 import { PAYMENT_PROVIDER_JOB_ID } from "@reserbase/server";
 import {
@@ -12,7 +13,7 @@ import {
   type ReleaseScenarioCase,
   type ReleaseScenarioContext,
 } from "@reserbase/testing";
-import { readDatabaseTime } from "@reserbase/typeorm";
+import { createTypeOrmTenancyRepositories, readDatabaseTime } from "@reserbase/typeorm";
 import type { DataSource } from "typeorm";
 
 import { createCommonContentionFixture } from "../../shared/test/common-contention.js";
@@ -571,6 +572,17 @@ async function idempotency(context: Context) {
     return { payments: payments.map(({ state }) => state), refunds: refunds.map(({ state, amountMinor }) => ({ state, amountMinor })) };
   });
 
+  await observe(context, (dataSource) => createTypeOrmTenancyRepositories(dataSource).policyAssignments.put(
+    requireOrganizationContext({
+      organizationId, principal: { kind: "anonymous" }, permissions: [],
+      requestId: "vehicle-idempotency-waitlist-policy", locale: "en", timeZone: "UTC",
+    }),
+    {
+      owner: { organizationId, kind: "OFFERING", ownerId: offeringId },
+      policyKey: "waitlist",
+      value: { state: "VALUE", value: "MANUAL" },
+    },
+  ));
   const join = async (index: number) => request(context, "/waitlist", {
     expected: 201,
     body: {
@@ -581,10 +593,11 @@ async function idempotency(context: Context) {
         resourcePreferences: combination("bay-a", "technician-a").map(({ targetKind, targetId }) => ({ targetKind, targetId })),
       },
       quantity: 1,
-      promotionPolicy: "MANUAL",
     },
   });
   const [entry, another] = [await join(5), await join(6)];
+  assert.equal(entry.payload.promotionPolicy, "MANUAL");
+  assert.equal(another.payload.promotionPolicy, "MANUAL");
   const promoted = await run("promotion", `/waitlist/${entry.payload.waitlistEntryId}/promote`, {}, 202, {
     path: `/waitlist/${another.payload.waitlistEntryId}/promote`,
   }, "manager");

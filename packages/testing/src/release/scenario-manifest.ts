@@ -31,6 +31,7 @@ export interface ReleaseScenarioContext extends ReleaseScenarioKey {
   readonly env: NodeJS.ProcessEnv;
   readonly interruptionDirectories: readonly string[];
   originProcessId(index: number): number;
+  originOutput(index: number): { readonly stdout: string; readonly stderr: string };
   interruptOrigin(index: number): Promise<void>;
   replaceOrigin(index: number): Promise<void>;
   record(evidence: ReleaseScenarioObservation): void;

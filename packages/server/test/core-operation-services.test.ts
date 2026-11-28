@@ -87,7 +87,7 @@ describe("core operation services", () => {
         splitForward: handler(), editWhole: handler(),
       },
       waitlist: {
-        join: handler(), readOwn: handler(), leave: handler(), listManaged: handler(),
+        join: handler(), readOwn: handler(), leave: handler(), accept: handler(), listManaged: handler(),
         promote: handler(),
       },
       webhookSubscription: {

@@ -25,6 +25,7 @@ import { systemAuditEntryEntityName, type SystemAuditEntryRecord } from "../enti
 import { systemIdempotencyRecordEntityName, type SystemIdempotencyRecordRow } from "../entities/system-idempotency-record.js";
 import { readDatabaseTime } from "./database-time.js";
 import { createTypeOrmAuditRepository } from "./audit-repository.js";
+import { retainCalendarSyncFloor } from "./calendar-repository.js";
 import { createTypeOrmBookingTransitionRepository } from "./booking-transition-repository.js";
 import { createTypeOrmOccurrenceTemplateRepository } from "./occurrence-template-repository.js";
 import { createTypeOrmOutboxRepository } from "./outbox-repository.js";
@@ -127,11 +128,15 @@ async function waitlistPromotionTarget(
       capacityState: target.capacityState,
     };
   }
+  let startInstant = booking.startInstant;
+  let endInstant = booking.endInstant;
   const byTarget = new Map<string, Readonly<{
     targetKind: "RESOURCE" | "RESOURCE_POOL";
     targetId: string;
   }>>();
   for (const allocation of booking.allocations) {
+    if (allocation.allocationStartInstant < startInstant) startInstant = allocation.allocationStartInstant;
+    if (allocation.allocationEndInstant > endInstant) endInstant = allocation.allocationEndInstant;
     byTarget.set(`${allocation.targetKind}\0${allocation.targetId}`, {
       targetKind: allocation.targetKind,
       targetId: allocation.targetId,
@@ -146,8 +151,8 @@ async function waitlistPromotionTarget(
     kind: "ON_DEMAND",
     serviceOfferingId: booking.serviceOfferingId,
     scopeNodeId: booking.scopeNodeId,
-    startInstant: booking.startInstant,
-    endInstant: booking.endInstant,
+    startInstant,
+    endInstant,
     timeZone: booking.timeZone,
     resourcePreferences: preferences,
   });
@@ -186,7 +191,12 @@ async function appendWaitlistPromotionForExpiredHold(
     eventType: WAITLIST_PROMOTION_EVENT_TYPE,
     scope: { kind: "ORGANIZATION", organizationId: booking.organizationId },
     aggregate: { type: "booking", id: booking.bookingId },
-    payload: { releasedQuantity, sourceEventId, target },
+    payload: {
+      releasedQuantity,
+      sourceEventId,
+      ...(booking.occurrenceId !== null && booking.bookingSeriesId !== null ? { seriesRelease: true } : {}),
+      target,
+    },
     jobId: WAITLIST_PROMOTION_JOB_ID,
     attemptLimit: 8,
   });
@@ -472,6 +482,15 @@ export function createTypeOrmMaintenanceJobRepository(
           order: { changedAt: "ASC", organizationId: "ASC", principalId: "ASC", sequence: "ASC" },
           take: batchSize,
         });
+        const floors = new Map<string, CalendarSyncChangeRecord>();
+        for (const row of rows) {
+          const key = JSON.stringify([row.principalId, row.organizationId]);
+          if ((floors.get(key)?.sequence ?? 0) < row.sequence) floors.set(key, row);
+        }
+        for (const key of [...floors.keys()].sort()) {
+          const { organizationId, principalId, sequence } = floors.get(key)!;
+          await retainCalendarSyncFloor(manager, { organizationId, principalId }, sequence);
+        }
         const affected = await deleteRows(manager, calendarSyncChangeEntityName, rows, (row) => ({ organizationId: row.organizationId, principalId: row.principalId, sequence: row.sequence }));
         return result(affected, batchSize);
       });

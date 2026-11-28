@@ -27,6 +27,7 @@ export * from "./authorization/authorization-service.js";
 export * from "./bookings/booking-service.js";
 export * from "./bookings/booking-series-service.js";
 export * from "./caldav/caldav-booking-adapter.js";
+export { projectCalDavBookingInTransaction, type CalDavBookingMutationOperation } from "./caldav/calendar-booking-transaction.js";
 export * from "./config.js";
 export * from "./extensions/extension-definition.js";
 export * from "./extensions/extension-hooks.js";

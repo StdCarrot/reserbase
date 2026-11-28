@@ -1,6 +1,10 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "vitest";
 
-import { assertReleaseCoverage, packageProof, releaseSteps, requireEvidenceKeys } from "../scripts/verify-release.mjs";
+import { assertReleaseCoverage, packageProof, releaseSteps, requireEvidenceKeys, verifyRetainedArchives } from "../scripts/verify-release.mjs";
 
 test("the release plan names every current and historical delivery gate", () => {
   const steps = releaseSteps("/tmp/release-evidence");
@@ -18,9 +22,12 @@ test("accepts exact ordered evidence and rejects missing, duplicate and substitu
 
 test("accepts only complete machine-readable archive and consumer evidence", () => {
   const report = {
-    archives: Array.from({ length: 12 }, (_, index) => ({ package: `test-${index}`, version: "0.0.0", sha256: "a".repeat(64) })),
-    consumer: { migrations: 23, repeat: 0, nextBuild: true, sdkImport: true },
-    bookingDemo: { migrations: 23, repeat: 0, nextBuild: true, bookingFlow: true },
+    archives: ["admin", "auth", "caldav", "cli", "core", "next", "notifications",
+      "payments", "sdk", "server", "testing", "typeorm"].map((name) => ({
+      package: `@reserbase/${name}`, filename: `reserbase-${name}-0.0.0.tgz`, version: "0.0.0", sha256: "a".repeat(64),
+    })),
+    consumer: { migrations: 25, repeat: 0, nextBuild: true, sdkImport: true },
+    bookingDemo: { migrations: 25, repeat: 0, nextBuild: true, bookingFlow: true },
   };
   const output = JSON.stringify(report);
   expect(packageProof(output)).toEqual(report);
@@ -28,4 +35,20 @@ test("accepts only complete machine-readable archive and consumer evidence", () 
   expect(() => packageProof(output.slice(0, -1))).toThrow();
   expect(() => packageProof(JSON.stringify({ ...report, archives: report.archives.slice(1) }))).toThrow(/archive/i);
   expect(() => packageProof(JSON.stringify({ ...report, consumer: { ...report.consumer, repeat: 1 } }))).toThrow(/consumer/i);
+});
+
+test("retained package bytes must match the verified archive", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "reserbase-release-archives-"));
+  try {
+    const filename = "reserbase-test-0.0.0.tgz";
+    const path = join(directory, filename);
+    const sha256 = createHash("sha256").update("verified bytes").digest("hex");
+    const proof = { archives: [{ filename, sha256 }] };
+    await writeFile(path, "verified bytes");
+    await expect(verifyRetainedArchives(directory, proof)).resolves.toBeUndefined();
+    await writeFile(path, "repacked bytes");
+    await expect(verifyRetainedArchives(directory, proof)).rejects.toThrow(/digest changed/i);
+  } finally {
+    await rm(directory, { force: true, recursive: true });
+  }
 });

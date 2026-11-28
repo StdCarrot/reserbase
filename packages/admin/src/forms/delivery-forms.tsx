@@ -180,15 +180,17 @@ function WebhookPathQueryForm(props: Readonly<{
 
 export function WebhookAdministrationForms(props: Readonly<{
   canManage: boolean;
+  availableOperations?: ReadonlySet<string>;
   errorId?: string;
   onQuery?: AdminQuerySubmit;
   onSubmit?: AdminFormSubmit;
   translator?: AdminTranslator;
 }>) {
   const translator = props.translator ?? ENGLISH_ADMIN_TRANSLATOR;
+  const canUse = (operation: string) => props.availableOperations?.has(operation) ?? true;
   return (
     <>
-      {WEBHOOK_QUERY_CONTROL_OPERATION_IDS.map((operationId) => (
+      {WEBHOOK_QUERY_CONTROL_OPERATION_IDS.filter(canUse).map((operationId) => (
         <WebhookPathQueryForm
           key={operationId}
           operationId={operationId}
@@ -204,7 +206,7 @@ export function WebhookAdministrationForms(props: Readonly<{
       ))}
       {props.canManage && (
         <>
-          {WEBHOOK_PATH_CONTROL_FORMS.map((form) => (
+          {WEBHOOK_PATH_CONTROL_FORMS.filter(({ operationId }) => canUse(operationId)).map((form) => (
             <PathMutationForm
               key={form.operationId}
               {...form}

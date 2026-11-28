@@ -4,7 +4,7 @@ The repository uses `0.0.0` as a workspace version. Use the same release version
 
 Use major versions for incompatible public changes, minor versions for compatible additions, and patch versions for compatible fixes. Review REST and generated SDK compatibility, exported package entry points, host configuration, peer ranges, and migration and persisted-data compatibility when selecting a version. An upgrade can need a separate migration even when the public API is compatible. Describe deployment order, required host changes, and rollback limits for affected versions.
 
-Evaluate the release from its exact source. Verify the database matrix, current and minimum runtime, representative apps, browser and protocol behavior, and benchmark inputs and results. Review the archives and use a clean downstream installation to exercise the CLI-generated production host.
+Evaluate the release from its exact source. Verify the database matrix, current and minimum runtime, representative apps, browser and protocol behavior, and benchmark inputs and results. The release gate installs the same package archives into clean downstream hosts on the current runtime and Node.js 22.13.0. SDK verification compares the candidate OpenAPI contract against the retained previous public contract. Update that baseline only after reviewing compatibility and versioning evidence.
 
 ```sh
 pnpm verify:package-contents
@@ -16,4 +16,4 @@ Run these checks from the workspace with its pinned pnpm version and a supported
 
 If verification stops after writing its manifest, keep the evidence directory and use `pnpm verify:release --resume --output "$evidence_parent/evidence"` with the original commit, source digest, and current Node.js version. The runner checks receipts from passed steps and writes new work to a separate attempt directory. Start a new output directory after changing the source or runtime, or if the original output has no manifest.
 
-Inspect the resulting package metadata and archive inclusion before authorizing publication. A successful local check leaves the project unpublished. Publication requires the configured package-registry credentials and release authorization.
+The completed receipt records the archive directory relative to the evidence directory. Inspect those archives and verify their SHA-256 digests against the package receipt before authorizing publication of those files. A repack requires its own digest comparison. Publication requires the configured package-registry credentials and separate release authorization.

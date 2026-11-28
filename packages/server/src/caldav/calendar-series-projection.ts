@@ -100,7 +100,7 @@ function projectCalendar(
       recurrenceId: toLocal(original),
     })];
   });
-  return serializeBookingCalendar({ name: "Bookings", objects: [master, ...exceptions] });
+  return serializeBookingCalendar({ name: "Bookings", objects: [master, ...exceptions], representation: "CALDAV_OBJECT" });
 }
 
 export async function projectBookingSeriesCalendar(input: Readonly<{

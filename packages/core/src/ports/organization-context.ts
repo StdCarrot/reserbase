@@ -1,7 +1,7 @@
 import { StableError } from "../errors.js";
 import { snapshotPlainRecord } from "../internal/plain-data.js";
 import type { AnonymousPrincipal, Principal } from "../principal.js";
-import type { ReserbaseRequestContext } from "../request-context.js";
+import type { ReserbaseRequestContext, ResolvedPermission } from "../request-context.js";
 import { requireIdentifier } from "../tenancy/write-input.js";
 
 const trustedOrganizationContextBrand: unique symbol = Symbol(
@@ -13,6 +13,7 @@ export interface TrustedOrganizationContext {
   readonly organizationId: string;
   readonly principal: Principal | AnonymousPrincipal;
   readonly requestId: string;
+  readonly permissions: readonly ResolvedPermission[];
   readonly [trustedOrganizationContextBrand]: true;
 }
 
@@ -65,6 +66,9 @@ export function requireOrganizationContext(
     enumerable: false,
     value: true,
     writable: false,
+  });
+  Object.defineProperty(context, "permissions", {
+    value: Object.freeze(requestContext.permissions.map(({ permissionId }) => Object.freeze({ permissionId }))),
   });
   trustedOrganizationContexts.add(context);
   return Object.freeze(context) as TrustedOrganizationContext;

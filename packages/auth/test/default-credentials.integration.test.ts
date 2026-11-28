@@ -8,8 +8,11 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import {
   createDatabaseNamespace,
+  createTypeOrmAuthCredentialRepository,
+  runInTransaction,
   createReserbaseDataSourceConfiguration,
 } from "../../typeorm/src/index.js";
+import { runSqliteImmediateTransaction } from "../../typeorm/src/repositories/transaction.js";
 import {
   PASSWORD_HASH_PARAMETERS,
   createAuthAdapter,
@@ -128,6 +131,42 @@ describe("default credentials and sessions", () => {
       await dataSource.destroy();
     }
   });
+
+  test.each([
+    { name: "a TypeORM transaction", runTransaction: runInTransaction },
+    { name: "BEGIN IMMEDIATE", runTransaction: runSqliteImmediateTransaction },
+  ])(
+    "commits standalone revocations after an independent SQLite rollback with $name",
+    async ({ runTransaction }) => {
+      const identity = createDefaultIdentityService({ credentialProtectionKey, dataSource });
+      const credentials = createTypeOrmAuthCredentialRepository(dataSource);
+      const issueSession = () => identity.issueSession({
+        expiresInSeconds: 300, permissionVersion: 1, principalId: "principal-1", source: "PASSWORD",
+      });
+      const first = await issueSession();
+      const second = await issueSession();
+      const entered = Promise.withResolvers<void>();
+      const rollback = Promise.withResolvers<void>();
+      const inventory = runTransaction(dataSource, async () => {
+        entered.resolve();
+        await rollback.promise;
+        throw new Error("Inventory rollback");
+      }).catch((error: unknown) => error);
+      await entered.promise;
+      const revocations = Promise.allSettled([
+        identity.revokeSession({ sessionId: first.sessionId }),
+        credentials.revokeSession(second.sessionId),
+      ]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      rollback.resolve();
+      expect(await inventory).toEqual(new Error("Inventory rollback"));
+      expect(await revocations).toEqual([
+        { status: "fulfilled", value: undefined },
+        { status: "fulfilled", value: true },
+      ]);
+      expect((await identity.listSessions()).every(({ revokedAt }) => revokedAt !== null)).toBe(true);
+    },
+  );
 
   test("uses reviewed Argon2id parameters and never persists a password", async () => {
     expect(PASSWORD_HASH_PARAMETERS).toEqual({

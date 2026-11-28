@@ -18,6 +18,7 @@ import { createReferencePaymentWebhookSecret } from "@reserbase/example-shared/r
 import {
   BOOKING_DOMAIN_DELIVERY_JOB_ID,
   PAYMENT_PROVIDER_CALLBACK_JOB_ID,
+  PAYMENT_PROVIDER_JOB_ID,
 } from "@reserbase/server";
 import {
   runAgentBrowserSmoke,
@@ -555,6 +556,16 @@ async function paymentComposition(ctx: ReleaseScenarioContext) {
   const conflict = expectResponse(await create(ctx, "customer-two", "selected", { selected: true }), 409);
   assert.equal(conflict.code, "INVENTORY_CAPACITY_CONFLICT");
 
+  expectResponse(await salonRequest(ctx, "administrator", "/policies/override", {
+    method: "PUT",
+    key: randomUUID(),
+    body: {
+      ownerKind: "OFFERING",
+      ownerId: offeringId("selected"),
+      policyKey: "waitlist",
+      value: { state: "VALUE", value: "MANUAL" },
+    },
+  }), 200);
   const waitlisted = expectResponse(await salonRequest(ctx, "customer-two", "/waitlist", {
     method: "POST", key: randomUUID(),
     body: {
@@ -563,7 +574,6 @@ async function paymentComposition(ctx: ReleaseScenarioContext) {
         resourcePreferences: [{ targetKind: "RESOURCE", targetId: eligibleStylistId }],
       },
       quantity: 1,
-      promotionPolicy: "MANUAL",
     },
   }), 201);
   const waitId = waitlisted.waitlistEntryId;
@@ -600,10 +610,15 @@ async function paymentComposition(ctx: ReleaseScenarioContext) {
   }), 200);
   const rejected = await booking(ctx, bookingId);
   assert.equal(rejected.status, "REJECTED");
-  await runDelivery(ctx, BOOKING_DOMAIN_DELIVERY_JOB_ID);
-  const refunds = await db.getRepository("ReserbaseRefundIntent").findBy({ organizationId, paymentIntentId });
+  const refundIntents = db.getRepository("ReserbaseRefundIntent");
+  assert.deepEqual(await refundIntents.findBy({ organizationId, paymentIntentId }), []);
+  const request = await runDelivery(ctx, PAYMENT_PROVIDER_JOB_ID);
+  assert(request.succeeded > 0, JSON.stringify(request));
+  const refunds = await refundIntents.findBy({ organizationId, paymentIntentId });
   assert.equal(refunds.length, 1);
+  assert.equal(refunds[0]!.state, "DISPATCH_PENDING");
   assert.equal(Number(refunds[0]!.amountMinor), 5_000);
+  await runDelivery(ctx, BOOKING_DOMAIN_DELIVERY_JOB_ID);
   await providerCallback(ctx, {
     ...firstEvent, eventId: randomUUID(), intentKind: "REFUND", kind: "FAILED",
     providerReference: "salon-refund-reference", reserbaseIntentId: refunds[0]!.refundIntentId,

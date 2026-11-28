@@ -1,3 +1,5 @@
+import { createCalendarSyncStateMigration } from "./calendar-sync-state.js";
+import { createOutboxOriginalDelayMigration } from "./outbox-original-delay.js";
 import { createOfferingInvitationsMigration } from "./offering-invitations.js";
 import {
   validateDatabaseNamespace,
@@ -144,6 +146,8 @@ export function createReserbaseMigrations(
   migrations.push(
     createParticipantCapacityMigration(validatedNamespace),
     createOfferingInvitationsMigration(validatedNamespace),
+    createOutboxOriginalDelayMigration(validatedNamespace),
+    createCalendarSyncStateMigration(validatedNamespace),
   );
   Object.freeze(migrations);
   return migrations;

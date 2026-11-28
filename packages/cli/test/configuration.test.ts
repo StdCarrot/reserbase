@@ -132,6 +132,17 @@ test("rejects a host missing the administration package imported by generated ro
   })).resolves.toMatchObject({ ok: false, missingEnvironment: [], compatibility: expected });
 });
 
+test("rejects mismatched installed Reserbase package versions", async () => {
+  const root = await fixture();
+  await writeFile(join(root, "node_modules", "@reserbase", "server", "package.json"), JSON.stringify({
+    name: "@reserbase/server", version: "0.1.0",
+  }));
+  await expect(compatibility(root)).resolves.toMatchObject({
+    ok: false,
+    packages: expect.arrayContaining([{ name: "@reserbase/server", version: "0.1.0", status: "UNSUPPORTED" }]),
+  });
+});
+
 test("reports the default OIDC provider's LTS requirement independently of Node compatibility", async () => {
   const root = await fixture();
   const warnings = process.release.lts === undefined ? ["OIDC_PROVIDER_NON_LTS"] : [];

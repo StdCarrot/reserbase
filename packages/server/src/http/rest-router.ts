@@ -215,6 +215,7 @@ function errorResponse(
   requestId: string,
   origin?: string,
   rateLimit?: RateLimitResult,
+  head = false,
 ) {
   const mapped = apiErrorFromUnknown(error, requestId);
   recordDiagnosticError(mapped.body.code);
@@ -222,7 +223,10 @@ function errorResponse(
   for (const [key, value] of Object.entries(mapped.headers ?? {})) {
     headers.set(key, value);
   }
-  return jsonResponse(mapped.body, mapped.status, headers);
+  headers.set("content-type", "application/json; charset=utf-8");
+  return head
+    ? new Response(null, { status: mapped.status, headers })
+    : jsonResponse(mapped.body, mapped.status, headers);
 }
 
 function successResponse(
@@ -251,6 +255,9 @@ function successResponse(
         : 204;
   const headers = commonHeaders(requestId, origin, rateLimit);
   if (idempotencyKey !== undefined) headers.set("idempotency-key", idempotencyKey);
+  if (request.method === "HEAD" && status !== 204) {
+    headers.set("content-type", "application/json; charset=utf-8");
+  }
   if (request.method === "HEAD" || status === 204) {
     return new Response(null, { status, headers });
   }
@@ -351,13 +358,15 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
           ...methodsFor(pathMatches),
           ...extensionMethodsFor(extensionMatches),
         ]);
-        const isHead = request.method === "HEAD" && allowedMethods.includes("GET");
+        const supportsHead = allowedMethods.includes("GET");
+        const isHead = request.method === "HEAD" && supportsHead;
+        const allow = [...allowedMethods, ...(supportsHead ? ["HEAD"] : []), "OPTIONS"].join(", ");
         if (request.method === "OPTIONS") {
           const headers = commonHeaders(requestId, origin);
-          headers.set("allow", [...allowedMethods, "OPTIONS"].join(", "));
+          headers.set("allow", allow);
           headers.set(
             "access-control-allow-methods",
-            [...allowedMethods, "OPTIONS"].join(", "),
+            allow,
           );
           headers.set(
             "access-control-allow-headers",
@@ -371,7 +380,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
             "METHOD_NOT_ALLOWED",
             "The request method is not supported for this endpoint.",
             405,
-            { headers: { allow: [...allowedMethods, "OPTIONS"].join(", ") } },
+            { headers: { allow: allow } },
           );
         }
         const selected = pathMatches.find(({ route }) => (
@@ -385,7 +394,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
             "METHOD_NOT_ALLOWED",
             "The request method is not supported for this endpoint.",
             405,
-            { headers: { allow: [...allowedMethods, "OPTIONS"].join(", ") } },
+            { headers: { allow: allow } },
           );
         }
         if (selectedExtension !== undefined) {
@@ -490,7 +499,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
           idempotencyKey,
         );
       } catch (error) {
-        return errorResponse(error, requestId, origin, rateLimit);
+        return errorResponse(error, requestId, origin, rateLimit, request.method === "HEAD");
       }
     },
   });
