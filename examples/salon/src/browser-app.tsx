@@ -9,11 +9,17 @@ import {
 } from "./catalog.js";
 
 type CustomerMode = SalonMode;
-type BookingState = {
-  bookingId: string;
-  status: string;
-  allocations: readonly { targetId: string }[];
-};
+type BookingReceipt = Readonly<{ bookingId: string; status: string }>;
+type BookingState = BookingReceipt & { allocations?: readonly { targetId: string }[] };
+
+function bookingReceipt(value: unknown): BookingReceipt {
+  if (typeof value !== "object" || value === null
+    || !("bookingId" in value) || typeof value.bookingId !== "string"
+    || !("status" in value) || typeof value.status !== "string") {
+    throw new TypeError("The booking receipt is invalid.");
+  }
+  return { bookingId: value.bookingId, status: value.status };
+}
 
 function client() {
   const csrf = document.cookie
@@ -37,13 +43,16 @@ export function SalonBrowserApp({
   const [localDate, setLocalDate] = useState(salonDate);
   const availabilityGeneration = useRef(0);
   const bookingAttempts = useRef(new Map<string, string>());
+  const bookingReadGeneration = useRef(0);
   const [starts, setStarts] = useState<readonly string[]>([]);
   const [start, setStart] = useState("");
   const [booking, setBooking] = useState<BookingState | null>(null);
+  const [detailsUnavailable, setDetailsUnavailable] = useState(false);
   const [lookupId, setLookupId] = useState("");
   const [errorCode, setErrorCode] = useState("");
   const [userLocale, setUserLocale] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<"availability" | "action">();
+  const busy = pending !== undefined;
   const [paymentIntentId, setPaymentIntentId] = useState("");
   const [managementStatus, setManagementStatus] = useState("");
   const translator = createAdminTranslator({
@@ -51,15 +60,15 @@ export function SalonBrowserApp({
     ...(organizationDefaultLocale === undefined ? {} : { organizationDefaultLocale }),
   });
 
-  async function run(action: () => Promise<void>) {
-    setBusy(true);
+  async function run(action: () => Promise<void>, kind: "availability" | "action" = "action") {
+    setPending(kind);
     setErrorCode("");
     try {
       await action();
     } catch (error) {
       setErrorCode(error instanceof ReserbaseApiError ? error.code : "UNEXPECTED_ERROR");
     } finally {
-      setBusy(false);
+      setPending(undefined);
     }
   }
 
@@ -81,19 +90,28 @@ export function SalonBrowserApp({
     setStart(values[0] ?? "");
   }
 
-  async function readBooking(bookingId: string) {
-    const state = await client().bookingRead({
-      organizationId,
-      path: { bookingId },
-    }) as unknown as BookingState;
-    setBooking(state);
+  async function readBooking(bookingId: string, committed = false) {
+    const generation = ++bookingReadGeneration.current;
+    try {
+      const state = await client().bookingRead({
+        organizationId,
+        path: { bookingId },
+      }) as unknown as BookingState;
+      if (generation !== bookingReadGeneration.current) return;
+      setBooking(state);
+      setDetailsUnavailable(false);
+    } catch (error) {
+      if (generation !== bookingReadGeneration.current) return;
+      if (!committed) throw error;
+      setDetailsUnavailable(true);
+    }
   }
 
   async function book() {
     const intent = JSON.stringify([mode, start]);
     const idempotencyKey = bookingAttempts.current.get(intent) ?? crypto.randomUUID();
     bookingAttempts.current.set(intent, idempotencyKey);
-    const result = await client().bookingCreate({
+    const result = bookingReceipt(await client().bookingCreate({
       organizationId,
       idempotencyKey,
       body: {
@@ -108,11 +126,13 @@ export function SalonBrowserApp({
         partySize: 1,
         resourceSelections: mode === "selected" ? selection(mode) : [],
       },
-    }) as unknown as BookingState;
+    }));
     bookingAttempts.current.delete(intent);
     setBooking(result);
     setManagementStatus("");
     setPaymentIntentId("");
+    setDetailsUnavailable(false);
+    await readBooking(result.bookingId, true);
   }
 
   async function manage(action: "approve" | "assign") {
@@ -170,8 +190,9 @@ export function SalonBrowserApp({
         }}>
           <label>
             Stylist preference
-            <select data-control="mode" value={mode} onChange={(event) => {
+            <select data-control="mode" value={mode} disabled={pending === "action"} onChange={(event) => {
               availabilityGeneration.current += 1;
+              bookingReadGeneration.current += 1;
               setMode(event.target.value as CustomerMode);
               setStarts([]);
               setStart("");
@@ -198,7 +219,7 @@ export function SalonBrowserApp({
               }}
             />
           </label>
-          <button data-action="check" disabled={busy} type="button" onClick={() => void run(readAvailability)}>
+          <button data-action="check" disabled={busy} type="button" onClick={() => void run(readAvailability, "availability")}>
             Check availability
           </button>
           <label>
@@ -231,8 +252,13 @@ export function SalonBrowserApp({
           <h2>Booking</h2>
           <p>{booking.bookingId}</p>
           <p data-result="booking" data-booking-id={booking.bookingId}>
-            {booking.status} · {booking.allocations.map(({ targetId }) => targetId).join(", ") || "Unassigned"}
+            {booking.status}{booking.allocations === undefined
+              ? ""
+              : ` · ${booking.allocations.map(({ targetId }) => targetId).join(", ") || "Unassigned"}`}
           </p>
+          {booking.allocations === undefined && (
+            <p role="status">{detailsUnavailable ? "Booking saved. Details could not be loaded." : "Loading booking details"}</p>
+          )}
           {managementStatus === "" ? null : (
             <p role="status">Booking action recorded: {managementStatus}</p>
           )}

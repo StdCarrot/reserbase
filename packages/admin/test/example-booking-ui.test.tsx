@@ -40,16 +40,29 @@ async function click(label: string) {
   await act(async () => button.click());
 }
 
-test("Salon retries an ambiguous create with the same key and displays the returned booking without a read", async () => {
+test("Salon retries an ambiguous create with the same key and keeps the receipt through a failed details read", async () => {
   const keys: (string | null)[] = [];
+  let finishDetails!: (response: Response) => void;
+  let reads = 0;
   const fetch = vi.fn(async (request: Request) => {
-    if (request.method === "GET") return Response.json([slot]);
+    if (request.method === "GET") {
+      if (new URL(request.url).pathname.endsWith("/availability")) return Response.json([slot]);
+      if (++reads === 1) return new Promise<Response>((resolve) => { finishDetails = resolve; });
+      return Response.json({
+        bookingId: "created-salon-booking",
+        status: "CONFIRMED",
+        allocations: [{ targetId: "stylist-eligible" }],
+      });
+    }
     keys.push(request.headers.get("idempotency-key"));
     if (keys.length === 1) throw new TypeError("Connection closed");
     return Response.json({
       bookingId: "created-salon-booking",
       status: "CONFIRMED",
-      allocations: [{ targetId: "stylist-eligible" }],
+      allocationIds: ["salon-allocation-id"],
+      startInstant: slot.startInstant,
+      endInstant: slot.endInstant,
+      partySize: 1,
     });
   });
   vi.stubGlobal("fetch", fetch);
@@ -60,8 +73,21 @@ test("Salon retries an ambiguous create with the same key and displays the retur
   await click("Book appointment");
   expect(keys[0]).toBeTruthy();
   expect(keys).toEqual([keys[0], keys[0]]);
-  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledTimes(4);
   expect(container.textContent).toContain("created-salon-booking");
+  expect(container.textContent).toContain("CONFIRMED");
+  expect(container.textContent).toContain("Loading booking details");
+  await act(async () => finishDetails(Response.json({
+    code: "SERVICE_UNAVAILABLE",
+    message: "Temporary failure",
+    requestId: "request-details",
+  }, { status: 503 })));
+  expect(container.textContent).toContain("Booking saved. Details could not be loaded.");
+  expect(container.textContent).toContain("created-salon-booking");
+  await click("Refresh booking");
+  expect(container.textContent).toContain("CONFIRMED · stylist-eligible");
+  expect(container.textContent).not.toContain("Details could not be loaded");
+  expect(keys).toHaveLength(2);
 });
 
 test.each([
