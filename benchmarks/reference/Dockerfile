@@ -1,4 +1,4 @@
-FROM node:22.13.0-bookworm
+FROM node:22.24.0-bookworm
 WORKDIR /workspace
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY . .
