@@ -15,6 +15,7 @@ import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
   createTypeOrmTenancyRepositories,
+  createTypeOrmMaintenanceJobRepository,
 } from "@reserbase/typeorm";
 import { NextRequest, type NextFetchEvent } from "next/server.js";
 import { DataSource } from "typeorm";
@@ -1038,6 +1039,21 @@ describe("production Next.js server", () => {
         expect(read.status).toBe(200);
         expect(await read.text()).toBe(replacement);
 
+        const reportSync = (token = "") => fetch(`${production.origin}${collectionPath}`, {
+          method: "REPORT",
+          headers: { authorization, "content-type": "application/xml" },
+          body: '<D:sync-collection xmlns:D="DAV:">'
+            + `<D:sync-token>${token}</D:sync-token>`
+            + "<D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>",
+          signal: AbortSignal.timeout(10_000),
+        });
+        const initial = await reportSync();
+        const initialBody = await initial.text();
+        expect(initial.status).toBe(207);
+        expect(initialBody).toContain(objectPath);
+        const beforeDeleteToken = /<D:sync-token>([^<]+)<\/D:sync-token>/u.exec(initialBody)?.[1];
+        if (beforeDeleteToken === undefined) throw new Error("Missing pre-delete sync token.");
+
         const deleted = await fetch(`${production.origin}${objectPath}`, {
           method: "DELETE",
           headers: {
@@ -1052,20 +1068,45 @@ describe("production Next.js server", () => {
           signal: AbortSignal.timeout(10_000),
         })).status).toBe(404);
 
-        const sync = await fetch(`${production.origin}${collectionPath}`, {
-          method: "REPORT",
-          headers: {
-            authorization,
-            "content-type": "application/xml",
-          },
-          body: '<D:sync-collection xmlns:D="DAV:"><D:sync-token/>'
-            + "<D:prop><D:getetag/></D:prop></D:sync-collection>",
-          signal: AbortSignal.timeout(10_000),
-        });
-        const syncBody = await sync.text();
-        expect(sync.status).toBe(207);
-        expect(syncBody).toContain(objectPath);
-        expect(syncBody).toContain("HTTP/1.1 404 Not Found");
+        const delta = await reportSync(beforeDeleteToken);
+        const deltaBody = await delta.text();
+        expect(delta.status).toBe(207);
+        expect(deltaBody).toContain(objectPath);
+        expect(deltaBody).toContain("HTTP/1.1 404 Not Found");
+        const currentToken = /<D:sync-token>([^<]+)<\/D:sync-token>/u.exec(deltaBody)?.[1];
+        if (currentToken === undefined) throw new Error("Missing post-delete sync token.");
+        expect(currentToken).not.toBe(beforeDeleteToken);
+
+        const fresh = await reportSync();
+        const freshBody = await fresh.text();
+        expect(fresh.status).toBe(207);
+        expect(freshBody).not.toContain(objectPath);
+        expect(freshBody).toContain(`<D:sync-token>${currentToken}</D:sync-token>`);
+
+        const maintenanceDataSource = stage4DataSource(databasePath);
+        await maintenanceDataSource.initialize();
+        try {
+          const history = maintenanceDataSource.getRepository("ReserbaseCalendarSyncChange");
+          const tombstone = { organizationId: credentials.organizationId, href: objectPath, deleted: true };
+          const aged = await history.update(tombstone, { changedAt: new Date("2000-01-01T00:00:00Z") });
+          expect(aged.affected).toBe(1);
+          const maintenance = createTypeOrmMaintenanceJobRepository(maintenanceDataSource, {
+            actorPrincipalId: credentials.principalId,
+          });
+          await expect(maintenance.deleteCalendarTombstones({ batchSize: 10, retentionSeconds: 86_400 }))
+            .resolves.toMatchObject({ affected: 1 });
+        } finally {
+          await maintenanceDataSource.destroy();
+        }
+
+        const expired = await reportSync(beforeDeleteToken);
+        expect(expired.status).toBe(403);
+        expect(await expired.text()).toContain("<D:valid-sync-token/>");
+        const current = await reportSync(currentToken);
+        const currentBody = await current.text();
+        expect(current.status).toBe(207);
+        expect(currentBody).not.toContain(objectPath);
+        expect(currentBody).toContain(`<D:sync-token>${currentToken}</D:sync-token>`);
       });
       expectNoRawSecretExposure(production.output.value, issuedRawSecrets);
 
@@ -1095,13 +1136,11 @@ describe("production Next.js server", () => {
           ]);
         await expect(inspection.getRepository("ReserbaseCalendarObject").count())
           .resolves.toBe(0);
-        await expect(inspection.getRepository("ReserbaseCalendarSyncChange").find())
-          .resolves.toEqual(expect.arrayContaining([
-            expect.objectContaining({
-              deleted: true,
-              href: objectPath,
-            }),
-          ]));
+        await expect(inspection.getRepository("ReserbaseCalendarSyncChange").countBy({
+          organizationId: credentials.organizationId,
+          href: objectPath,
+          deleted: true,
+        })).resolves.toBe(0);
       } finally {
         await inspection.destroy();
       }
