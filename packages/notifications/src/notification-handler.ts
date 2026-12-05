@@ -1,16 +1,25 @@
 import {
   createNotificationSafeFailureMetadata,
+  EMPTY_NOTIFICATION_SNAPSHOT,
+  notificationTemplateFields,
   requireCreatedNotificationAudiencePlan,
   type NotificationAudienceResolver,
   type NotificationAudienceEvent,
+  type NotificationAudienceRecipient,
   type NotificationDelivery,
   type NotificationDeliveryIdentity,
   type NotificationDeliveryPlanInput,
   type NotificationDeliveryStore,
+  type NotificationTemplate,
   type NotificationTemplateStore,
   type OutboxClaimedRecord,
 } from "@reserbase/core";
 
+import {
+  dispatchDestinationBatches,
+  withDestinationDeadline,
+  type DeliveryHandlerOptions,
+} from "./delivery-batches.js";
 import { createNotificationDeliveryIdentity } from "./delivery-identity.js";
 import { selectNotificationEvent } from "./events/notification-event.js";
 import { renderNotificationTemplate } from "./templates/render-template.js";
@@ -31,7 +40,7 @@ export interface NotificationHandlerResult {
 export interface NotificationHandler {
   handle(
     record: OutboxClaimedRecord,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: DeliveryHandlerOptions,
   ): Promise<NotificationHandlerResult>;
 }
 
@@ -60,6 +69,56 @@ function sameRendered(
     && left.html === right.html;
 }
 
+const invalidTemplateOutcome = Object.freeze({
+  rendered: EMPTY_NOTIFICATION_SNAPSHOT,
+  renderFailure: true as const,
+});
+const bundledTemplates: NotificationTemplateStore = { async findActive() { return null; } };
+
+async function prepareRecipientContent(
+  event: NotificationAudienceEvent,
+  recipient: NotificationAudienceRecipient,
+  store: NotificationTemplateStore,
+) {
+  const selection = {
+    event,
+    userLocale: recipient.userLocale,
+    organizationLocale: recipient.organizationLocale,
+    store,
+  };
+  try {
+    const template = await resolveNotificationTemplate(selection);
+    return { template, outcome: renderRecipient(template, event, recipient.values) };
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    const template = await resolveNotificationTemplate({ ...selection, store: bundledTemplates });
+    return { template, outcome: invalidTemplateOutcome };
+  }
+}
+
+function renderRecipient(
+  template: NotificationTemplate,
+  event: NotificationAudienceEvent,
+  supplied: Readonly<Record<string, string>>,
+) {
+  const values = {
+    aggregateId: event.aggregateId,
+    ...(event.aggregateType === "booking" ? { bookingId: event.aggregateId } : {}),
+    ...supplied,
+  };
+  try {
+    const fields = notificationTemplateFields(template);
+    return {
+      rendered: renderNotificationTemplate(template, Object.fromEntries(
+        Object.entries(values).filter(([field]) => fields.has(field)),
+      )),
+    };
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return invalidTemplateOutcome;
+  }
+}
+
 function assertDeliveryBoundary(
   delivery: NotificationDelivery,
   planned: NotificationDeliveryPlanInput["deliveries"][number],
@@ -80,6 +139,8 @@ function assertDeliveryBoundary(
     || delivery.templateRevision !== planned.templateRevision
     || delivery.messageId !== planned.messageId
     || !sameRendered(delivery.rendered, planned.rendered)
+    || ("renderFailure" in planned && planned.renderFailure === true
+      && delivery.failureCode !== "SMTP_TEMPLATE_INVALID")
     || !["PENDING", "DELIVERED"].includes(delivery.state)
     || !Number.isSafeInteger(delivery.attemptCount)
     || delivery.attemptCount < 0
@@ -117,6 +178,10 @@ function validatePreparedPlan(
   return planned.map((entry) => accepted.get(entry.deliveryId)!);
 }
 
+function isRedacted(delivery: NotificationDelivery) {
+  return typeof delivery.redactedAt === "string" && delivery.address === "" && sameRendered(delivery.rendered, EMPTY_NOTIFICATION_SNAPSHOT);
+}
+
 function assertStoredDelivery(
   delivery: NotificationDelivery,
   event: NotificationAudienceEvent,
@@ -124,7 +189,11 @@ function assertStoredDelivery(
   if (typeof delivery !== "object" || delivery === null) {
     throw new TypeError("Notification delivery store returned an invalid prepared plan.");
   }
-  const expectedIdentity = createNotificationDeliveryIdentity({
+  const redacted = isRedacted(delivery);
+  const expectedIdentity = redacted ? {
+    deliveryId: delivery.deliveryId,
+    messageId: `<${delivery.deliveryId}@delivery.reserbase.invalid>`,
+  } : createNotificationDeliveryIdentity({
     eventId: event.eventId,
     channel: "SMTP",
     stableRecipientId: delivery.stableRecipientId,
@@ -133,6 +202,7 @@ function assertStoredDelivery(
     delivery.organizationId !== event.organizationId
     || delivery.eventId !== event.eventId
     || delivery.channel !== "SMTP"
+    || !/^[a-f0-9]{64}$/u.test(delivery.deliveryId)
     || delivery.deliveryId !== expectedIdentity.deliveryId
     || delivery.messageId !== expectedIdentity.messageId
     || delivery.templateEventType !== event.eventType
@@ -228,7 +298,7 @@ export function createNotificationHandler(
   return Object.freeze({
     async handle(
       record: OutboxClaimedRecord,
-      options?: Readonly<{ signal?: AbortSignal }>,
+      options?: DeliveryHandlerOptions,
     ) {
       const event = selectNotificationEvent(record);
       if (event === null) return emptyResult();
@@ -243,13 +313,7 @@ export function createNotificationHandler(
             event,
           );
           const planned = await Promise.all(audience.recipients.map(async (recipient) => {
-            const template = await resolveNotificationTemplate({
-              event,
-              userLocale: recipient.userLocale,
-              organizationLocale: recipient.organizationLocale,
-              store: config.templateStore,
-            });
-            const rendered = renderNotificationTemplate(template, recipient.values);
+            const { template, outcome } = await prepareRecipientContent(event, recipient, config.templateStore);
             const deliveryIdentity = createNotificationDeliveryIdentity({
               eventId: event.eventId,
               channel: "SMTP",
@@ -267,7 +331,7 @@ export function createNotificationHandler(
               templateEventType: template.eventType,
               templateLocale: template.locale,
               templateRevision: template.revision,
-              rendered,
+              ...outcome,
             });
           }));
           return validatePreparedPlan(
@@ -283,22 +347,23 @@ export function createNotificationHandler(
       let delivered = 0;
       let skipped = 0;
       let failed: SmtpTransportError | undefined;
-      for (const stored of prepared) {
-        if (stored.state === "DELIVERED") {
+      const ordered = [...prepared].sort((left, right) => left.attemptCount - right.attemptCount);
+      await dispatchDestinationBatches(ordered, options, async (stored, deadlineAt) => {
+        if (stored.state === "DELIVERED" || stored.failureCode === "SMTP_TEMPLATE_INVALID" || isRedacted(stored)) {
           skipped += 1;
-          continue;
+          return;
         }
         if (options?.signal?.aborted === true) {
           throw new SmtpTransportError("SMTP_ABORTED");
         }
         const deliveryIdentity = identity(stored);
-        const begun = assertDeliveryBoundary(
-          await config.deliveryStore.beginAttempt(deliveryIdentity),
-          stored,
-        );
-        if (begun.state === "DELIVERED") {
+        const candidate = await config.deliveryStore.beginAttempt(deliveryIdentity);
+        const begun = candidate.address === ""
+          ? assertStoredDelivery(candidate, event)
+          : assertDeliveryBoundary(candidate, stored);
+        if (begun.state === "DELIVERED" || isRedacted(begun)) {
           skipped += 1;
-          continue;
+          return;
         }
         const message: SmtpMessage = Object.freeze({
           deliveryId: begun.deliveryId,
@@ -309,9 +374,12 @@ export function createNotificationHandler(
           html: begun.rendered.html,
         });
         try {
-          const result = await config.transport.send(message, {
-            signal: options?.signal,
-          });
+          const result = await withDestinationDeadline(
+            deadlineAt,
+            options?.signal,
+            (aborted) => new SmtpTransportError(aborted ? "SMTP_ABORTED" : "SMTP_TIMEOUT"),
+            (signal) => config.transport.send(message, { signal }),
+          );
           if (
             typeof result !== "object"
             || result === null
@@ -323,7 +391,7 @@ export function createNotificationHandler(
           const safe = transportFailure(error);
           await config.deliveryStore.markFailed(deliveryIdentity, safe.failure);
           failed ??= safe.error;
-          continue;
+          return;
         }
         const completed = assertDeliveryBoundary(
           await config.deliveryStore.markDelivered(deliveryIdentity),
@@ -333,7 +401,8 @@ export function createNotificationHandler(
           throw new TypeError("Notification delivery store did not mark delivery complete.");
         }
         delivered += 1;
-      }
+      });
+      if (options?.signal?.aborted === true) throw new SmtpTransportError("SMTP_ABORTED");
       if (failed !== undefined) throw failed;
       return Object.freeze({
         selected: true,

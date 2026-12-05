@@ -68,9 +68,14 @@ describe("booking domain delivery composition", () => {
     expect(calls).toEqual(["smtp", "webhook"]);
   });
 
-  test("stops after a failed effect so outbox retry can recover independently", async () => {
+  test("continues sibling effects and avoids repeating successful effects on retry", async () => {
     const later = vi.fn(async () => undefined);
+    const completed = new Set<string>();
     const handler = createBookingDomainDeliveryHandler({
+      progress: {
+        async listCompleted() { return [...completed]; },
+        async complete(_event, effectId) { completed.add(effectId); },
+      },
       effects: [
         {
           effectId: "notifications.smtp",
@@ -83,7 +88,12 @@ describe("booking domain delivery composition", () => {
       deadlineAt: "2026-07-29T00:00:30.000Z",
       signal: new AbortController().signal,
     })).rejects.toThrow("safe simulated failure");
-    expect(later).not.toHaveBeenCalled();
+    expect(later).toHaveBeenCalledOnce();
+    await expect(handler.run(event(), {
+      deadlineAt: "2026-07-29T00:00:30.000Z",
+      signal: new AbortController().signal,
+    })).rejects.toThrow("safe simulated failure");
+    expect(later).toHaveBeenCalledOnce();
   });
 
   test("adapts the notification handler without resetting the outer signal", async () => {
@@ -99,6 +109,7 @@ describe("booking domain delivery composition", () => {
     });
     expect(handle).toHaveBeenCalledWith(eventRecord, {
       signal: controller.signal,
+      deadlineAt: "2026-07-29T00:00:30.000Z",
     });
   });
 

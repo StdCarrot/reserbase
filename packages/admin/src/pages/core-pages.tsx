@@ -21,7 +21,11 @@ import { IDENTITY_ADMIN_PAGES } from "./identity-pages.js";
 import { DELIVERY_ADMIN_PAGES } from "./delivery-pages.js";
 import {
   DeadLetterReplayForm,
+  DEAD_LETTER_REPLAY_OPERATION_ID,
   NotificationTemplateDisableForm,
+  NOTIFICATION_TEMPLATE_DISABLE_FORM,
+  WEBHOOK_PATH_CONTROL_FORMS,
+  WEBHOOK_QUERY_CONTROL_OPERATION_IDS,
   WebhookAdministrationForms,
 } from "../forms/delivery-forms.js";
 
@@ -259,6 +263,34 @@ export const CORE_ADMIN_PAGES: readonly CoreAdminPageDefinition[] = Object.freez
   pages.map(freezePage),
 );
 
+export function coreAdminPageOperations(
+  page: CoreAdminPageDefinition,
+  capabilities: AdminCapabilities,
+  availableOperations?: ReadonlySet<string>,
+): ReadonlySet<CoreOperationId> {
+  const operations = new Set<CoreOperationId>();
+  const add = (operation: CoreOperationId | undefined) => {
+    if (operation !== undefined && (availableOperations?.has(operation) ?? true)) operations.add(operation);
+  };
+  if (capabilities[page.capability] !== true) return operations;
+  add(page.queryOperation);
+  const canManage = page.manageCapability === undefined || capabilities[page.manageCapability] === true;
+  if (canManage) {
+    add(page.form?.operationId);
+    add(page.pathForm?.operationId);
+  }
+  if (page.id === "webhooks") {
+    WEBHOOK_QUERY_CONTROL_OPERATION_IDS.forEach(add);
+    if (canManage) WEBHOOK_PATH_CONTROL_FORMS.forEach(({ operationId }) => add(operationId));
+  }
+  if (page.id === "scopes" && capabilities.policyManage === true) add("policy.putOverride");
+  if (page.id === "dead-letters" && capabilities.deadLetterManage === true) add(DEAD_LETTER_REPLAY_OPERATION_ID);
+  if (page.id === "notification-templates" && capabilities.notificationManage === true) {
+    add(NOTIFICATION_TEMPLATE_DISABLE_FORM.operationId);
+  }
+  return operations;
+}
+
 export type AdminPageState =
   | Readonly<{ status: "loading" }>
   | Readonly<{
@@ -286,15 +318,15 @@ export function CoreAdminPage(props: Readonly<{
   translator?: AdminTranslator;
 }>) {
   const translator = props.translator ?? ENGLISH_ADMIN_TRANSLATOR;
-  const canManage = props.page.manageCapability === undefined
-    || props.capabilities[props.page.manageCapability] === true;
+  const operations = coreAdminPageOperations(props.page, props.capabilities, props.availableOperations);
+  const canManage = props.page.manageCapability === undefined || props.capabilities[props.page.manageCapability] === true;
   const listCursors = props.state.status === "ready" && props.page.queryOperation !== undefined
     ? props.state.listCursors ?? [undefined]
     : undefined;
   const data = props.state.status === "ready" ? props.state.data : undefined;
   const nextCursor = typeof data === "object" && data !== null && !Array.isArray(data)
     && "nextCursor" in data && typeof data.nextCursor === "string" ? data.nextCursor : undefined;
-  const canUse = (operation: string) => props.availableOperations?.has(operation) ?? true;
+  const canUse = (operation: CoreOperationId) => operations.has(operation);
   return (
     <section aria-labelledby="admin-page-title">
       <h2 id="admin-page-title">{props.page.label}</h2>
@@ -375,6 +407,7 @@ export function CoreAdminPage(props: Readonly<{
         {props.page.id === "webhooks" && (
           <WebhookAdministrationForms
             canManage={canManage}
+            availableOperations={operations}
             onQuery={props.onQuery}
             onSubmit={props.onSubmit}
             errorId={props.state.status === "error" ? "admin-operation-error" : undefined}

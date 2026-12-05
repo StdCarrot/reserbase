@@ -17,9 +17,9 @@ import type { DataSource } from "typeorm";
 import { createPublicAuthorizationService } from "./authorization/authorization-service.js";
 import { createBookingService, type PublicBookingCreationPreparation } from "./bookings/booking-service.js";
 import { CORE_ROUTES } from "./http/core-routes.js";
-import { createCoreOpenApiDocument, type OpenApiDocument } from "./http/openapi.js";
+import { createCoreOpenApiDocument, type OpenApiDocument, type OpenApiOrganizationContext } from "./http/openapi.js";
 import { resolveRateLimitConfig, type RateLimitConfig } from "./http/rate-limit.js";
-import { createRestRouter, resolveCorsConfig, type CorsConfig } from "./http/rest-router.js";
+import { createRestRouter, resolveCorsConfig, unmatchedEndpointResponse, type CorsConfig } from "./http/rest-router.js";
 import { bindAuthorizedCoreOperation } from "./operations/bind-authorized-core-operation.js";
 import type { AuthorizedCoreOperationServices } from "./operations/core-operation-services.js";
 import { operationResult, organizationScope } from "./operations/operation-service-support.js";
@@ -33,6 +33,8 @@ export interface ReserbaseBookingHostConfig {
   readonly initializeDataSource?: () => Promise<DataSource>;
   readonly cors?: CorsConfig;
   readonly rateLimit?: RateLimitConfig;
+  readonly openApiOrganizationContext?: OpenApiOrganizationContext;
+  readonly enableHoldConfirmation?: boolean;
   readonly diagnostics?: ReserbaseDiagnostics;
   readonly preparePublicCreation?: PublicBookingCreationPreparation;
 }
@@ -46,7 +48,8 @@ export interface ReserbaseBookingHost {
 }
 
 type BookingHostOperationId = "availability.read" | "booking.create" | "booking.cancel";
-type BookingHostOperations = Pick<AuthorizedCoreOperationServices, BookingHostOperationId>;
+type BookingHostOperations = Pick<AuthorizedCoreOperationServices, BookingHostOperationId>
+  & Partial<Pick<AuthorizedCoreOperationServices, "booking.confirmHold">>;
 
 export function createReserbaseBookingHost(
   config: ReserbaseBookingHostConfig,
@@ -59,6 +62,10 @@ export function createReserbaseBookingHost(
     typeof resolveRequestContext !== "function"
     || typeof dataSource?.isInitialized !== "boolean"
     || (initializeDataSource !== undefined && typeof initializeDataSource !== "function")
+    || (config.enableHoldConfirmation !== undefined && typeof config.enableHoldConfirmation !== "boolean")
+    || (config.openApiOrganizationContext !== undefined
+      && config.openApiOrganizationContext !== "CREDENTIAL_BOUND"
+      && config.openApiOrganizationContext !== "HOST_RESOLVED")
   ) {
     throw new TypeError("Reserbase booking host configuration is invalid.");
   }
@@ -66,6 +73,7 @@ export function createReserbaseBookingHost(
   const diagnostics = resolveDiagnostics(config.diagnostics);
   const publicMountPaths = createPublicMountPaths(config.publicMountPaths);
   const rateLimit = resolveRateLimitConfig(config.rateLimit);
+  const enableHoldConfirmation = config.enableHoldConfirmation === true;
   let initializing: Promise<void> | undefined;
   async function ensureInitialized() {
     if (initializing !== undefined) return initializing;
@@ -101,6 +109,9 @@ export function createReserbaseBookingHost(
       "availability.read": bindAuthorizedCoreOperation(authorization, "availability.read", readAvailability),
       "booking.create": bindAuthorizedCoreOperation(authorization, "booking.create", booking.createPublic),
       "booking.cancel": bindAuthorizedCoreOperation(authorization, "booking.cancel", booking.cancelPublic),
+      ...(enableHoldConfirmation ? {
+        "booking.confirmHold": bindAuthorizedCoreOperation(authorization, "booking.confirmHold", booking.confirmHoldPublic),
+      } : {}),
     });
     return bound;
   }
@@ -109,6 +120,11 @@ export function createReserbaseBookingHost(
     "availability.read": (invocation) => resolveOperations()["availability.read"](invocation),
     "booking.create": (invocation) => resolveOperations()["booking.create"](invocation),
     "booking.cancel": (invocation) => resolveOperations()["booking.cancel"](invocation),
+    ...(enableHoldConfirmation ? {
+      "booking.confirmHold": (...args: Parameters<AuthorizedCoreOperationServices["booking.confirmHold"]>) => (
+        resolveOperations()["booking.confirmHold"]!(...args)
+      ),
+    } : {}),
   });
   const routes = CORE_ROUTES.filter((route) => Object.hasOwn(operations, route.operationId));
   const router = createRestRouter({
@@ -129,10 +145,14 @@ export function createReserbaseBookingHost(
     kind: "booking",
     dataSource,
     publicMountPaths,
-    openApiDocument: createCoreOpenApiDocument({ routes, apiPath: publicMountPaths.apiPath }),
+    openApiDocument: createCoreOpenApiDocument({
+      routes,
+      apiPath: publicMountPaths.apiPath,
+      organizationContext: config.openApiOrganizationContext ?? "CREDENTIAL_BOUND",
+    }),
     handle(request: Request) {
       return observeDiagnosticRequest(diagnostics, dataSource, request, async () => (
-        await router.handle(request) ?? Response.json({ code: "NOT_FOUND" }, { status: 404 })
+        await router.handle(request) ?? unmatchedEndpointResponse(request)
       ));
     },
   });

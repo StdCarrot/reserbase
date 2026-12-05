@@ -1,3 +1,5 @@
+import { canonicalMountPath } from "./canonical-mount-path.js";
+
 const PUBLIC_MOUNT_PATH_KEYS = [
   "apiPath",
   "administrationPath",
@@ -10,9 +12,6 @@ const DEFAULT_PUBLIC_MOUNT_PATHS = Object.freeze({
   caldavPath: "/reserbase/dav",
 });
 
-const PATH_BASE = new URL("https://reserbase.invalid/");
-const ENCODED_SEPARATOR = /%(?:2f|5c)/i;
-const INVALID_PERCENT_ESCAPE = /%(?![0-9a-f]{2})/i;
 const acceptedMountPaths = new WeakSet<object>();
 
 export interface PublicMountPaths {
@@ -27,39 +26,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function invalidConfiguration(): never {
   throw new TypeError("Public mount path configuration is invalid");
-}
-
-function invalidPath(): never {
-  throw new TypeError("Public mount paths must be canonical absolute paths");
-}
-
-function canonicalPath(value: unknown) {
-  if (
-    typeof value !== "string"
-    || value.length < 2
-    || !value.startsWith("/")
-    || value.endsWith("/")
-    || value.includes("//")
-    || value.includes("\\")
-    || value.includes("?")
-    || value.includes("#")
-    || ENCODED_SEPARATOR.test(value)
-    || INVALID_PERCENT_ESCAPE.test(value)
-  ) {
-    invalidPath();
-  }
-
-  const parsed = new URL(value, PATH_BASE);
-  if (
-    parsed.origin !== PATH_BASE.origin
-    || parsed.pathname !== value
-    || parsed.search !== ""
-    || parsed.hash !== ""
-  ) {
-    invalidPath();
-  }
-
-  return value;
 }
 
 function pathsOverlap(left: string, right: string) {
@@ -85,11 +51,11 @@ export function createPublicMountPaths(
   }
 
   const resolved = {
-    apiPath: canonicalPath(input.apiPath ?? DEFAULT_PUBLIC_MOUNT_PATHS.apiPath),
-    administrationPath: canonicalPath(
+    apiPath: canonicalMountPath(input.apiPath ?? DEFAULT_PUBLIC_MOUNT_PATHS.apiPath),
+    administrationPath: canonicalMountPath(
       input.administrationPath ?? DEFAULT_PUBLIC_MOUNT_PATHS.administrationPath,
     ),
-    caldavPath: canonicalPath(
+    caldavPath: canonicalMountPath(
       input.caldavPath ?? DEFAULT_PUBLIC_MOUNT_PATHS.caldavPath,
     ),
   };

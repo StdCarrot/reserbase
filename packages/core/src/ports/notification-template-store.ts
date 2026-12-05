@@ -110,3 +110,47 @@ export function requireNotificationTemplate(
       : text(supplied.html, "Notification template HTML", 65_536),
   });
 }
+
+
+export const NOTIFICATION_TEMPLATE_PLACEHOLDER = /\{\{([A-Za-z][A-Za-z0-9_.-]{0,63})\}\}/gu;
+
+function placeholderKeys(source: string) {
+  const literal = source.replaceAll(NOTIFICATION_TEMPLATE_PLACEHOLDER, "");
+  if (literal.includes("{{") || literal.includes("}}")) {
+    throw new TypeError("Notification template contains an invalid placeholder.");
+  }
+  return [...source.matchAll(NOTIFICATION_TEMPLATE_PLACEHOLDER)].map((match) => match[1]!);
+}
+
+export function notificationTemplateFields(
+  template: Pick<NotificationTemplate, "subject" | "text" | "html">,
+): ReadonlySet<string> {
+  return new Set([
+    ...placeholderKeys(template.subject),
+    ...placeholderKeys(template.text),
+    ...(template.html === null ? [] : placeholderKeys(template.html)),
+  ]);
+}
+
+export function requirePublishableNotificationTemplate(
+  value: unknown,
+  supportedFields: ReadonlySet<string>,
+): NotificationTemplate {
+  const template = requireNotificationTemplate(value);
+  if (/[\r\n]/u.test(template.subject)) {
+    throw new TypeError("Notification subject contains a header separator.");
+  }
+  for (const [body, limit] of [
+    [template.subject, 255],
+    [template.text, 16_384],
+    [template.html, 32_768],
+  ] as const) {
+    if (body !== null && (body.trim().length === 0 || Buffer.byteLength(body, "utf8") > limit)) {
+      throw new TypeError("Notification template exceeds its delivery bounds.");
+    }
+  }
+  for (const field of notificationTemplateFields(template)) {
+    if (!supportedFields.has(field)) throw new TypeError("Notification template field is unsupported.");
+  }
+  return template;
+}

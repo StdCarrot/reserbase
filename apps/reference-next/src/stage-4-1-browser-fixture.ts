@@ -1,3 +1,7 @@
+import { lstat, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+
 import {
   requireOrganizationContext,
 } from "@reserbase/core";
@@ -18,6 +22,27 @@ export type Stage41BrowserFixture = Readonly<{
 }>;
 
 const fixtureSeeds = new WeakMap<DataSource, Promise<void>>();
+const fixtureOwners = new WeakMap<DataSource, Stage41BrowserFixture>();
+
+async function assertFixtureStorage(dataSource: DataSource) {
+  const options = dataSource.options;
+  if (options.type === "better-sqlite3" && options.database === ":memory:") return;
+  const scenario = process.env.RESERBASE_HOST_SCENARIO;
+  if (options.type !== "better-sqlite3"
+    || (scenario !== "stage-4-identity" && scenario !== "stage-4-identity-host-renderer")) {
+    throw new Error("Stage 4.1 fixture requires isolated test storage.");
+  }
+  const file = options.database;
+  const directory = dirname(file);
+  const parent = await realpath(dirname(directory));
+  const [database, folder] = await Promise.all([lstat(file), lstat(directory)]);
+  if (parent !== await realpath(tmpdir()) || !basename(directory).startsWith(`reserbase-${scenario}-`)
+    || file !== join(directory, `${scenario}.sqlite`) || !folder.isDirectory() || !database.isFile()
+    || (folder.mode & 0o077) !== 0 || (database.mode & 0o077) !== 0 || database.nlink !== 1
+    || (process.getuid !== undefined && (folder.uid !== process.getuid() || database.uid !== process.getuid()))) {
+    throw new Error("Stage 4.1 fixture requires isolated test storage.");
+  }
+}
 
 function environmentValue(
   environment: Readonly<Record<string, string | undefined>>,
@@ -84,8 +109,16 @@ export function seedStage41BrowserFixture(input: Readonly<{
   if (existing !== undefined) return existing;
 
   const pending = (async () => {
+    await assertFixtureStorage(input.dataSource);
     const repositories = createTypeOrmTenancyRepositories(input.dataSource);
     const users = await input.identity.listUsers();
+    const owner = fixtureOwners.get(input.dataSource);
+    if ((owner === undefined && users.length > 0)
+      || (owner !== undefined && (owner.principalId !== fixture.principalId || owner.organizationId !== fixture.organizationId))
+      || users.some(({ principalId }) => principalId !== fixture.principalId)) {
+      throw new Error("Stage 4.1 fixture requires an unused test identity store.");
+    }
+    fixtureOwners.set(input.dataSource, fixture);
     if (!users.some(({ principalId }) => principalId === fixture.principalId)) {
       await input.identity.createUser({ principalId: fixture.principalId });
     }

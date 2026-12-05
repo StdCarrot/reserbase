@@ -226,8 +226,13 @@ async function browser(ctx: ReleaseScenarioContext, commands: BrowserCommands, e
 
 function browserBooking(mode: "selected" | "automatic" | "deferred" | "manual") {
   return async (ctx: ReleaseScenarioContext) => {
+    const confirmed = `CONFIRMED · ${eligibleStylistId}`;
+    const created = mode === "deferred" ? `PENDING · ${poolId}`
+      : mode === "manual" ? "PENDING · Unassigned" : confirmed;
     const commands: string[][] = [
       ...browserCookies(ctx, "customer").map((command) => [...command]),
+      ["reload"],
+      ["wait", '[data-control="mode"]'],
       ["select", '[data-control="mode"]', mode],
       ["fill", '[data-control="date"]', salonDate()],
       ["click", '[data-action="check"]'],
@@ -236,36 +241,40 @@ function browserBooking(mode: "selected" | "automatic" | "deferred" | "manual") 
       )}))`],
       ["select", '[data-control="start"]', requestedTime().startInstant],
       ["click", '[data-action="book"]'],
+      ["wait", "--text", created],
     ];
-    if (mode === "deferred") {
-      commands.push(
-        ["wait", "--text", `PENDING · ${poolId}`],
-        ...browserCookies(ctx, "manager").map((command) => [...command]),
-        ["click", '[data-action="approve"]'],
-      );
-    }
-    if (mode === "manual") {
-      commands.push(
-        ["wait", "--text", "PENDING · Unassigned"],
-        ...browserCookies(ctx, "employee").map((command) => [...command]),
-        ["click", '[data-action="assign"]'],
-        ["wait", "--text", "AUTHORIZATION_DENIED"],
-        ...browserCookies(ctx, "manager").map((command) => [...command]),
-        ["click", '[data-action="assign"]'],
-      );
-    }
-    if (mode === "deferred" || mode === "manual") {
-      commands.push(
-        ["wait", "--text", "Booking action recorded: CONFIRMED"],
-        ...browserCookies(ctx, "customer").map((command) => [...command]),
-        ["click", '[data-action="refresh"]'],
-      );
-    }
-    const expected = `CONFIRMED · ${eligibleStylistId}`;
-    await browser(ctx, [...commands, ["wait", "--text", expected]], expected);
+    await browser(ctx, commands, created);
     const state = await persisted(ctx, mode);
     assert.equal(state.length, 1);
-    ctx.record(await verifyState(ctx, mode, state[0]!.bookingId as string, "CONFIRMED", [eligibleStylistId]));
+    const bookingId = String(state[0]!.bookingId);
+    const openBooking = (actor: SalonActor): BrowserCommands => [
+      ...browserCookies(ctx, actor),
+      ["reload"],
+      ["wait", '[data-control="mode"]'],
+      ["select", '[data-control="mode"]', mode],
+      ["fill", '[data-control="lookup"]', bookingId],
+    ];
+    if (mode === "manual") {
+      await browser(ctx, [
+        ...openBooking("employee"),
+        ["click", '[data-action="assign"]'],
+        ["wait", "--text", "AUTHORIZATION_DENIED"],
+      ], "AUTHORIZATION_DENIED");
+    }
+    if (mode === "deferred" || mode === "manual") {
+      const action = mode === "deferred" ? "approve" : "assign";
+      await browser(ctx, [
+        ...openBooking("manager"),
+        ["click", `[data-action="${action}"]`],
+        ["wait", "--text", "Booking action recorded: CONFIRMED"],
+      ], "Booking action recorded: CONFIRMED");
+      await browser(ctx, [
+        ...openBooking("customer"),
+        ["click", '[data-action="lookup"]'],
+        ["wait", "--text", confirmed],
+      ], confirmed);
+    }
+    ctx.record(await verifyState(ctx, mode, bookingId, "CONFIRMED", [eligibleStylistId]));
   };
 }
 
@@ -526,6 +535,8 @@ async function paymentComposition(ctx: ReleaseScenarioContext) {
   if (ctx.surface === "browser") {
     await browser(ctx, [
       ...browserCookies(ctx, "customer"),
+      ["reload"],
+      ["wait", '[data-control="mode"]'],
       ["select", '[data-control="mode"]', "payment"],
       ["fill", '[data-control="date"]', salonDate()],
       ["click", '[data-action="check"]'],
@@ -671,6 +682,8 @@ async function paymentComposition(ctx: ReleaseScenarioContext) {
   if (ctx.surface === "browser") {
     await browser(ctx, [
       ...browserCookies(ctx, "customer"),
+      ["reload"],
+      ["wait", '[data-control="lookup"]'],
       ["fill", '[data-control="lookup"]', bookingId],
       ["click", '[data-action="lookup"]'],
       ["wait", "--text", "REJECTED"],

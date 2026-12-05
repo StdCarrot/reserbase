@@ -1,5 +1,7 @@
 import { redirect } from "next/navigation.js";
 
+import { autoServiceReserbase } from "../src/reserbase.js";
+
 export default function VehicleServiceHome() {
-  redirect("/admin/reserbase");
+  redirect(autoServiceReserbase.publicMountPaths.administrationPath);
 }

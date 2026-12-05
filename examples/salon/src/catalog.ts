@@ -3,7 +3,7 @@ export const salonScopeId = "salon";
 export const eligibleStylistId = "stylist-eligible";
 export const ineligibleStylistId = "stylist-ineligible";
 export const poolId = "stylist-pool";
-export const modes = ["selected", "automatic", "deferred", "manual", "payment"] as const;
+export const modes = ["selected", "automatic", "deferred", "manual", "payment", "hold"] as const;
 export type SalonMode = typeof modes[number];
 
 export function offeringId(mode: SalonMode) {

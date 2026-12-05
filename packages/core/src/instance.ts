@@ -1,4 +1,4 @@
-import type { AuthAdapter } from "./ports/auth-adapter.js";
+import type { AuthAdapter, AuthManagementCapability } from "./ports/auth-adapter.js";
 import type { AnonymousPrincipal, Principal } from "./principal.js";
 import type { ReserbaseRequestContext } from "./request-context.js";
 import { StableError } from "./errors.js";
@@ -45,6 +45,7 @@ export interface CompatibilityMetadata {
 
 export interface ReserbaseInstance {
   readonly compatibility: CompatibilityMetadata;
+  readonly authManagementCapabilities?: readonly AuthManagementCapability[];
   resolveRequestContext(request: Request): Promise<ReserbaseRequestContext>;
   health(): Promise<ProbeResult>;
   readiness(signal?: AbortSignal): Promise<ProbeResult>;
@@ -98,7 +99,7 @@ function invalidConfiguration(port: string): never {
   );
 }
 
-function validateConfig(config: unknown): asserts config is ReserbaseConfig {
+function validateConfig(config: unknown): readonly AuthManagementCapability[] {
   if (!isRecord(config)) {
     invalidConfiguration("config");
   }
@@ -111,7 +112,7 @@ function validateConfig(config: unknown): asserts config is ReserbaseConfig {
   ) {
     invalidConfiguration("authAdapter");
   }
-  copyDenseArray(
+  const authManagementCapabilities = copyDenseArray(
     authAdapter.managementCapabilities,
     () => invalidConfiguration("authAdapter"),
     (capability) => {
@@ -123,7 +124,7 @@ function validateConfig(config: unknown): asserts config is ReserbaseConfig {
       ) {
         invalidConfiguration("authAdapter");
       }
-      return capability;
+      return capability as AuthManagementCapability;
     },
   );
   if (
@@ -138,6 +139,7 @@ function validateConfig(config: unknown): asserts config is ReserbaseConfig {
   if (!isRecord(config.readinessProbe) || typeof config.readinessProbe.check !== "function") {
     invalidConfiguration("readinessProbe");
   }
+  return authManagementCapabilities;
 }
 
 function invalidRequestContext(field: string): never {
@@ -271,7 +273,7 @@ function copyProbeResult(value: unknown): ProbeResult {
 }
 
 export function createReserbase(config: ReserbaseConfig): ReserbaseInstance {
-  validateConfig(config);
+  const authManagementCapabilities = validateConfig(config);
 
   const authAdapter = config.authAdapter;
   const requestEnvironment = config.requestEnvironment;
@@ -284,6 +286,7 @@ export function createReserbase(config: ReserbaseConfig): ReserbaseInstance {
 
   return Object.freeze({
     compatibility,
+    authManagementCapabilities,
     async resolveRequestContext(request: Request) {
       const [auth, environment] = await Promise.all([
         authAdapter.resolve(request),

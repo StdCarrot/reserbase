@@ -5,6 +5,9 @@ import type { NextConfig } from "next";
 const workspaceRoot = resolve(import.meta.dirname, "../..");
 
 const nextConfig: NextConfig = {
+  env: {
+    RESERBASE_REFERENCE_FIXTURE_BUILD: process.env.RESERBASE_REFERENCE_FIXTURE_BUILD === "1" ? "1" : "0",
+  },
   outputFileTracingIncludes: {
     "/*": ["./node_modules/better-sqlite3/**/*"],
   },

@@ -516,6 +516,37 @@ describe("default credentials and sessions", () => {
     },
   );
 
+  test("pages system users and sessions with stable continuations", async () => {
+    const service = createDefaultIdentityService({ credentialProtectionKey, dataSource });
+    await service.createUser({ principalId: "principal-2" });
+    const firstUsers = await service.listUserPage({ limit: 1, cursor: null });
+    expect(firstUsers).toMatchObject({
+      items: [{ principalId: "principal-1" }],
+      nextCursor: expect.any(String),
+    });
+    await expect(service.listUserPage({ limit: 1, cursor: firstUsers.nextCursor }))
+      .resolves.toMatchObject({ items: [{ principalId: "principal-2" }], nextCursor: null });
+
+    const sessionIds = new Set<string>();
+    for (const principalId of ["principal-1", "principal-2"]) {
+      const { sessionId } = await service.issueSession({
+        principalId, source: "PASSWORD", permissionVersion: 0, expiresInSeconds: 300,
+      });
+      sessionIds.add(sessionId);
+    }
+    const firstSessions = await service.listSessionPage({ limit: 1, cursor: null });
+    expect(firstSessions.items).toHaveLength(1);
+    expect(firstSessions.nextCursor).toEqual(expect.any(String));
+    const remainingSessions = await service.listSessionPage({
+      limit: 1, cursor: firstSessions.nextCursor,
+    });
+    expect(remainingSessions.items).toHaveLength(1);
+    expect(remainingSessions.nextCursor).toBeNull();
+    expect(new Set([...firstSessions.items, ...remainingSessions.items].map(({ sessionId }) => (
+      sessionId
+    )))).toEqual(sessionIds);
+  });
+
   test("returns safe user, session, and multi-factor administration metadata", async () => {
     const service = createDefaultIdentityService({
       credentialProtectionKey,

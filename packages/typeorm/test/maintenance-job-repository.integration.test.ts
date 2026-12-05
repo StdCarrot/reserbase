@@ -226,6 +226,28 @@ describe("TypeORM maintenance repository", () => {
     expect(() => repository.materializeOccurrences({ batchSize: 101, forwardWindowSeconds: 86_400 })).toThrow(/batch/);
   });
 
+  test("advances a one-record expiry batch past a previously recorded inventory conflict", async () => {
+    const dataSource = await fixture();
+    const bookings = dataSource.getRepository("ReserbaseBooking");
+    await bookings.insert([
+      booking("organization-a", "legacy-hold", new Date("2000-01-01T00:00:00.000Z")),
+      booking("organization-b", "separate-hold", new Date("2000-01-02T00:00:00.000Z")),
+    ]);
+    await dataSource.getRepository("ReserbaseBookingAllocation").insert({
+      organizationId: "organization-a", bookingId: "legacy-hold", bookingAllocationId: "retired-allocation",
+      resourceRequirementId: null, targetKind: "RESOURCE", targetId: "retired-resource", quantity: 1,
+      allocationStartAt: new Date("2030-01-01T00:00:00.000Z"), allocationEndAt: new Date("2030-01-01T01:00:00.000Z"),
+      timeZone: "UTC",
+    });
+    const repository = adapter.createTypeOrmMaintenanceJobRepository(dataSource, maintenanceOptions);
+    await expect(repository.expireBookingHolds({ batchSize: 1 })).resolves.toEqual({ affected: 0, hasMore: true });
+    await expect(repository.expireBookingHolds({ batchSize: 1 })).resolves.toEqual({ affected: 1, hasMore: true });
+    await expect(repository.expireBookingHolds({ batchSize: 1 })).resolves.toEqual({ affected: 0, hasMore: false });
+    await expect(bookings.findOneByOrFail({ bookingId: "separate-hold" })).resolves.toMatchObject({ status: "EXPIRED" });
+    await expect(dataSource.getRepository("ReserbaseAuditEntry").countBy({ action: "booking.hold.expiry_conflict" }))
+      .resolves.toBe(1);
+  });
+
   test("deletes only old calendar tombstones in bounded org-aware batches", async () => {
     const dataSource = await fixture();
     const changes = dataSource.getRepository("ReserbaseCalendarSyncChange");

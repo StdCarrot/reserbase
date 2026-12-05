@@ -20,6 +20,7 @@ import {
 } from "@reserbase/core";
 import type {
   DataSource,
+  EntityManager,
   ObjectLiteral,
   SelectQueryBuilder,
 } from "typeorm";
@@ -30,7 +31,8 @@ import { organizationEntityName } from "../entities/organization.js";
 import { principalSystemRoleEntityName } from "../entities/principal-system-role.js";
 import { scopeAncestryEntityName } from "../entities/scope-ancestry.js";
 import { scopeNodeEntityName } from "../entities/scope-node.js";
-import { runDatabaseOperation } from "./transaction.js";
+import { runDatabaseOperation, runInTransaction } from "./transaction.js";
+import { withinManagedMembership, withinManagerSubtree } from "./public-query-access.js";
 
 export interface TypeOrmPublicTenancyRepositories {
   readonly systemOrganizations: PublicSystemOrganizationRepository;
@@ -121,11 +123,12 @@ function scopeFromRow(row: ObjectLiteral): ScopeNode {
 }
 
 async function findMembership(
-  dataSource: DataSource,
+  manager: EntityManager,
   organizationId: string,
   membershipId: string,
+  scope?: OrganizationOperationScope,
 ): Promise<OrganizationMembership | null> {
-  const result = await dataSource.manager.createQueryBuilder()
+  const query = manager.createQueryBuilder()
     .select("membership")
     .addSelect("assignment.scopeNodeId", "assignment_scope_node_id")
     .from(membershipEntityName, "membership")
@@ -137,8 +140,11 @@ async function findMembership(
     )
     .where("membership.organizationId = :organizationId", { organizationId })
     .andWhere("membership.membershipId = :membershipId", { membershipId })
-    .orderBy("assignment.scopeNodeId", "ASC")
-    .getRawAndEntities();
+    .orderBy("assignment.scopeNodeId", "ASC");
+  if (scope?.readAccess?.kind === "MANAGER_SUBTREE") {
+    query.andWhere(withinManagedMembership(query, scope, "membership.organizationId", "membership.membershipId", "membership.roles"));
+  }
+  const result = await query.getRawAndEntities();
   const row = result.entities[0];
   if (row === undefined) {
     return null;
@@ -232,6 +238,7 @@ function createPublicScopeRepository(
       return runDatabaseOperation(dataSource, async () => {
         const queryBuilder = scopes.createQueryBuilder("scope")
           .where("scope.organizationId = :organizationId", { organizationId });
+        queryBuilder.andWhere(withinManagerSubtree(queryBuilder, scope, "scope.organizationId", "scope.scopeNodeId"));
         applyCursor(
           queryBuilder,
           "scope",
@@ -253,10 +260,11 @@ function createPublicScopeRepository(
       const organizationId = organizationIdFromScope(scope);
       const normalizedScopeNodeId = requireIdentifier(scopeNodeId);
       return runDatabaseOperation(dataSource, async () => {
-        const row = await scopes.findOneBy({
+        const builder = scopes.createQueryBuilder("scope").where({
           organizationId,
           scopeNodeId: normalizedScopeNodeId,
         });
+        const row = await builder.andWhere(withinManagerSubtree(builder, scope, "scope.organizationId", "scope.scopeNodeId")).getOne();
         return row === null ? null : scopeFromRow(row);
       });
     },
@@ -299,11 +307,16 @@ function createPublicMembershipRepository(
     async list(scope, query) {
       const organizationId = organizationIdFromScope(scope);
       const bounded = boundedQuery(query);
-      return runDatabaseOperation(dataSource, async () => {
-        const queryBuilder = memberships.createQueryBuilder("membership")
+      const isolation = dataSource.options.type === "better-sqlite3" ? undefined : "REPEATABLE READ";
+      return runInTransaction(dataSource, async (manager) => {
+        const queryBuilder = manager.getRepository<OrganizationMembership>(membershipEntityName).createQueryBuilder("membership")
           .where("membership.organizationId = :organizationId", {
             organizationId,
           });
+        if (scope.readAccess?.kind === "MANAGER_SUBTREE") {
+          queryBuilder.andWhere(withinManagedMembership(queryBuilder, scope,
+            "membership.organizationId", "membership.membershipId", "membership.roles"));
+        }
         applyCursor(
           queryBuilder,
           "membership",
@@ -317,9 +330,10 @@ function createPublicMembershipRepository(
         const loaded: OrganizationMembership[] = [];
         for (const row of rows) {
           const membership = await findMembership(
-            dataSource,
+            manager,
             organizationId,
-            row.membershipId as string,
+            row.membershipId,
+            scope,
           );
           if (membership !== null) {
             loaded.push(membership);
@@ -330,15 +344,12 @@ function createPublicMembershipRepository(
           bounded.limit,
           (membership) => membership.membershipId,
         );
-      });
+      }, isolation);
     },
     async findById(scope, membershipId) {
       const organizationId = organizationIdFromScope(scope);
       const normalizedMembershipId = requireIdentifier(membershipId);
-      return runDatabaseOperation(
-        dataSource,
-        () => findMembership(dataSource, organizationId, normalizedMembershipId),
-      );
+      return runDatabaseOperation(dataSource, () => findMembership(dataSource.manager, organizationId, normalizedMembershipId, scope));
     },
     async findByPrincipalId(scope, principalId) {
       const organizationId = organizationIdFromScope(scope);
@@ -356,7 +367,7 @@ function createPublicMembershipRepository(
         return row === null
           ? null
           : findMembership(
-              dataSource,
+              dataSource.manager,
               organizationId,
               row.membershipId as string,
             );

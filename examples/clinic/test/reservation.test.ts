@@ -11,6 +11,65 @@ import {
 } from "../src/fixture.js";
 
 import { clinicDatabaseExtensions, clinicIds, clinicOffering, prepareClinicBooking, seedClinic } from "../src/release-clinic.js";
+import { createClinicHost } from "../src/reserbase.js";
+import { clinicDate, clinicHeaders, clinicTime, issueClinicSession } from "./release-scenarios.js";
+
+test("clinic cancellation accepts scheduling codes and redacts historical free text", async () => {
+  const origin = "http://127.0.0.1:3101";
+  const host = createClinicHost({ NODE_ENV: "test", RESERBASE_PUBLIC_ORIGIN: origin });
+  try {
+    await host.migrateDataSource();
+    await seedClinic(host.dataSource);
+    const token = await issueClinicSession(host);
+    const api = origin + host.publicMountPaths.apiPath;
+    const headers = clinicHeaders(token, origin);
+    async function post(path: string, body: object, idempotencyKey: string) {
+      return host.next.POST(new Request(api + path, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json", "idempotency-key": idempotencyKey },
+        body: JSON.stringify(body),
+      }));
+    }
+    const created = await post("/bookings", {
+      serviceOfferingId: clinicOffering(clinicIds.general),
+      requestedTime: { kind: "ON_DEMAND", timeZone: "UTC", ...clinicTime(await clinicDate(host)) },
+      participantIds: [],
+      partySize: 1,
+      resourceSelections: [],
+      extensionData: { clinic: { specialtyId: clinicIds.general, visitType: "INITIAL" } },
+    }, "clinic-book");
+    expect(created.status).toBe(201);
+    const { bookingId } = await created.json() as { bookingId: string };
+    const bookingPath = `/bookings/${bookingId}`;
+    const records = host.dataSource.getRepository("ReserbaseBooking");
+    const where = { organizationId: clinicIds.organization, bookingId };
+    const text = "A personal scheduling note";
+    const rejected = await post(`${bookingPath}/cancel`, { reason: text }, "clinic-cancel");
+    expect(rejected.status).toBe(400);
+    expect(await rejected.text()).not.toContain(text);
+    await expect(records.findOneByOrFail(where)).resolves.toMatchObject({
+      status: "CONFIRMED", cancellationReason: null,
+    });
+
+    const cancelled = await post(`${bookingPath}/cancel`, { reason: "CUSTOMER_REQUEST" }, "clinic-cancel");
+    expect(cancelled.status).toBe(200);
+    await expect(records.findOneByOrFail(where)).resolves.toMatchObject({
+      status: "CANCELLED", cancellationReason: "CUSTOMER_REQUEST",
+    });
+    const read = (path: string) => host.next.GET(new Request(api + path, { headers }));
+    const allowed = await read(bookingPath);
+    expect(await allowed.json()).toMatchObject({ cancellationReason: "CUSTOMER_REQUEST" });
+
+    await records.update(where, { cancellationReason: text });
+    const sanitized = await read(bookingPath);
+    expect(await sanitized.json()).toMatchObject({ cancellationReason: null });
+    const list = await read("/bookings");
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({ items: [{ bookingId, cancellationReason: null }] });
+  } finally {
+    if (host.dataSource.isInitialized) await host.dataSource.destroy();
+  }
+});
 
 test("a clinic series replacement preserves prior scheduling choices unless explicitly changed", async () => {
   const namespace = createDatabaseNamespace({ dialect: "sqlite", tablePrefix: "clinic_series_" });

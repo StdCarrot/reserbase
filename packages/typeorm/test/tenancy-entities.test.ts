@@ -400,6 +400,10 @@ describe("tenancy entity schemas", () => {
       exchangeCredentialEntities,
       calendarProjectionEntities,
       [calendarSyncStateEntity],
+      [
+        ["ReserbaseBookingDeliveryEffect", "booking_delivery_effect"],
+        ["ReserbaseWebhookSecretRetirement", "webhook_secret_retirement"],
+      ],
     ]) {
       for (const [entityName, baseTableName] of entityGroup) {
         expect(options.get(entityName)).toMatchObject({
@@ -555,6 +559,7 @@ describe("tenancy entity schemas", () => {
       "0000000000023",
       "0000000000024",
       "0000000000025",
+      "0000000000026",
     ]],
     [{ dialect: "mysql", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -581,6 +586,7 @@ describe("tenancy entity schemas", () => {
       "0000000000023",
       "0000000000024",
       "0000000000025",
+      "0000000000026",
     ]],
     [{ dialect: "sqlite", tablePrefix: "tenant_" }, [
       "0000000000001",
@@ -608,6 +614,7 @@ describe("tenancy entity schemas", () => {
       "0000000000023",
       "0000000000024",
       "0000000000025",
+      "0000000000026",
     ]],
   ] as const)("orders the current migrations for %j", (config, expectedOrder) => {
     const namespace = createDatabaseNamespace(config);
@@ -621,9 +628,10 @@ describe("tenancy entity schemas", () => {
     ))!;
     expect(PaymentsMigration.name).toBe("Payments0000000000021");
     expect(new PaymentsMigration().name).toBe(`ReserbasePayments_${fingerprint}_0000000000021`);
-    expect(migrations.slice(-2).map((Migration) => new Migration().name)).toEqual([
+    expect(migrations.slice(-3).map((Migration) => new Migration().name)).toEqual([
       `ReserbaseOutboxOriginalDelay_${fingerprint}_0000000000024`,
       `ReserbaseCalendarSyncState_${fingerprint}_0000000000025`,
+      `ReserbaseDeliveryMaintenance_${fingerprint}_0000000000026`,
     ]);
   });
 
@@ -785,6 +793,7 @@ describe("tenancy entity schemas", () => {
         "0000000000023",
         "0000000000024",
         "0000000000025",
+        "0000000000026",
       ]);
 
       const expectedStageOneTableNames = stageOneEntities
@@ -1251,6 +1260,15 @@ describe("tenancy entity schemas", () => {
       const outboxColumns = () => dataSource.query('PRAGMA table_info("tenant_outbox_record")')
         .then((rows: Array<{ name: string }>) => rows.map(({ name }) => name));
       await expect(outboxColumns()).resolves.toContain("original_delay_seconds");
+      const maintenanceTables = ["tenant_booking_delivery_effect", "tenant_webhook_secret_retirement"];
+      await expect(sqliteTableNames(dataSource)).resolves.toEqual(expect.arrayContaining(maintenanceTables));
+      const notificationColumns = () => dataSource.query('PRAGMA table_info("tenant_notification_delivery")')
+        .then((rows: Array<{ name: string }>) => rows.map(({ name }) => name));
+      await expect(notificationColumns()).resolves.toContain("redacted_at");
+      await dataSource.undoLastMigration();
+      const tablesAfterDeliveryMaintenanceDown = await sqliteTableNames(dataSource);
+      for (const tableName of maintenanceTables) expect(tablesAfterDeliveryMaintenanceDown).not.toContain(tableName);
+      await expect(notificationColumns()).resolves.not.toContain("redacted_at");
       await dataSource.undoLastMigration();
       const tablesAfterCalendarSyncStateDown = await sqliteTableNames(dataSource);
       expect(tablesAfterCalendarSyncStateDown)

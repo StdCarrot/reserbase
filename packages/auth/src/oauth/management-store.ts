@@ -1,5 +1,5 @@
 import type { PublicCursorQuery } from "@reserbase/core";
-import type { DataSource } from "typeorm";
+import type { DataSource, EntityManager } from "typeorm";
 
 import { createOAuthClientRegistry } from "./client-registry.js";
 import { createOAuthSigningKeyService } from "./signing-keys.js";
@@ -45,6 +45,7 @@ export interface OAuthManagementStore {
 export function createOAuthManagementStore(options: Readonly<{
   credentialProtectionKey: Uint8Array;
   dataSource: DataSource;
+  administrativeManager?: EntityManager;
 }>): OAuthManagementStore {
   const clients = createOAuthClientRegistry(options);
   const signingKeys = createOAuthSigningKeyService(options);

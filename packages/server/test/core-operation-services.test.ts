@@ -80,6 +80,7 @@ describe("core operation services", () => {
         list: handler(), read: handler(), create: handler(), approve: handler(),
         reject: handler(), assign: handler(), reassign: handler(),
         reschedule: handler(), changePartySize: handler(), cancel: handler(),
+        confirmHold: handler(),
         complete: handler(), markNoShow: handler(),
       },
       bookingSeries: {

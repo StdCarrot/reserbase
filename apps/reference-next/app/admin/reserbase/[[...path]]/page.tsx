@@ -31,7 +31,7 @@ export function renderReferenceAdministration(input: Readonly<{
       currentPath={currentPath}
       session={input.session}
       csrfHeaderName={referenceNextReserbase.requestContext.csrfHeaderName}
-      availableOperations={Object.keys(referenceNextReserbase.server.operations ?? {})}
+      availableOperations={referenceNextReserbase.server.administrationOperationIds}
       {...(input.csrfToken === undefined ? {} : { csrfToken: input.csrfToken })}
     />
   );

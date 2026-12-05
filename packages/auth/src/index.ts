@@ -8,6 +8,7 @@ export {
   createDefaultIdentityService,
   type CreateDefaultIdentityServiceOptions,
   type DefaultIdentityService,
+  type InteractiveSecurityAuditSink,
   type SecurityAuditEvent,
   type SecurityAuditSink,
 } from "./default-identity-service.js";

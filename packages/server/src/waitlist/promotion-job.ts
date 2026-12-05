@@ -126,6 +126,8 @@ function requestTarget(event: OutboxClaimedRecord) {
   return {
     target: promotionTarget,
     releasedSeats: seriesRelease ? payload.releasedQuantity as number : undefined,
+    releasedResources: promotionTarget.kind === "ON_DEMAND" && promotionTarget.resourcePreferences.length > 0
+      ? payload.releasedQuantity as number : undefined,
   };
 }
 
@@ -162,7 +164,7 @@ export function createWaitlistPromotionJob(config: Readonly<{
       await service.promote(context, {
         target: request.target,
         idempotencyKey: event.eventId,
-      }, request.releasedSeats);
+      }, request.releasedSeats, request.releasedResources);
     },
   });
 }

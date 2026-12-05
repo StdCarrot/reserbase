@@ -68,6 +68,11 @@ function validateClaimInput(
   if (
     !SHA256_DIGEST.test(input.keyDigest)
     || !SHA256_DIGEST.test(input.requestFingerprint)
+    || (input.legacyRequestFingerprints !== undefined && (
+      !Array.isArray(input.legacyRequestFingerprints)
+      || input.legacyRequestFingerprints.length > 3
+      || input.legacyRequestFingerprints.some((digest) => !SHA256_DIGEST.test(digest))
+    ))
     || !Number.isSafeInteger(input.retentionSeconds)
     || input.retentionSeconds < 1
     || input.retentionSeconds > 86_400
@@ -83,6 +88,9 @@ function validateClaimInput(
     ),
     keyDigest: input.keyDigest,
     requestFingerprint: input.requestFingerprint,
+    ...(input.legacyRequestFingerprints === undefined ? {} : {
+      legacyRequestFingerprints: Object.freeze([...input.legacyRequestFingerprints]),
+    }),
     retentionSeconds: input.retentionSeconds,
   });
 }
@@ -182,7 +190,10 @@ function existingClaim(
   row: IdempotencyRecordRow,
   input: IdempotencyStoreClaimInput,
 ): IdempotencyClaim {
-  if (row.requestFingerprint !== input.requestFingerprint) {
+  if (
+    row.requestFingerprint !== input.requestFingerprint
+    && !input.legacyRequestFingerprints?.includes(row.requestFingerprint)
+  ) {
     throw conflict();
   }
   if (row.status === "PENDING") {
@@ -359,6 +370,18 @@ export function createTypeOrmIdempotencyRepository(
           attempt > 0,
         ),
       ));
+    },
+
+    async abandon(scope, suppliedClaimId) {
+      const actor = requireActor(scope);
+      const where = completionWhere(actor, requireIdentifier(suppliedClaimId));
+      const operation = async (activeManager: EntityManager) => {
+        await activeManager.getRepository(idempotencyRecordEntityName)
+          .delete({ ...where, status: "PENDING" });
+      };
+      return manager === undefined
+        ? runInTransaction(dataSource, operation)
+        : operation(requireActiveTransactionManager(dataSource, manager));
     },
 
     async complete(context, suppliedInput: IdempotencyCompletionInput) {

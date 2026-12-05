@@ -70,7 +70,7 @@ async function privacyDiagnostics(ctx: ReleaseScenarioContext, requests: readonl
     ))) return stdout + "\n" + stderr;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  throw new Error("The production clinic did not emit request diagnostics for both booking outcomes.");
+  throw new Error("The production clinic did not emit diagnostics for all observed requests.");
 }
 
 const nominations = {
@@ -209,14 +209,28 @@ async function clinicScenario(ctx: ReleaseScenarioContext) {
       const before = await counts();
       const unsafe = await book({ ...nomination, clinicalNotes: sentinel });
       assert.equal(unsafe.status, 400, JSON.stringify(unsafe.body));
+      const cancellationPath = `/bookings/${bookingId}/cancel`;
+      const rejectedCancellation = await request(ctx.origin, token, cancellationPath, { reason: sentinel });
+      assert.equal(rejectedCancellation.status, 400);
       assert.deepEqual(await counts(), before);
-      const requestIds = [result.requestId, unsafe.requestId];
+      const cancellation = await request(ctx.origin, token, cancellationPath, { reason: "CUSTOMER_REQUEST" });
+      assert.equal(cancellation.status, 200);
+      assert.equal(cancellation.body.status, "CANCELLED");
+      const cancelled = await host.dataSource.getRepository("ReserbaseBooking").findOneByOrFail({ ...where, bookingId });
+      assert.equal(cancelled.status, "CANCELLED");
+      assert.equal(cancelled.cancellationReason, "CUSTOMER_REQUEST");
+      const cancelledRead = await request(ctx.origin, token, `/bookings/${bookingId}`);
+      assert.equal(cancelledRead.status, 200);
+      assert.equal(cancelledRead.body.cancellationReason, "CUSTOMER_REQUEST");
+      const observed = [result, unsafe, rejectedCancellation, cancellation, cancelledRead];
+      const requestIds = observed.map(({ requestId }) => requestId);
       const audits = await Promise.all(["ReserbaseAuditEntry", "ReserbaseSystemAuditEntry"].map((name) =>
         host.dataSource.getRepository(name).findBy(requestIds.map((requestId) => ({ requestId }))),
       ));
       assert(audits[0]!.some(({ requestId, action }) => requestId === result.requestId && action === "booking.created"));
-      const output = await privacyDiagnostics(ctx, [result, unsafe]);
-      const captured = JSON.stringify([result.body, read.body, unsafe.body, persisted, intake, audits, output]);
+      assert(audits[0]!.some(({ requestId, action }) => requestId === cancellation.requestId && action === "booking.cancelled"));
+      const output = await privacyDiagnostics(ctx, observed);
+      const captured = JSON.stringify([observed, read.body, persisted, cancelled, intake, audits, output]);
       assert(!/clinicalNotes|diagnosis|prescription|medicalRecord|REJECTED_FREE_TEXT_SENTINEL/iu.test(captured),
         "Clinical fields appeared in production booking data, raw audit entries or host output.");
       assert.deepEqual(jsonColumn(persisted.booking.metadata), {});
@@ -224,7 +238,7 @@ async function clinicScenario(ctx: ReleaseScenarioContext) {
       assert.equal(persisted.booking.startAt.toISOString(), dates.startInstant);
       privacyEvidence = {
         auditRows: requestIds.map((requestId) => audits.flat().filter((audit) => audit.requestId === requestId).length),
-        diagnosticOutcomes: [result.status, unsafe.status],
+        diagnosticOutcomes: observed.map(({ status }) => status),
       };
     }
     ctx.record({

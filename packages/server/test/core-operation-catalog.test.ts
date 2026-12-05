@@ -62,6 +62,7 @@ const EXPECTED_OPERATION_IDS = [
   "booking.list",
   "booking.read",
   "booking.create",
+  "booking.confirmHold",
   "booking.approve",
   "booking.reject",
   "booking.assign",
@@ -138,6 +139,7 @@ const REQUIRED_IDEMPOTENCY_IDS = new Set<string>([
   "serviceOffering.create",
   "occurrence.create",
   "booking.create",
+  "booking.confirmHold",
   "booking.approve",
   "booking.reject",
   "booking.reschedule",
@@ -369,6 +371,7 @@ const EXPECTED_ERROR_CODE_MAP = {
     ...OCCURRENCE_RESERVATION_ERROR,
     "OCCURRENCE_INTERVAL_CONFLICT",
   ],
+  "booking.confirmHold": [...TENANT_TARGET_MUTATION_ERRORS, "BOOKING_HOLD_CONFIRMATION_CONFLICT", "INVENTORY_CONTENTION"],
   "booking.approve": [
     ...TENANT_TARGET_MUTATION_ERRORS,
     "SCHEDULE_NOT_AVAILABLE",
@@ -622,7 +625,7 @@ describe("core public operation catalog", () => {
     expect(CORE_OPERATION_IDS).toEqual(EXPECTED_OPERATION_IDS);
     expect(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId))
       .toEqual(EXPECTED_OPERATION_IDS);
-    expect(new Set(CORE_OPERATION_IDS).size).toBe(116);
+    expect(new Set(CORE_OPERATION_IDS).size).toBe(117);
     expect(Object.isFrozen(CORE_OPERATION_IDS)).toBe(true);
     expect(Object.isFrozen(CORE_OPERATION_CATALOG)).toBe(true);
   });
@@ -633,9 +636,9 @@ describe("core public operation catalog", () => {
     expect(Object.keys(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
       .toEqual(EXPECTED_OPERATION_IDS);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS))
-      .toHaveLength(116);
+      .toHaveLength(117);
     expect(Object.values(CORE_OPERATION_IDEMPOTENCY_REQUIREMENTS)
-      .filter(Boolean)).toHaveLength(27);
+      .filter(Boolean)).toHaveLength(28);
 
     for (const operation of CORE_OPERATION_CATALOG) {
       expect(operation.idempotencyRequired)
@@ -761,7 +764,7 @@ describe("core public operation catalog", () => {
     }
   });
 
-  test("authorizes the organization-wide managed waitlist without a missing route target", () => {
+  test("declares a scoped manager alternative for the managed waitlist", () => {
     const operation = CORE_OPERATION_CATALOG.find(({ operationId }) => (
       operationId === "waitlist.listManaged"
     ));
@@ -769,8 +772,9 @@ describe("core public operation catalog", () => {
     expect(operation?.authorization.alternatives).toEqual([{
       permissionIds: ["reserbase.waitlist.manage"],
       authority: {
-        kind: "ORGANIZATION",
+        kind: "SCOPE",
         roles: ["ORG_ADMIN", "MANAGER"],
+        target: "TARGET_SCOPE",
       },
     }]);
   });
@@ -852,8 +856,34 @@ describe("core public operation catalog", () => {
     }
   });
 
-  test("requires complete booking-series owner, scope, and resource authority alternatives", () => {
-    const managerAlternatives = [
+  test("requires the owner or authority over affected resources for existing booking series", () => {
+    const resourceAlternative = {
+      permissionIds: ["reserbase.booking-series.manage"],
+      authority: {
+        kind: "RESOURCE",
+        roles: ["ORG_ADMIN", "MANAGER", "EMPLOYEE"],
+        target: "EVERY_AFFECTED_RESOURCE",
+      },
+    };
+    const readAlternatives = [
+      {
+        permissionIds: ["reserbase.booking-series.read"],
+        authority: { kind: "OWNERSHIP", relation: "BOOKING_SERIES_OWNER" },
+      },
+      resourceAlternative,
+    ];
+    const editAlternatives = [
+      {
+        permissionIds: ["reserbase.booking-series.create"],
+        authority: { kind: "OWNERSHIP", relation: "BOOKING_SERIES_OWNER" },
+      },
+      resourceAlternative,
+    ];
+    const createAlternatives = [
+      {
+        permissionIds: ["reserbase.booking-series.create"],
+        authority: { kind: "OWNERSHIP", relation: "REQUEST_PRINCIPAL" },
+      },
       {
         permissionIds: ["reserbase.booking-series.manage"],
         authority: {
@@ -862,35 +892,7 @@ describe("core public operation catalog", () => {
           target: "EVERY_AFFECTED_SCOPE",
         },
       },
-      {
-        permissionIds: ["reserbase.booking-series.manage"],
-        authority: {
-          kind: "RESOURCE",
-          roles: ["ORG_ADMIN", "MANAGER", "EMPLOYEE"],
-          target: "EVERY_AFFECTED_RESOURCE",
-        },
-      },
-    ];
-    const readAlternatives = [
-      {
-        permissionIds: ["reserbase.booking-series.read"],
-        authority: { kind: "OWNERSHIP", relation: "BOOKING_SERIES_OWNER" },
-      },
-      ...managerAlternatives,
-    ];
-    const editAlternatives = [
-      {
-        permissionIds: ["reserbase.booking-series.create"],
-        authority: { kind: "OWNERSHIP", relation: "BOOKING_SERIES_OWNER" },
-      },
-      ...managerAlternatives,
-    ];
-    const createAlternatives = [
-      {
-        permissionIds: ["reserbase.booking-series.create"],
-        authority: { kind: "OWNERSHIP", relation: "REQUEST_PRINCIPAL" },
-      },
-      ...managerAlternatives,
+      { ...resourceAlternative, authority: { ...resourceAlternative.authority, roles: ["EMPLOYEE"] } },
     ];
 
     for (const operationId of [

@@ -2,6 +2,7 @@ import type { OrganizationOperationScope } from "./operation-scope.js";
 
 export const WEBHOOK_PUBLIC_EVENT_TYPES = Object.freeze([
   "booking.created",
+  "booking.hold.confirmed",
   "booking.approved",
   "booking.rejected",
   "booking.assigned",
@@ -53,21 +54,26 @@ export interface WebhookSubscriptionView {
   readonly disabledAt: string | null;
 }
 
+export interface WebhookSubscriptionSelection {
+  readonly organizationId: string;
+  readonly eventType: string;
+  readonly subscriptionId?: string;
+}
+
+export interface WebhookSubscriptionPage {
+  readonly items: readonly WebhookSubscription[];
+  readonly nextAfterSubscriptionId: string | null;
+}
+
 export interface WebhookSubscriptionStore {
-  findActiveForEvent(input: Readonly<{
-    organizationId: string;
-    eventType: string;
-    subscriptionId?: string;
-  }>): Promise<readonly WebhookSubscription[]>;
-  findActiveForEventPage?(input: Readonly<{
-    organizationId: string;
-    eventType: string;
-    subscriptionId?: string;
+  findActiveForEvent(input: WebhookSubscriptionSelection): Promise<readonly WebhookSubscription[]>;
+  findActiveForEventPage?(input: WebhookSubscriptionSelection & Readonly<{
     afterSubscriptionId?: string;
-  }>): Promise<Readonly<{
-    items: readonly WebhookSubscription[];
-    nextAfterSubscriptionId: string | null;
-  }>>;
+  }>): Promise<WebhookSubscriptionPage>;
+  findUnattemptedForEventPage?(input: WebhookSubscriptionSelection & Readonly<{
+    eventId: string;
+    afterSubscriptionId?: string;
+  }>): Promise<WebhookSubscriptionPage>;
 }
 
 export interface WebhookSubscriptionManagementStore
@@ -112,6 +118,7 @@ export interface WebhookSubscriptionManagementStore
 }
 
 export interface WebhookSecretStore {
+  /** Allocate a distinct reference for each issuance, including concurrent requests for the same version. */
   store(input: Readonly<{
     organizationId: string;
     subscriptionId: string;
@@ -123,11 +130,21 @@ export interface WebhookSecretStore {
     reference: string;
     keyId: string;
   }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<string>;
+  /** Remove an allocation idempotently, including if it is already absent. */
   remove(input: Readonly<{
     organizationId: string;
     reference: string;
     keyId: string;
   }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
+}
+
+export function normalizeWebhookResponseContentType(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 8_192 || /[\r\n]/u.test(value)) return null;
+  const mediaType = value.split(";", 1)[0]!.trim().toLowerCase();
+  return mediaType.length <= 255
+    && /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/u.test(mediaType)
+    ? mediaType
+    : null;
 }
 
 export interface WebhookResponseMetadata {
@@ -316,6 +333,10 @@ export interface WebhookDeliveryStore {
   }>): Promise<WebhookDelivery | null>;
   prepare(input: WebhookDeliveryPrepareInput): Promise<WebhookDelivery>;
   beginAttempt(input: WebhookDeliveryIdentity): Promise<WebhookDelivery>;
+  beginActiveAttempt?(input: WebhookDeliveryIdentity): Promise<Readonly<{
+    delivery: WebhookDelivery;
+    subscription: WebhookSubscription;
+  }> | null>;
   markDelivered(
     input: WebhookDeliveryIdentity,
     response: WebhookResponseMetadata,

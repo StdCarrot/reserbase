@@ -1,4 +1,7 @@
 import { createServer, type Socket } from "node:net";
+import { createServer as createTlsServer, getCACertificates, setDefaultCACertificates } from "node:tls";
+
+import { createSmtpTlsIdentity } from "./smtp-tls-identity.js";
 
 export interface CapturedSmtpMessage {
   readonly commands: readonly string[];
@@ -8,18 +11,20 @@ export interface CapturedSmtpMessage {
 
 export async function startSmtpServerFixture(options: Readonly<{
   hangAfterConnect?: boolean;
+  greetingLines?: number;
+  tls?: boolean;
   rejectAuthentication?: boolean;
 }> = {}) {
   const messages: CapturedSmtpMessage[] = [];
   const sockets = new Set<Socket>();
   let connectionCount = 0;
-  const server = createServer((socket) => {
+  const session = (socket: Socket) => {
     connectionCount += 1;
     sockets.add(socket);
     socket.setEncoding("utf8");
     socket.once("close", () => sockets.delete(socket));
     if (options.hangAfterConnect) return;
-    socket.write("220 smtp.fixture ESMTP\r\n");
+    socket.write("220-smtp.fixture\r\n".repeat(options.greetingLines ?? 0) + "220 smtp.fixture ESMTP\r\n");
     let buffer = "";
     let dataLines: string[] | null = null;
     const commands: string[] = [];
@@ -66,7 +71,13 @@ export async function startSmtpServerFixture(options: Readonly<{
         }
       }
     });
-  });
+  };
+  const identity = options.tls ? createSmtpTlsIdentity() : undefined;
+  const server = identity === undefined ? createServer(session) : createTlsServer(identity, session);
+  const originalCertificates = identity === undefined ? undefined : getCACertificates();
+  if (originalCertificates !== undefined && identity !== undefined) {
+    setDefaultCACertificates([...originalCertificates, identity.cert]);
+  }
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => resolve());
@@ -80,6 +91,7 @@ export async function startSmtpServerFixture(options: Readonly<{
     messages,
     port: address.port,
     async close() {
+      if (originalCertificates !== undefined) setDefaultCACertificates(originalCertificates);
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve, reject) => server.close((error) => (
         error === undefined ? resolve() : reject(error)

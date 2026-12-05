@@ -28,6 +28,7 @@ export interface ProductionHostOptions {
   readonly packageDirectory: string | URL;
   readonly scenario: string;
   readonly buildCommand?: ProductionHostCommand;
+  readonly prepare?: (context: ProductionHostContext) => Promise<void>;
   readonly startCommand?: (
     context: ProductionHostContext,
   ) => ProductionHostCommand;
@@ -283,6 +284,7 @@ export async function startProductionHost(
       output,
       options.shutdownTimeoutMs,
     );
+    await options.prepare?.(context);
     owned = await startOwnedProcess({
       args: startCommand.args,
       command: startCommand.command,

@@ -11,6 +11,8 @@ const source = createDataSource();
 function signIn(password, origin = demoOrigin()) {
   return fetch(demoOrigin() + "/api/booking-demo/sign-in", {
     method: "POST",
+    credentials: "omit",
+    redirect: "error",
     headers: { origin, "content-type": "application/json" },
     body: JSON.stringify({ principalId, password }),
   });
@@ -24,6 +26,9 @@ try {
   const denied = await signIn(randomUUID());
   assert.equal(denied.status, 401);
   assert.deepEqual(denied.headers.getSetCookie(), []);
+  const oversized = await signIn("a".repeat(4096));
+  assert.equal(oversized.status, 413);
+  assert.deepEqual(oversized.headers.getSetCookie(), []);
   const signedIn = await signIn(demoPassword());
   assert.equal(signedIn.status, 204);
   const cookies = signedIn.headers.getSetCookie().map((cookie) => cookie.split(";")[0]);

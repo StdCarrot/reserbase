@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { CORE_PUBLIC_PERMISSION_IDS } from "@reserbase/core";
+import { CORE_PUBLIC_PERMISSION_IDS, MAXIMUM_PUBLIC_PAGE_SIZE } from "@reserbase/core";
 
 import type { ReserbaseExtension } from "../extensions/extension-definition.js";
 import {
@@ -13,9 +13,15 @@ import {
 } from "../operations/core-operation-catalog.js";
 import { CORE_ROUTES, type CoreRouteDefinition } from "./core-routes.js";
 import { operationalPaths, operationalSchemas } from "./operational-openapi.js";
-import { publicFieldSchema } from "./request-schema.js";
+import { MAXIMUM_IDEMPOTENCY_KEY_LENGTH, publicFieldSchema } from "./request-schema.js";
 
 export type OpenApiDocument = Readonly<Record<string, unknown>>;
+export type OpenApiOrganizationContext = "CREDENTIAL_BOUND" | "HOST_RESOLVED";
+export interface ConfiguredOpenApiOptions {
+  readonly organizationContext: OpenApiOrganizationContext;
+  readonly apiPath: string;
+  readonly operations: readonly string[];
+}
 
 const HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete"]);
 
@@ -228,6 +234,28 @@ function successResponse(
   definition: PublicOperationDefinition,
   bookingHost: boolean,
 ) {
+  if (definition.operationId === "booking.confirmHold") {
+    return {
+      description: "The confirmed booking summary.",
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["allocationIds", "bookingId", "endInstant", "partySize", "startInstant", "status"],
+            properties: {
+              allocationIds: { type: "array", items: { type: "string", minLength: 1 } },
+              bookingId: { type: "string", minLength: 1 },
+              endInstant: { type: "string", format: "date-time" },
+              partySize: { type: "integer", minimum: 1 },
+              startInstant: { type: "string", format: "date-time" },
+              status: { type: "string", enum: ["CONFIRMED"] },
+            },
+          },
+        },
+      },
+    };
+  }
   if (bookingHost && definition.operationId === "availability.read") {
     return {
       description: "Available candidate starts and published fixed occurrences.",
@@ -254,10 +282,15 @@ function successResponse(
   };
 }
 
+const cursorLimitSchema = Object.freeze({
+  type: "integer", minimum: 1, maximum: MAXIMUM_PUBLIC_PAGE_SIZE,
+});
+
 function operationObject(
   route: CoreRouteDefinition,
   definition: PublicOperationDefinition,
   bookingHost: boolean,
+  organizationContext: OpenApiOrganizationContext,
 ) {
   const parameters = [
     ...pathParameters(route.path).map((name) => parameter(
@@ -270,13 +303,13 @@ function operationObject(
       name,
       "query",
       bookingHost && definition.operationId === "availability.read" && name !== "displayTimeZone",
-      publicFieldSchema(name),
+      name === "limit" && route.adapter === "CURSOR" ? cursorLimitSchema : publicFieldSchema(name),
     )),
-    ...(definition.organizationContextRequired && !bookingHost
+    ...(definition.organizationContextRequired && !bookingHost && organizationContext === "HOST_RESOLVED"
       ? [parameter(
           "X-Organization-Id",
           "header",
-          true,
+          false,
           { type: "string", minLength: 1 },
         )]
       : []),
@@ -285,7 +318,7 @@ function operationObject(
           "Idempotency-Key",
           "header",
           definition.idempotencyRequired,
-          { type: "string", minLength: 1, maxLength: 512 },
+          { type: "string", minLength: 1, maxLength: MAXIMUM_IDEMPOTENCY_KEY_LENGTH },
         )]
       : []),
   ];
@@ -314,12 +347,17 @@ function operationObject(
         },
       },
     },
-    security: definition.anonymousAccess.allowed
+    security: definition.anonymousAccess.allowed && (
+      !definition.organizationContextRequired || organizationContext === "HOST_RESOLVED"
+    )
       ? [{}, { bearerAuth: [] }]
       : [{ bearerAuth: [] }],
     "x-reserbase-errors": [...definition.errorCodes],
     "x-reserbase-idempotency-scope": definition.idempotencyScope,
     "x-reserbase-organization-context": definition.organizationContextRequired,
+    ...(definition.organizationContextRequired
+      ? { "x-reserbase-organization-context-source": organizationContext }
+      : {}),
     "x-reserbase-result-policy": definition.resultPolicy,
     "x-reserbase-scenarios": [...definition.scenarioIds],
   };
@@ -329,14 +367,18 @@ export function createCoreOpenApiDocument(
   selection?: Readonly<{
     routes: readonly CoreRouteDefinition[];
     apiPath: string;
+    organizationContext?: OpenApiOrganizationContext;
   }>,
+  options?: ConfiguredOpenApiOptions,
 ): OpenApiDocument {
   const definitions = new Map(CORE_OPERATION_CATALOG.map((definition) => (
     [definition.operationId, definition]
   )));
   const paths: Record<string, Record<string, unknown>> = {};
   const permissionIds = new Set<string>();
+  const enabledOperations = options === undefined ? undefined : new Set(options.operations);
   for (const route of selection?.routes ?? CORE_ROUTES) {
+    if (enabledOperations !== undefined && !enabledOperations.has(route.operationId)) continue;
     const definition = definitions.get(route.operationId);
     if (definition === undefined) {
       throw new TypeError("The core OpenAPI operation catalog is incomplete.");
@@ -350,7 +392,12 @@ export function createCoreOpenApiDocument(
     if (Object.hasOwn(item, method)) {
       throw new TypeError("The core OpenAPI route table has a collision.");
     }
-    item[method] = operationObject(route, definition, selection !== undefined);
+    item[method] = operationObject(
+      route,
+      definition,
+      selection !== undefined,
+      options?.organizationContext ?? selection?.organizationContext ?? "HOST_RESOLVED",
+    );
     paths[path] = item;
   }
   return deepFreeze({
@@ -359,7 +406,9 @@ export function createCoreOpenApiDocument(
       title: "Reserbase Public API",
       version: "1.0.0",
     },
-    ...(selection === undefined ? {} : { servers: [{ url: selection.apiPath }] }),
+    ...(selection === undefined && options === undefined
+      ? {}
+      : { servers: [{ url: selection?.apiPath ?? options!.apiPath }] }),
     paths: selection === undefined ? { ...paths, ...operationalPaths } : paths,
     components: {
       securitySchemes: {
@@ -388,7 +437,7 @@ export function createCoreOpenApiDocument(
       },
     },
     "x-reserbase-permissions": [
-      ...(selection === undefined ? CORE_PUBLIC_PERMISSION_IDS : permissionIds),
+      ...(selection === undefined && options === undefined ? CORE_PUBLIC_PERMISSION_IDS : permissionIds),
     ].sort(),
   });
 }
@@ -397,8 +446,12 @@ export const CORE_OPENAPI_DOCUMENT = createCoreOpenApiDocument();
 
 export function createConfiguredOpenApiDocument(
   extensions: readonly ReserbaseExtension[],
+  options?: ConfiguredOpenApiOptions,
 ): ComposedOpenApiDocument {
-  return composeExtensionOpenApi(CORE_OPENAPI_DOCUMENT, extensions);
+  return composeExtensionOpenApi(
+    options === undefined ? CORE_OPENAPI_DOCUMENT : createCoreOpenApiDocument(undefined, options),
+    extensions,
+  );
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -616,4 +669,26 @@ export function findOpenApiBreakingChanges(
     }
   }
   return Object.freeze(issues);
+}
+
+/** Compare with the retained contract after correcting its documented cursor bound. */
+export function findRetainedOpenApiBreakingChanges(
+  baseline: unknown,
+  candidate: unknown,
+): readonly string[] {
+  const supportedBaseline = structuredClone(baseline);
+  const priorOperations = indexOperations(supportedBaseline);
+  for (const route of CORE_ROUTES) {
+    if (route.adapter !== "CURSOR") continue;
+    const parameters = priorOperations.get(route.operationId)?.operation.parameters;
+    if (!Array.isArray(parameters)) continue;
+    for (const parameterValue of parameters) {
+      const parameter = record(parameterValue);
+      if (parameter?.in === "query" && parameter.name === "limit"
+        && isDeepStrictEqual(parameter.schema, publicFieldSchema("limit"))) {
+        parameter.schema = cursorLimitSchema;
+      }
+    }
+  }
+  return findOpenApiBreakingChanges(supportedBaseline, candidate);
 }

@@ -41,7 +41,7 @@ export default async function VehicleAdministration({ params }: Readonly<{
       session={session}
       csrfHeaderName={requestContext.csrfHeaderName}
       {...(csrfToken === undefined ? {} : { csrfToken })}
-      availableOperations={Object.keys(autoServiceComposition.server.operations ?? {})}
+      availableOperations={autoServiceComposition.server.administrationOperationIds}
       extensionPages={extensionPages}
     />
   );

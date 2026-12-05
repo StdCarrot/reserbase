@@ -5,6 +5,7 @@ import { BOOKING_EXTENSION_NAMESPACE_PATTERN } from "../operations/commands/book
 import { HttpBoundaryError } from "./api-error.js";
 
 export const MAX_PUBLIC_REQUEST_BODY_BYTES = 1_048_576;
+export const MAXIMUM_IDEMPOTENCY_KEY_LENGTH = 512;
 
 const JSON_MEDIA_TYPE = /^application\/(?:json|[a-z0-9!#$&^_.+-]+\+json)(?:\s*;.*)?$/i;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$/;
@@ -113,6 +114,20 @@ export function requestIdentifier(request: Request) {
     : randomUUID();
 }
 
+export function decodePathParameter(value: string) {
+  if (/%2f|%5c/i.test(value)) throw new TypeError("Path parameter is invalid.");
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch (cause) {
+    throw new TypeError("Path parameter is invalid.", { cause });
+  }
+  if (decoded.length === 0 || decoded === "." || decoded === "..") {
+    throw new TypeError("Path parameter is invalid.");
+  }
+  return decoded;
+}
+
 function* mediaRanges(value: string) {
   let start = 0;
   for (const match of value.matchAll(/"(?:[^"\\]|\\.)*"|[^",]+|,/gu)) {
@@ -178,7 +193,7 @@ export async function readJsonObject(
   request: Request,
   allowedKeys: readonly string[],
   bodyRequired: boolean,
-  fieldSchemas?: Readonly<Record<string, PublicJsonSchema>>,
+  validation?: Readonly<Record<string, PublicJsonSchema>> | ((value: unknown) => boolean),
 ) {
   let source: Uint8Array;
   try {
@@ -210,10 +225,14 @@ export async function readJsonObject(
     });
   }
   const object = requirePlainJsonObject(parsed);
+  if (typeof validation === "function") {
+    if (!validation(object)) throw new TypeError("The request body does not match the public contract.");
+    return Object.freeze({ ...object });
+  }
   const allowed = new Set(allowedKeys);
   if (Object.entries(object).some(([key, value]) => (
     !allowed.has(key)
-    || !matchesSchema(value, fieldSchemas?.[key] ?? publicFieldSchema(key))
+    || !matchesSchema(value, validation?.[key] ?? publicFieldSchema(key))
   ))) {
     throw new TypeError("The request body contains an unknown field.");
   }
@@ -224,6 +243,7 @@ export function readQuery(
   url: URL,
   allowedKeys: readonly string[],
   numericKeys: readonly string[] = [],
+  signedIntegers = false,
 ) {
   const allowed = new Set(allowedKeys);
   const numeric = new Set(numericKeys);
@@ -234,7 +254,8 @@ export function readQuery(
     }
     const value = url.searchParams.get(key)!;
     if (numeric.has(key)) {
-      if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
+      const integer = signedIntegers ? /^(?:0|-?[1-9]\d*)$/u : /^[1-9]\d*$/u;
+      if (!integer.test(value) || !Number.isSafeInteger(Number(value))) {
         throw new TypeError(`Query field ${key} must be a positive integer.`);
       }
       result[key] = Number(value);

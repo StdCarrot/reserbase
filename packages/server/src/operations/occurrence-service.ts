@@ -66,6 +66,7 @@ export function createOccurrenceService(config: Readonly<{
         run: () => config.repository.insert(
           organizationScope(context),
           createInput,
+          context.permissions,
         ),
       });
     },
@@ -90,6 +91,7 @@ export function createOccurrenceService(config: Readonly<{
           organizationScope(context),
           input.occurrenceId,
           updateInput,
+          context.permissions,
         ),
       });
     },
@@ -104,6 +106,7 @@ export function createOccurrenceService(config: Readonly<{
         run: () => config.repository.deactivate(
           organizationScope(context),
           input.occurrenceId,
+          context.permissions,
         ),
       });
     },

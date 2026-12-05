@@ -13,7 +13,7 @@ function callbackHarness(
   acceptImplementation: (
     input: Readonly<{ body: Uint8Array; signature: string }>,
   ) => Promise<unknown> = async () => Object.freeze({
-    eventId: "callback-event",
+    providerEventId: "callback-event",
     state: "PENDING",
   }),
 ) {
@@ -123,7 +123,7 @@ describe("reference payment callback route", () => {
     const harness = callbackHarness(async (input) => {
       acceptedBody = input.body;
       acceptedSignature = input.signature;
-      return Object.freeze({ eventId: "exact-limit", state: "PENDING" });
+      return Object.freeze({ providerEventId: "exact-limit", state: "PENDING" });
     });
 
     const response = await harness.post(callbackRequest({

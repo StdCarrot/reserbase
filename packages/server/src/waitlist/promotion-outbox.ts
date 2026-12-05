@@ -12,6 +12,7 @@ import {
 } from "@reserbase/core";
 import {
   createTypeOrmOutboxRepository,
+  hasOnDemandWaitlistForResourceRelease,
 } from "@reserbase/typeorm";
 import type { DataSource, EntityManager } from "typeorm";
 
@@ -109,17 +110,18 @@ async function targetFor(
       .findOneBy({
         organizationId: booking.organizationId,
         occurrenceId: booking.occurrenceId,
-      }) as Readonly<{ capacityState: "FINITE" | "UNLIMITED" }> | null;
-    if (occurrence === null || occurrence.capacityState !== "FINITE") {
+      }) as Readonly<{ capacityState: "FINITE" | "UNLIMITED"; serviceOfferingId: string; scopeNodeId: string; state: string }> | null;
+    if (occurrence === null || occurrence.capacityState !== "FINITE" || occurrence.state !== "PUBLISHED") {
       return null;
     }
+    const retainsSeries = occurrence.serviceOfferingId === booking.serviceOfferingId && occurrence.scopeNodeId === booking.scopeNodeId;
     return createFixedOccurrenceWaitlistTarget({
       kind: "FIXED_OCCURRENCE",
-      serviceOfferingId: booking.serviceOfferingId,
-      scopeNodeId: booking.scopeNodeId,
+      serviceOfferingId: occurrence.serviceOfferingId,
+      scopeNodeId: occurrence.scopeNodeId,
       occurrenceId: booking.occurrenceId,
-      bookingSeriesId: booking.bookingSeriesId,
-      recurrenceId: booking.recurrenceId,
+      bookingSeriesId: retainsSeries ? booking.bookingSeriesId : null,
+      recurrenceId: retainsSeries ? booking.recurrenceId : null,
       capacityState: "FINITE",
     });
   }
@@ -175,13 +177,62 @@ export async function appendWaitlistPromotionRequest(
   });
 }
 
+async function appendReleasedResourcePartitions(
+  dataSource: DataSource,
+  manager: EntityManager,
+  sourceEventId: string,
+  before: readonly Booking[],
+  after: readonly Booking[],
+  earliest?: string,
+) {
+  const sourceByPartition = new Map<string, Readonly<{ booking: Booking; allocation: InventoryAllocationInput }>>();
+  for (const booking of before) {
+    for (const allocation of booking.allocations) {
+      const key = allocationKey(allocation);
+      if (!sourceByPartition.has(key)) sourceByPartition.set(key, { booking, allocation });
+    }
+  }
+  for (const [partition, intervals] of releasedResourceIntervals(before, after)) {
+    const source = sourceByPartition.get(partition);
+    if (source === undefined) continue;
+    const { booking, allocation } = source;
+    for (const { start, end, units } of intervals) {
+      const releaseStart = earliest === undefined || earliest < start ? start : earliest;
+      if (releaseStart >= end) continue;
+      const target = createOnDemandWaitlistTarget({
+        kind: "ON_DEMAND",
+        serviceOfferingId: booking.serviceOfferingId,
+        scopeNodeId: booking.scopeNodeId,
+        startInstant: releaseStart,
+        endInstant: end,
+        timeZone: booking.timeZone,
+        resourcePreferences: [{ targetKind: allocation.targetKind, targetId: allocation.targetId }],
+      });
+      if (booking.occurrenceId !== null && !await hasOnDemandWaitlistForResourceRelease(manager, booking.organizationId, target)) continue;
+      await appendWaitlistPromotionTargetRequest(dataSource, manager, {
+        aggregateId: booking.bookingId,
+        organizationId: booking.organizationId,
+        releasedQuantity: units,
+        sourceEventId: createHash("sha256")
+          .update(JSON.stringify(["booking-resource-inventory-release", sourceEventId, partition, releaseStart, end]))
+          .digest("hex"),
+        target,
+      });
+    }
+  }
+}
+
 export async function appendBookingInventoryReleaseRequests(
   dataSource: DataSource,
   manager: EntityManager,
   sourceEventId: string,
   before: readonly Booking[],
   after: readonly Booking[],
+  earliestResourceRelease?: string,
 ) {
+  await appendReleasedResourcePartitions(dataSource, manager, sourceEventId, before, after, earliestResourceRelease);
+  if (earliestResourceRelease !== undefined) return;
+
   const releasedSeats = new Map<string, number>();
   for (const [sign, bookings] of [[1, before], [-1, after]] as const) {
     for (const { occurrenceId, partySize } of bookings) {
@@ -190,49 +241,13 @@ export async function appendBookingInventoryReleaseRequests(
       }
     }
   }
-  const replacementByRecurrence = new Map(after.map((booking) => [booking.recurrenceId, booking]));
-  const releasedIntervals = before.some(({ occurrenceId }) => occurrenceId === null)
-    ? releasedResourceIntervals(before, after)
-    : undefined;
-  const reportedOnDemandTargets = new Set<string>();
-  const vacatedBookings = new Map<string, Booking>();
+  const publishedBookings = new Map<string, Booking>();
   for (const booking of before) {
-    const releaseId = createHash("sha256")
-      .update(JSON.stringify(["booking-series-inventory-release", sourceEventId, booking.bookingId]))
-      .digest("hex");
-    if (booking.occurrenceId === null) {
-      const unitsByResource = new Map<string, number>();
-      const allocations = booking.allocations.filter((allocation) => {
-        const key = allocationKey(allocation);
-        const intervals = releasedIntervals?.get(key) ?? [];
-        for (const { start, end, units } of intervals) {
-          if (start < allocation.allocationEndInstant && allocation.allocationStartInstant < end) {
-            unitsByResource.set(key, Math.max(units, unitsByResource.get(key) ?? 0));
-          }
-        }
-        return unitsByResource.has(key);
-      });
-      const target = onDemandTarget(booking, allocations);
-      if (target === null) continue;
-      const targetKey = JSON.stringify(targetPayload(target));
-      if (reportedOnDemandTargets.has(targetKey)) continue;
-      reportedOnDemandTargets.add(targetKey);
-      await appendWaitlistPromotionTargetRequest(dataSource, manager, {
-        aggregateId: booking.bookingId,
-        organizationId: booking.organizationId,
-        releasedQuantity: [...unitsByResource.values()].reduce((sum, units) => sum + units, 0),
-        sourceEventId: releaseId,
-        target,
-      });
-      continue;
-    }
-    const replacement = replacementByRecurrence.get(booking.recurrenceId);
-    if (replacement?.occurrenceId === booking.occurrenceId) continue;
-    if (!vacatedBookings.has(booking.occurrenceId)) {
-      vacatedBookings.set(booking.occurrenceId, booking);
+    if (booking.occurrenceId !== null && !publishedBookings.has(booking.occurrenceId)) {
+      publishedBookings.set(booking.occurrenceId, booking);
     }
   }
-  for (const [occurrenceId, booking] of vacatedBookings) {
+  for (const [occurrenceId, booking] of publishedBookings) {
     const releasedQuantity = releasedSeats.get(occurrenceId) ?? 0;
     if (releasedQuantity <= 0) continue;
     const target = await targetFor(manager, booking);
@@ -242,9 +257,9 @@ export async function appendBookingInventoryReleaseRequests(
       organizationId: booking.organizationId,
       releasedQuantity,
       sourceEventId: createHash("sha256")
-        .update(JSON.stringify(["booking-series-fixed-release", sourceEventId, occurrenceId]))
+        .update(JSON.stringify(["booking-fixed-inventory-release", sourceEventId, occurrenceId]))
         .digest("hex"),
-      seriesRelease: true,
+      seriesRelease: target.bookingSeriesId === null ? undefined : true,
       target,
     });
   }

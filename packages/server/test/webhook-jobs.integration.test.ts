@@ -18,6 +18,7 @@ import {
   createBookingDomainDeliveryHandler,
   createJobRegistry,
   createJobRunner,
+  createWebhookSubscriptionOperationServices,
   createWebhookTestEnqueuer,
   createWebhookDeliveryEffect,
 } from "../src/index.js";
@@ -61,7 +62,7 @@ describe("webhook outbox composition", () => {
       deadlineAt: "2026-07-29T00:00:30.000Z",
       signal: controller.signal,
     });
-    expect(handle).toHaveBeenCalledWith(record, { signal: controller.signal });
+    expect(handle).toHaveBeenCalledWith(record, { signal: controller.signal, deadlineAt: "2026-07-29T00:00:30.000Z" });
   });
 
   test("maps library-created webhook failures to retry and dead-letter classifications", async () => {
@@ -89,7 +90,7 @@ describe("webhook outbox composition", () => {
     })).rejects.toBeInstanceOf(JobPermanentError);
   });
 
-  test("retries a committed SQLite delivery with the same event id and completes its frozen target", async () => {
+  test("retries a committed SQLite delivery with the same event id after a destination cutover", async () => {
     const namespace = typeormAdapter.createDatabaseNamespace({
       dialect: "sqlite",
       tablePrefix: "webhook_recovery_",
@@ -170,10 +171,12 @@ describe("webhook outbox composition", () => {
           },
         },
       });
+      const notify = vi.fn(async () => undefined);
       const runner = createJobRunner({
         outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
         registry: createJobRegistry([createBookingDomainDeliveryHandler({
-          effects: [createWebhookDeliveryEffect(webhook)],
+          progress: typeormAdapter.createTypeOrmBookingDeliveryProgressRepository(dataSource),
+          effects: [createWebhookDeliveryEffect(webhook), { effectId: "test.notification", deliver: notify }],
         })]),
       });
       const input = {
@@ -213,15 +216,16 @@ describe("webhook outbox composition", () => {
       await expect(dataSource.getRepository("ReserbaseWebhookDelivery")
         .findOneByOrFail({ eventId: "event-webhook-recovery" }))
         .resolves.toMatchObject({
-          endpointUrl: "https://hooks.example.test/original",
+          endpointUrl: "https://hooks.example.test/changed",
           state: "DELIVERED",
           attemptCount: 2,
           failureCode: null,
         });
       expect(requests).toHaveLength(2);
+      expect(notify).toHaveBeenCalledOnce();
       expect(requests.map(({ url }) => url)).toEqual([
         "https://hooks.example.test/original",
-        "https://hooks.example.test/original",
+        "https://hooks.example.test/changed",
       ]);
       expect(requests.map(({ headers }) => headers["reserbase-webhook-id"]))
         .toEqual(["event-webhook-recovery", "event-webhook-recovery"]);
@@ -229,6 +233,60 @@ describe("webhook outbox composition", () => {
         .toEqual(["1", "2"]);
     } finally {
       if (dataSource.isInitialized) await dataSource.destroy();
+    }
+  });
+
+  test("rolls back an issued webhook reference when its audit append fails in SQLite", async () => {
+    const namespace = typeormAdapter.createDatabaseNamespace({
+      dialect: "sqlite", tablePrefix: "webhook_issuance_",
+    });
+    const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(namespace);
+    const dataSource = new DataSource({
+      type: "better-sqlite3", database: ":memory:",
+      entities: [...configuration.entities], migrations: [...configuration.migrations],
+    });
+    await dataSource.initialize();
+    try {
+      await dataSource.runMigrations();
+      await typeormAdapter.createTypeOrmTenancyRepositories(dataSource).systemOrganizations.insert({
+        organizationId: "organization-a", displayName: "Organization A", state: "ACTIVE",
+      });
+      const trusted = requireOrganizationContext({
+        principal: { kind: "principal", principalId: "fixture-actor" },
+        organizationId: "organization-a", locale: "en", timeZone: "UTC",
+        permissions: [], requestId: "request-issuance-fixture",
+      });
+      const repository = typeormAdapter.createTypeOrmWebhookRepository(dataSource);
+      const remove = vi.fn(async () => undefined);
+      const service = createWebhookSubscriptionOperationServices({
+        repository,
+        secrets: {
+          async store() { return { reference: "allocated-reference", keyId: "store-key", version: 1 }; },
+          async resolve() { return "unused"; },
+          remove,
+        },
+        issuanceTransaction: (run) => dataSource.transaction((manager) => run({
+          repository: typeormAdapter.createTypeOrmWebhookRepository(dataSource, manager),
+          audit: {
+            async append() { throw new Error("audit write failed"); },
+            async list() { return []; },
+          },
+        })),
+        mutations: { async execute() { throw new Error("unexpected mutation"); } },
+        tests: { async enqueue() { throw new Error("unexpected test"); } },
+      });
+      await expect(service.webhookSubscription.create(trusted, {
+        subscriptionId: "subscription-a",
+        endpointUrl: "https://hooks.example.test/events",
+        eventTypes: ["booking.created"],
+      })).rejects.toThrow("audit write failed");
+      await expect(repository.findById(createOrganizationOperationScope(trusted), "subscription-a"))
+        .resolves.toBeNull();
+      expect(remove).toHaveBeenCalledWith({
+        organizationId: "organization-a", reference: "allocated-reference", keyId: "store-key",
+      });
+    } finally {
+      await dataSource.destroy();
     }
   });
 

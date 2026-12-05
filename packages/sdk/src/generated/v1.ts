@@ -1,3 +1,36 @@
+const PATH_BASE = new URL("https://reserbase.invalid/");
+const ENCODED_SEPARATOR = /%(?:2f|5c)/i;
+const INVALID_PERCENT_ESCAPE = /%(?![0-9a-f]{2})/i;
+
+export function canonicalMountPath(value: unknown): string {
+  if (
+    typeof value !== "string"
+    || value.length < 2
+    || !value.startsWith("/")
+    || value.endsWith("/")
+    || value.includes("//")
+    || value.includes("\\")
+    || value.includes("?")
+    || value.includes("#")
+    || ENCODED_SEPARATOR.test(value)
+    || INVALID_PERCENT_ESCAPE.test(value)
+  ) {
+    throw new TypeError("Public mount paths must be canonical absolute paths");
+  }
+
+  const parsed = new URL(value, PATH_BASE);
+  if (
+    parsed.origin !== PATH_BASE.origin
+    || parsed.pathname !== value
+    || parsed.search !== ""
+    || parsed.hash !== ""
+  ) {
+    throw new TypeError("Public mount paths must be canonical absolute paths");
+  }
+
+  return value;
+}
+
 export type JsonPrimitive = null | boolean | number | string;
 export type JsonValue = JsonPrimitive | JsonObject | readonly JsonValue[];
 export interface JsonObject { readonly [key: string]: JsonValue | undefined }
@@ -198,6 +231,12 @@ export const CORE_OPERATIONS = Object.freeze([
     operationId: "booking.complete",
     method: "POST",
     path: "/bookings/{bookingId}/complete",
+    resultPolicy: "APPLICATION"
+  },
+  {
+    operationId: "booking.confirmHold",
+    method: "POST",
+    path: "/bookings/{bookingId}/confirm-hold",
     resultPolicy: "APPLICATION"
   },
   {
@@ -825,6 +864,7 @@ export type CoreOperationId = "apiCredential.create"
   | "booking.cancel"
   | "booking.changePartySize"
   | "booking.complete"
+  | "booking.confirmHold"
   | "booking.create"
   | "booking.list"
   | "booking.markNoShow"
@@ -948,6 +988,7 @@ export interface ReserbaseClientConfig {
   readonly baseUrl: string;
   readonly fetch?: typeof globalThis.fetch;
   readonly headers?: Readonly<Record<string, string>>;
+  readonly credentials?: RequestCredentials;
 }
 
 export class ReserbaseApiError extends Error {
@@ -970,20 +1011,23 @@ const operationsById = new Map(CORE_OPERATIONS.map((operation) => (
   [operation.operationId as CoreOperationId, operation]
 )));
 
-type OperationalSchema = Readonly<{
+type ResponseSchema = Readonly<{
   $ref?: string;
-  type?: string;
+  type?: string | readonly string[];
   required?: readonly string[];
-  additionalProperties?: false;
-  properties?: Readonly<Record<string, OperationalSchema>>;
-  oneOf?: readonly OperationalSchema[];
-  items?: OperationalSchema;
-  enum?: readonly string[];
+  additionalProperties?: boolean | ResponseSchema;
+  properties?: Readonly<Record<string, ResponseSchema>>;
+  oneOf?: readonly ResponseSchema[];
+  items?: ResponseSchema;
+  enum?: readonly JsonPrimitive[];
   minimum?: number;
   maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  format?: string;
 }>;
 
-const operationalSchemas: Readonly<Record<string, OperationalSchema>> =
+const responseSchemas: Readonly<Record<string, ResponseSchema>> =
   {
   "OperationalProbe": {
     "type": "object",
@@ -1154,37 +1198,203 @@ const operationalSchemas: Readonly<Record<string, OperationalSchema>> =
         }
       }
     }
+  },
+  "ApiError": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "code",
+      "message",
+      "requestId"
+    ],
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      },
+      "details": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "requestId": {
+        "type": "string"
+      }
+    }
   }
 };
+const applicationContracts: Readonly<Record<CoreOperationId, Readonly<{
+  queryFields: readonly string[];
+  schema: ResponseSchema | null;
+}>>> = {
+  "apiCredential.create": {"queryFields":[],"schema":{"type":"object","additionalProperties":false,"required":["resource","secret"],"properties":{"resource":{"type":"object","additionalProperties":false,"required":["credentialId","organizationId","principalId","subjectKind","label","scopes","createdAt","expiresAt","lastUsedAt","revokedAt"],"properties":{"credentialId":{"type":"string","minLength":1},"organizationId":{"type":"string","minLength":1},"principalId":{"type":"string","minLength":1},"subjectKind":{"type":"string","enum":["USER","SERVICE_PRINCIPAL"]},"label":{"type":"string","minLength":1},"scopes":{"type":"array","items":{"type":"string"}},"createdAt":{"type":"string","format":"date-time"},"expiresAt":{"type":["string","null"],"format":"date-time"},"lastUsedAt":{"type":["string","null"],"format":"date-time"},"revokedAt":{"type":["string","null"],"format":"date-time"}}},"secret":{"type":"string","minLength":1,"maxLength":4096}}}},
+  "apiCredential.list": {"queryFields":[],"schema":{}},
+  "apiCredential.revoke": {"queryFields":[],"schema":null},
+  "applicationPassword.create": {"queryFields":[],"schema":{"type":"object","additionalProperties":false,"required":["resource","secret"],"properties":{"resource":{"type":"object","additionalProperties":false,"required":["applicationPasswordId","organizationId","principalId","label","scopes","createdAt","expiresAt","lastUsedAt","revokedAt"],"properties":{"applicationPasswordId":{"type":"string","minLength":1},"organizationId":{"type":"string","minLength":1},"principalId":{"type":"string","minLength":1},"label":{"type":"string","minLength":1},"scopes":{"type":"array","items":{"type":"string"}},"createdAt":{"type":"string","format":"date-time"},"expiresAt":{"type":["string","null"],"format":"date-time"},"lastUsedAt":{"type":["string","null"],"format":"date-time"},"revokedAt":{"type":["string","null"],"format":"date-time"}}},"secret":{"type":"string","minLength":1,"maxLength":4096}}}},
+  "applicationPassword.list": {"queryFields":[],"schema":{}},
+  "applicationPassword.revoke": {"queryFields":[],"schema":null},
+  "audit.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "audit.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "authSession.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "authSession.revoke": {"queryFields":[],"schema":null},
+  "availability.read": {"queryFields":["serviceOfferingId","startLocalDate","endLocalDate","durationMinutes","displayTimeZone"],"schema":{}},
+  "booking.approve": {"queryFields":[],"schema":{}},
+  "booking.assign": {"queryFields":[],"schema":{}},
+  "booking.cancel": {"queryFields":[],"schema":{}},
+  "booking.changePartySize": {"queryFields":[],"schema":{}},
+  "booking.complete": {"queryFields":[],"schema":{}},
+  "booking.confirmHold": {"queryFields":[],"schema":{"type":"object","additionalProperties":false,"required":["allocationIds","bookingId","endInstant","partySize","startInstant","status"],"properties":{"allocationIds":{"type":"array","items":{"type":"string","minLength":1}},"bookingId":{"type":"string","minLength":1},"endInstant":{"type":"string","format":"date-time"},"partySize":{"type":"integer","minimum":1},"startInstant":{"type":"string","format":"date-time"},"status":{"type":"string","enum":["CONFIRMED"]}}}},
+  "booking.create": {"queryFields":[],"schema":{}},
+  "booking.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "booking.markNoShow": {"queryFields":[],"schema":{}},
+  "booking.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "booking.reassign": {"queryFields":[],"schema":{}},
+  "booking.reject": {"queryFields":[],"schema":{}},
+  "booking.reschedule": {"queryFields":[],"schema":{}},
+  "bookingSeries.create": {"queryFields":[],"schema":{}},
+  "bookingSeries.editOccurrence": {"queryFields":[],"schema":{}},
+  "bookingSeries.editWhole": {"queryFields":[],"schema":{}},
+  "bookingSeries.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "bookingSeries.splitForward": {"queryFields":[],"schema":{}},
+  "deadLetter.list": {"queryFields":["cursor","limit"],"schema":{}},
+  "deadLetter.read": {"queryFields":[],"schema":{}},
+  "deadLetter.replay": {"queryFields":[],"schema":{}},
+  "externalIdentity.link": {"queryFields":[],"schema":{}},
+  "externalIdentity.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "externalIdentity.revoke": {"queryFields":[],"schema":null},
+  "membership.create": {"queryFields":[],"schema":{}},
+  "membership.deactivate": {"queryFields":[],"schema":null},
+  "membership.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "membership.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "membership.update": {"queryFields":[],"schema":{}},
+  "multiFactor.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "multiFactor.reset": {"queryFields":[],"schema":null},
+  "notificationTemplate.disable": {"queryFields":[],"schema":null},
+  "notificationTemplate.list": {"queryFields":["cursor","limit"],"schema":{}},
+  "notificationTemplate.put": {"queryFields":[],"schema":{}},
+  "notificationTemplate.read": {"queryFields":[],"schema":{}},
+  "oauthClient.create": {"queryFields":[],"schema":{"type":"object","additionalProperties":false,"required":["resource","secret"],"properties":{"resource":{"type":"object","additionalProperties":false,"required":["clientId","clientType","redirectUris","grantTypes","scopes"],"properties":{"clientId":{"type":"string","minLength":1},"clientType":{"type":"string","enum":["PUBLIC","CONFIDENTIAL"]},"redirectUris":{"type":"array","items":{"type":"string"}},"grantTypes":{"type":"array","items":{"type":"string"}},"scopes":{"type":"array","items":{"type":"string"}}}},"secret":{"type":["string","null"],"minLength":1,"maxLength":4096}}}},
+  "oauthClient.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "oauthClient.revoke": {"queryFields":[],"schema":null},
+  "occurrence.create": {"queryFields":[],"schema":{}},
+  "occurrence.deactivate": {"queryFields":[],"schema":null},
+  "occurrence.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "occurrence.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "occurrence.update": {"queryFields":[],"schema":{}},
+  "organization.read": {"queryFields":[],"schema":{}},
+  "organization.update": {"queryFields":[],"schema":{}},
+  "paymentIntent.cancel": {"queryFields":[],"schema":{}},
+  "paymentIntent.create": {"queryFields":[],"schema":{}},
+  "paymentIntent.reconcile": {"queryFields":[],"schema":{}},
+  "policy.putOverride": {"queryFields":[],"schema":{}},
+  "policy.readResolved": {"queryFields":["policyKey","scopeNodeId","localOwnerKind","localOwnerId","serviceOfferingId"],"schema":{}},
+  "policy.removeOverride": {"queryFields":[],"schema":null},
+  "providerState.list": {"queryFields":["cursor","limit"],"schema":{}},
+  "refundIntent.createFull": {"queryFields":[],"schema":{}},
+  "refundIntent.createPartial": {"queryFields":[],"schema":{}},
+  "refundIntent.reconcile": {"queryFields":[],"schema":{}},
+  "resource.create": {"queryFields":[],"schema":{}},
+  "resource.deactivate": {"queryFields":[],"schema":null},
+  "resource.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "resource.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "resource.update": {"queryFields":[],"schema":{}},
+  "resourcePool.create": {"queryFields":[],"schema":{}},
+  "resourcePool.deactivate": {"queryFields":[],"schema":null},
+  "resourcePool.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "resourcePool.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "resourcePool.update": {"queryFields":[],"schema":{}},
+  "schedule.read": {"queryFields":[],"schema":{}},
+  "schedule.replace": {"queryFields":[],"schema":{}},
+  "scope.create": {"queryFields":[],"schema":{}},
+  "scope.deactivate": {"queryFields":[],"schema":null},
+  "scope.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "scope.move": {"queryFields":[],"schema":{}},
+  "scope.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "scope.update": {"queryFields":[],"schema":{}},
+  "service.create": {"queryFields":[],"schema":{}},
+  "service.deactivate": {"queryFields":[],"schema":null},
+  "service.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "service.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "service.update": {"queryFields":[],"schema":{}},
+  "serviceOffering.create": {"queryFields":[],"schema":{}},
+  "serviceOffering.deactivate": {"queryFields":[],"schema":null},
+  "serviceOffering.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "serviceOffering.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "serviceOffering.update": {"queryFields":[],"schema":{}},
+  "signingKey.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "signingKey.revoke": {"queryFields":[],"schema":null},
+  "signingKey.rotate": {"queryFields":[],"schema":{}},
+  "systemOrganization.create": {"queryFields":[],"schema":{}},
+  "systemOrganization.deactivate": {"queryFields":[],"schema":null},
+  "systemOrganization.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "systemOrganization.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "systemOrganization.update": {"queryFields":[],"schema":{}},
+  "user.create": {"queryFields":[],"schema":{}},
+  "user.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "waitlist.accept": {"queryFields":[],"schema":{}},
+  "waitlist.join": {"queryFields":[],"schema":{}},
+  "waitlist.leave": {"queryFields":[],"schema":null},
+  "waitlist.listManaged": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
+  "waitlist.promote": {"queryFields":[],"schema":{}},
+  "waitlist.readOwn": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "webhookSubscription.create": {"queryFields":[],"schema":{"type":"object","additionalProperties":false,"required":["resource","secret"],"properties":{"resource":{"type":"object","additionalProperties":false,"required":["organizationId","subscriptionId","endpointUrl","eventTypes","state","signingVersion","previousSigningValidUntil","createdAt","updatedAt","disabledAt"],"properties":{"organizationId":{"type":"string","minLength":1},"subscriptionId":{"type":"string","minLength":1},"endpointUrl":{"type":"string","format":"uri","maxLength":2048},"eventTypes":{"type":"array","items":{"type":"string"}},"state":{"type":"string","enum":["ACTIVE","DISABLED"]},"signingVersion":{"type":"integer","minimum":1},"previousSigningValidUntil":{"type":["string","null"],"format":"date-time"},"createdAt":{"type":"string","format":"date-time"},"updatedAt":{"type":"string","format":"date-time"},"disabledAt":{"type":["string","null"],"format":"date-time"}}},"secret":{"type":"string","minLength":1,"maxLength":4096}}}},
+  "webhookSubscription.disable": {"queryFields":[],"schema":null},
+  "webhookSubscription.inspect": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "webhookSubscription.read": {"queryFields":["serviceOfferingId"],"schema":{}},
+  "webhookSubscription.rotate": {"queryFields":[],"schema":{"type":"object","additionalProperties":false,"required":["resource","secret"],"properties":{"resource":{"type":"object","additionalProperties":false,"required":["organizationId","subscriptionId","endpointUrl","eventTypes","state","signingVersion","previousSigningValidUntil","createdAt","updatedAt","disabledAt"],"properties":{"organizationId":{"type":"string","minLength":1},"subscriptionId":{"type":"string","minLength":1},"endpointUrl":{"type":"string","format":"uri","maxLength":2048},"eventTypes":{"type":"array","items":{"type":"string"}},"state":{"type":"string","enum":["ACTIVE","DISABLED"]},"signingVersion":{"type":"integer","minimum":1},"previousSigningValidUntil":{"type":["string","null"],"format":"date-time"},"createdAt":{"type":"string","format":"date-time"},"updatedAt":{"type":"string","format":"date-time"},"disabledAt":{"type":["string","null"],"format":"date-time"}}},"secret":{"type":"string","minLength":1,"maxLength":4096}}}},
+  "webhookSubscription.test": {"queryFields":[],"schema":{}},
+  "webhookSubscription.update": {"queryFields":[],"schema":{}},
+};
 
-function validDiagnostic(schema: OperationalSchema, value: unknown): boolean {
+function validResponse(schema: ResponseSchema, value: unknown): boolean {
   if (schema.$ref !== undefined) {
-    const target = operationalSchemas[schema.$ref.split("/").at(-1) ?? ""];
-    return target !== undefined && validDiagnostic(target, value);
+    const target = responseSchemas[schema.$ref.split("/").at(-1) ?? ""];
+    return target !== undefined && validResponse(target, value);
   }
   if (schema.oneOf !== undefined) {
-    return schema.oneOf.some((candidate) => validDiagnostic(candidate, value));
+    return schema.oneOf.filter((candidate) => validResponse(candidate, value)).length === 1;
   }
+  if (schema.enum !== undefined && !schema.enum.some((candidate) => candidate === value)) return false;
+  if (typeof schema.type === "object") {
+    return schema.type.some((type) => validResponse({ ...schema, type }, value));
+  }
+  if (schema.type === "null") return value === null;
+  if (schema.type === "boolean") return typeof value === "boolean";
   if (schema.type === "string") {
-    return typeof value === "string" && (schema.enum === undefined || schema.enum.includes(value));
+    if (typeof value !== "string") return false;
+    const length = Array.from(value).length;
+    return (schema.minLength === undefined || length >= schema.minLength)
+      && (schema.maxLength === undefined || length <= schema.maxLength);
   }
-  if (schema.type === "integer") {
-    return typeof value === "number" && Number.isSafeInteger(value)
+  if (schema.type === "integer" || schema.type === "number") {
+    return typeof value === "number" && Number.isFinite(value)
+      && (schema.type !== "integer" || Number.isSafeInteger(value))
       && (schema.minimum === undefined || value >= schema.minimum)
       && (schema.maximum === undefined || value <= schema.maximum);
   }
   if (schema.type === "array") {
     const items = schema.items;
-    return items !== undefined && Array.isArray(value)
-      && value.every((item) => validDiagnostic(items, item));
+    return Array.isArray(value) && (items === undefined || value.every((item) => validResponse(items, item)));
   }
-  if (schema.type !== "object" || schema.properties === undefined
-    || typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const fields = schema.properties;
-  return (schema.required ?? []).every((name) => Object.hasOwn(value, name))
-    && Object.entries(value).every(([name, field]) => (
-      Object.hasOwn(fields, name) && validDiagnostic(fields[name]!, field)
-    ));
+  if (schema.type === "object") {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+    const fields = schema.properties ?? {};
+    return (schema.required ?? []).every((name) => Object.hasOwn(value, name))
+      && Object.entries(value).every(([name, field]) => {
+        if (Object.hasOwn(fields, name)) return validResponse(fields[name]!, field);
+        return typeof schema.additionalProperties === "object"
+          ? validResponse(schema.additionalProperties, field)
+          : schema.additionalProperties !== false;
+      });
+  }
+  return schema.type === undefined && value !== undefined;
+}
+
+async function jsonResponse(response: Response): Promise<unknown> {
+  const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (mediaType !== "application/json") return undefined;
+  return response.json().catch(() => undefined);
 }
 
 function apiErrorBody(value: unknown): ApiErrorBody | undefined {
@@ -1194,7 +1404,7 @@ function apiErrorBody(value: unknown): ApiErrorBody | undefined {
     typeof body.code !== "string"
     || typeof body.message !== "string"
     || typeof body.requestId !== "string"
-    || (body.details !== undefined && (typeof body.details !== "object" || body.details === null))
+    || (body.details !== undefined && (typeof body.details !== "object" || body.details === null || Array.isArray(body.details)))
   ) return;
   return {
     code: body.code,
@@ -1210,23 +1420,26 @@ function baseUrl(value: string) {
   const parsed = new URL(value);
   if (
     (parsed.protocol !== "https:" && parsed.protocol !== "http:")
-    || parsed.search !== ""
-    || parsed.hash !== ""
+    || parsed.username !== ""
+    || parsed.password !== ""
+    || parsed.href !== parsed.origin + parsed.pathname
   ) {
     throw new TypeError("Reserbase client base URL is invalid.");
   }
-  return value.replace(/\/+$/, "");
+  return parsed.href.replace(/\/+$/, "");
 }
 
 export class ReserbaseClient {
   readonly #baseUrl: string;
   readonly #fetch: typeof globalThis.fetch;
   readonly #headers: Readonly<Record<string, string>>;
+  readonly #credentials: RequestCredentials;
 
   constructor(config: ReserbaseClientConfig) {
     this.#baseUrl = baseUrl(config.baseUrl);
     this.#fetch = config.fetch ?? globalThis.fetch.bind(globalThis);
     this.#headers = Object.freeze({ ...(config.headers ?? {}) });
+    this.#credentials = config.credentials ?? "same-origin";
   }
 
   #requestHeaders(overrides?: Readonly<Record<string, string>>): Headers {
@@ -1238,19 +1451,21 @@ export class ReserbaseClient {
 
   async #diagnostic(
     path: string,
-    schemas: Readonly<Record<string, OperationalSchema | null>>,
+    schemas: Readonly<Record<string, ResponseSchema | null>>,
     input: DiagnosticInput,
   ): Promise<{ readonly status: number; readonly body: unknown }> {
     const response = await this.#fetch(new Request(new URL(`${this.#baseUrl}${path}`), {
       headers: this.#requestHeaders(input.headers),
+      credentials: this.#credentials,
+      redirect: "error",
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     }));
     const schema = schemas[response.status];
-    if (schema === null && await response.text() === "") {
+    if (schema === null && !response.redirected && await response.text() === "") {
       return { status: response.status, body: undefined };
     }
-    const body: unknown = schema === null ? undefined : await response.json().catch(() => undefined);
-    if (schema != null && validDiagnostic(schema, body)) {
+    const body = schema === null ? undefined : await jsonResponse(response);
+    if (schema != null && !response.redirected && validResponse(schema, body)) {
       return { status: response.status, body };
     }
     throw new ReserbaseApiError(response.status, apiErrorBody(body) ?? {
@@ -1266,16 +1481,25 @@ export class ReserbaseClient {
   ): Promise<JsonValue | undefined> {
     const operation = operationsById.get(operationId);
     if (operation === undefined) throw new TypeError("Core operation is invalid.");
+    const contract = applicationContracts[operationId];
     const path = operation.path.replace(/\{([^}]+)\}/g, (_, key: string) => {
       const value = input.path?.[key];
       if (typeof value !== "string" || value.length === 0) {
         throw new TypeError(`Path field ${key} is required.`);
+      }
+      if (value === "." || value === ".." || value.includes("/") || value.includes("\\")) {
+        throw new TypeError(`Path field ${key} cannot be represented as a URL segment.`);
       }
       return encodeURIComponent(value);
     });
     const url = new URL(`${this.#baseUrl}${path}`);
     for (const [key, value] of Object.entries(input.query ?? {})) {
       if (value !== undefined && value !== null) {
+        if (!contract.queryFields.includes(key)
+          || (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean")
+          || (typeof value === "number" && !Number.isFinite(value))) {
+          throw new TypeError(`Query field ${key} is invalid for this operation.`);
+        }
         url.searchParams.set(key, String(value));
       }
     }
@@ -1290,18 +1514,12 @@ export class ReserbaseClient {
     const response = await this.#fetch(new Request(url, {
       method: operation.method,
       headers,
+      credentials: this.#credentials,
+      redirect: "error",
       ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     }));
-    const text = response.status === 204 ? "" : await response.text();
-    let decoded: unknown;
-    if (text !== "") {
-      try {
-        decoded = JSON.parse(text);
-      } catch {
-        decoded = text;
-      }
-    }
+    const decoded = response.status === 204 ? undefined : await jsonResponse(response);
     if (!response.ok) {
       const body = apiErrorBody(decoded) ?? {
         code: "INVALID_API_ERROR",
@@ -1309,6 +1527,15 @@ export class ReserbaseClient {
         requestId: response.headers.get("x-request-id") ?? "unknown",
       };
       throw new ReserbaseApiError(response.status, body);
+    }
+    if (response.redirected || (contract.schema === null
+      ? response.status !== 204
+      : !validResponse(contract.schema, decoded))) {
+      throw new ReserbaseApiError(response.status, {
+        code: "INVALID_API_RESPONSE",
+        message: "The server returned an invalid operation response.",
+        requestId: response.headers.get("x-request-id") ?? "unknown",
+      });
     }
     return decoded as JsonValue | undefined;
   }
@@ -1375,6 +1602,10 @@ export class ReserbaseClient {
 
   bookingComplete(input: OperationInput = {}) {
     return this.invoke("booking.complete", input);
+  }
+
+  bookingConfirmHold(input: OperationInput = {}) {
+    return this.invoke("booking.confirmHold", input);
   }
 
   bookingCreate(input: BookingCreateInput = {}) {

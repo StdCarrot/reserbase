@@ -4,7 +4,8 @@ export type NotificationSafeFailureCode =
   | "SMTP_CONNECTION_FAILED"
   | "SMTP_PROTOCOL_FAILED"
   | "SMTP_AUTHENTICATION_FAILED"
-  | "SMTP_DELIVERY_REJECTED";
+  | "SMTP_DELIVERY_REJECTED"
+  | "SMTP_TEMPLATE_INVALID";
 
 const notificationFailureBrand = Symbol("reserbase.notificationFailure");
 const createdNotificationFailures = new WeakSet<object>();
@@ -16,6 +17,7 @@ const FAILURE_POLICY = Object.freeze({
   SMTP_PROTOCOL_FAILED: "SMTP protocol negotiation failed.",
   SMTP_AUTHENTICATION_FAILED: "SMTP authentication failed.",
   SMTP_DELIVERY_REJECTED: "SMTP delivery was rejected.",
+  SMTP_TEMPLATE_INVALID: "Notification template could not be rendered for this recipient.",
 } satisfies Readonly<Record<NotificationSafeFailureCode, string>>);
 
 export interface NotificationSafeFailureMetadata {

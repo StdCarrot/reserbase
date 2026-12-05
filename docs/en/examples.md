@@ -8,12 +8,16 @@ The six product examples pair a reservation model with a Next.js host. Reservati
 | --- | --- | --- |
 | Meeting room | On-demand duration and buffers, scope policy inheritance, tenant isolation, and contention. The home page links to the administration application. | [Meeting room host](../../examples/meeting-room/src/reserbase.ts) |
 | Auto service | Atomic technician and bay allocation, vehicle compatibility, reassignment, and an administration extension that persists host-owned vehicle data. | [Auto service host](../../examples/auto-service/src/reserbase.ts) |
-| Salon | Customer selection, automatic assignment, manager approval, and manual stylist assignment through a browser booking flow. | [Salon host](../../examples/salon/src/reserbase.ts) |
+| Salon | Customer selection, automatic assignment, manager approval, manual stylist assignment, and explicit hold confirmation in the browser. | [Salon host](../../examples/salon/src/reserbase.ts) |
 | Clinic | Specialty and practitioner constraints, eligible pools, and scheduling intake. The shipped page identifies the host. The booking flow is exercised through the API. | [Clinic host](../../examples/clinic/src/reserbase.ts) |
 | Museum | Fixed sessions and flexible admission, finite and unlimited capacity, party-size changes, and waitlist promotion. The browser page searches admission times and creates bookings. | [Museum host](../../examples/museum/src/reserbase.ts) |
 | Academy | Fixed classes, atomic recurring enrollment, schedule exceptions, waitlist behavior, and series editing. | [Academy host](../../examples/academy/src/reserbase.ts) |
 
 The Clinic example carries specialty, practitioner, and visit type forward to a replacement booking when those fields are omitted. It reads intake by organization and original booking ID, validates the replacement intake against the offering and allocation, and retains the original intake with the original booking. A booking with missing historical intake needs [reconciliation](../../RECOVERY.md#historical-booking-extension-data) before it can be replaced.
+
+Clinic cancellation accepts `CUSTOMER_REQUEST`, `SCHEDULE_CHANGE`, `PRACTITIONER_UNAVAILABLE`, or `null`. Booking detail and list responses show `null` for older cancellation reasons outside this set.
+
+Salon, Museum, and Academy reset customer drafts, receipts, and pending intents when the session changes. They recheck on focus and visibility changes. While visible, they poll every two seconds as a fallback for browser cookie notifications. Their hosts verify the active session before dispatching each browser operation.
 
 ## Run the reservation tests
 

@@ -45,6 +45,10 @@ export interface ScopeService {
   deactivate(context: TrustedOrganizationContext, input: ScopeDeactivateCommand): Promise<ReturnType<typeof operationResult>>;
 }
 
+function scopeAudit(scope: Readonly<{ parentScopeNodeId: string | null; state: string }>) {
+  return { parentScopeNodeId: scope.parentScopeNodeId, state: scope.state };
+}
+
 export function createScopeService(config: Readonly<{
   queries: PublicScopeRepository;
   records: ScopeRepository;
@@ -73,9 +77,10 @@ export function createScopeService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         requestValue: createInput,
         action: "scope.created",
+        auditChange: scopeAudit,
         target: { type: "scope", id: input.scopeNodeId },
         category: "CREATED",
-        run: () => config.hierarchy.createScope(context, createInput),
+        run: () => config.hierarchy.createScope(context, createInput, true),
       });
     },
     update(context, input) {
@@ -84,6 +89,7 @@ export function createScopeService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         requestValue: input,
         action: "scope.updated",
+        auditChange: scopeAudit,
         target: { type: "scope", id: input.scopeNodeId },
         category: "VALUE",
         run: () => config.records.updateDetails(context, input.scopeNodeId, {
@@ -98,6 +104,7 @@ export function createScopeService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         requestValue: input,
         action: "scope.moved",
+        auditChange: scopeAudit,
         target: { type: "scope", id: input.scopeNodeId },
         category: "VALUE",
         run: () => config.hierarchy.moveScope(
@@ -114,6 +121,7 @@ export function createScopeService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         requestValue: input,
         action: "scope.deactivated",
+        auditChange: scopeAudit,
         target: { type: "scope", id: input.scopeNodeId },
         category: "EMPTY",
         run: () => config.records.updateDetails(context, input.scopeNodeId, {

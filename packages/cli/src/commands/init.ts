@@ -5,6 +5,7 @@ import { installationConfigFile, loadConfig, resolveInstallationConfig } from ".
 import { composeProxy, composeRoute } from "../files/compose-host.js";
 import {
   applyChanges,
+  assertInstallationRoot,
   createProposal,
   inspect,
   readProjectFile,
@@ -101,6 +102,7 @@ async function appEntries(root: string, folder: string, pattern: string[] = []):
     if (entry.isSymbolicLink()) {
       await inspect(root, path);
     } else if (entry.isDirectory()) {
+      await inspect(root, path);
       if (interception.test(entry.name)) {
         throw new Error(`Cannot determine the route overlap of ${path}.`);
       }
@@ -133,6 +135,7 @@ function routeCandidate(entry: AppEntry, app: string, mount: string[]) {
 
 export async function planInstallation(directory: string) {
   const root = await realpath(resolve(directory));
+  await assertInstallationRoot(root);
   if (await readProjectFile(root, "package.json") === undefined) {
     throw new Error("Installation requires a host package.json.");
   }

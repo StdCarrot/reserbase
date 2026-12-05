@@ -31,7 +31,7 @@ export function renderMeetingRoomAdministration(input: Readonly<{
       currentPath={currentPath}
       session={input.session}
       csrfHeaderName={meetingRoom.next.requestContext.csrfHeaderName}
-      availableOperations={Object.keys(meetingRoom.next.server.operations ?? {})}
+      availableOperations={meetingRoom.next.server.administrationOperationIds}
       {...(input.csrfToken === undefined ? {} : { csrfToken: input.csrfToken })}
     />
   );

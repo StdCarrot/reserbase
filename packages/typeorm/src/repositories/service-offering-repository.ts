@@ -22,7 +22,7 @@ import {
   tenantIdentity,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runDatabaseOperation, runInTransaction } from "./transaction.js";
+import { repositoryTransactionAccess } from "./transaction.js";
 
 function offeringFromRow(row: ServiceOfferingRecord): ServiceOffering {
   return createServiceOffering({
@@ -90,14 +90,15 @@ async function validateRelations(
 
 export function createServiceOfferingRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): ServiceOfferingRepository {
-  const repository = dataSource.getRepository(serviceOfferingEntityName);
+  const access = repositoryTransactionAccess(dataSource, suppliedManager);
 
   return Object.freeze<ServiceOfferingRepository>({
     async findById(context, id) {
       const where = tenantIdentity(context, id, "serviceOfferingId");
-      return runDatabaseOperation(dataSource, async () => {
-        const row = await repository.findOneBy(where);
+      return access.read(async (manager) => {
+        const row = await manager.getRepository(serviceOfferingEntityName).findOneBy(where);
         return row === null
           ? null
           : offeringFromRow(row as ServiceOfferingRecord);
@@ -121,7 +122,7 @@ export function createServiceOfferingRepository(
         state: input.state,
       } as ServiceOffering);
       try {
-        return await runInTransaction(dataSource, async (manager) => {
+        return await access.write(async (manager) => {
           await validateRelations(manager, offering);
           await manager.getRepository(serviceOfferingEntityName).insert(
             offeringRecord(offering),
@@ -135,7 +136,7 @@ export function createServiceOfferingRepository(
     async update(context, id, input: UpdateServiceOfferingInput) {
       const where = tenantIdentity(context, id, "serviceOfferingId");
       try {
-        return await runInTransaction(dataSource, async (manager) => {
+        return await access.write(async (manager) => {
           const existing = await manager
             .getRepository(serviceOfferingEntityName)
             .findOneBy(where);
@@ -184,7 +185,7 @@ export function createServiceOfferingRepository(
     },
     async deactivate(context, id) {
       const where = tenantIdentity(context, id, "serviceOfferingId");
-      return runInTransaction(dataSource, async (manager) => {
+      return access.write(async (manager) => {
         const transactionRepository = manager.getRepository(
           serviceOfferingEntityName,
         );

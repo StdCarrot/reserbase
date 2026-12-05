@@ -114,6 +114,7 @@ async function fixture() {
         required: false,
         state: "UNCONFIGURED",
         errorCode: "SMTP_NOT_CONFIGURED",
+        ...{ relayCredential: "private-host-value" },
       },
     ],
   });
@@ -121,12 +122,33 @@ async function fixture() {
 }
 
 describe("delivery administration operations", () => {
+  test.each([
+    { subject: "Update {{ malformed }}" },
+    { subject: "Subject\nAdditional header" },
+    { subject: "x".repeat(256) },
+    { text: "Unknown value {{unavailable}}" },
+  ])("rejects an invalid SMTP template before publishing", async (invalid) => {
+    const current = await fixture();
+    await expect(current.service.notificationTemplate.put(context("organization-a"), {
+      templateId: "booking-en",
+      eventType: "booking.created",
+      locale: "en",
+      revision: 1,
+      lifecycleState: "ACTIVE",
+      subject: "Booking {{aggregateId}}",
+      text: "Your booking was created.",
+      html: null,
+      idempotencyKey: "invalid-template",
+      ...invalid,
+    })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  });
+
   test("puts, lists, reads, and disables organization notification templates", async () => {
     const current = await fixture();
     const trusted = context("organization-a");
     await expect(current.service.notificationTemplate.put(trusted, {
-      templateId: "booking-confirmed-en",
-      eventType: "booking.confirmed",
+      templateId: "booking-approved-en",
+      eventType: "booking.approved",
       locale: "en",
       revision: 1,
       lifecycleState: "ACTIVE",
@@ -143,21 +165,21 @@ describe("delivery administration operations", () => {
       limit: 10,
     })).resolves.toMatchObject({
       payload: {
-        items: [{ templateId: "booking-confirmed-en" }],
+        items: [{ templateId: "booking-approved-en" }],
         nextCursor: null,
       },
     });
     await expect(current.service.notificationTemplate.read(
       trusted,
-      "booking-confirmed-en",
+      "booking-approved-en",
     )).resolves.toMatchObject({ payload: { lifecycleState: "ACTIVE" } });
     await expect(current.service.notificationTemplate.disable(trusted, {
-      templateId: "booking-confirmed-en",
+      templateId: "booking-approved-en",
       idempotencyKey: "template-disable",
     })).resolves.toMatchObject({ category: "EMPTY", payload: null });
     await expect(current.notifications.findById(
       "organization-a",
-      "booking-confirmed-en",
+      "booking-approved-en",
     )).resolves.toMatchObject({ lifecycleState: "INACTIVE", revision: 2 });
     await expect(current.dataSource.getRepository("ReserbaseAuditEntry").count())
       .resolves.toBe(2);
@@ -249,6 +271,6 @@ describe("delivery administration operations", () => {
         nextCursor: null,
       },
     });
-    expect(JSON.stringify(first)).not.toMatch(/secret|credential/i);
+    expect(JSON.stringify(first)).not.toMatch(/secret|credential|private-host-value/i);
   });
 });

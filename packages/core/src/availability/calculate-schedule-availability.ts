@@ -39,6 +39,57 @@ export interface CalculateScheduleAvailabilityInput {
 
 const MINUTE_MILLISECONDS = 60_000;
 
+type ScheduleIntervalInput = Readonly<{
+  schedule: Schedule;
+  startInstant: string;
+  endInstant: string;
+  nowInstant: string;
+}>;
+
+function fitsElapsedInterval(start: number, end: number, closes: readonly number[]) {
+  const close = closes.find((candidate) => candidate > start);
+  return close !== undefined && end <= close;
+}
+
+export function findScheduleAvailabilitySlot(
+  input: ScheduleIntervalInput,
+): AvailabilitySlot | null {
+  const snapshot = snapshotPlainRecord(input, "Schedule interval input");
+  const schedule = requireCreatedSchedule(snapshot.schedule);
+  const startInstant = requireUtcInstant(snapshot.startInstant);
+  const start = Date.parse(startInstant);
+  const end = Date.parse(requireUtcInstant(snapshot.endInstant));
+  const now = Date.parse(requireUtcInstant(snapshot.nowInstant));
+  if (
+    !schedulePermitsDuration(schedule, (end - start) / MINUTE_MILLISECONDS)
+    || start < now + schedule.leadTimeMinutes * MINUTE_MILLISECONDS
+    || start > now + schedule.bookingHorizonMinutes * MINUTE_MILLISECONDS
+  ) {
+    return null;
+  }
+  const { localDate, localTime } = localDateTimeForInstant({
+    instant: startInstant,
+    timeZone: schedule.timeZone,
+  });
+  const starts = resolveLocalDateTime({ localDate, localTime, timeZone: schedule.timeZone });
+  if (!starts.includes(startInstant)) {
+    return null;
+  }
+  const startMinute = localTimeMinutes(localTime);
+  const fits = scheduleIntervalsForDate(schedule, localDate).some((interval) => {
+    const offset = startMinute - localTimeMinutes(interval.startTime);
+    return offset >= 0
+      && offset % schedule.startIncrementMinutes === 0
+      && startMinute < localTimeMinutes(interval.endTime)
+      && fitsElapsedInterval(start, end, resolveLocalIntervalBoundary({
+        localDate,
+        localTime: interval.endTime,
+        timeZone: schedule.timeZone,
+      }).map(Date.parse));
+  });
+  return fits ? availabilitySlot(schedule, schedule.timeZone, startInstant, start, end) : null;
+}
+
 function availabilityInstant(milliseconds: number): UtcInstant {
   if (!Number.isSafeInteger(milliseconds)) {
     throw new TypeError(
@@ -56,6 +107,22 @@ function availabilityInstant(milliseconds: number): UtcInstant {
     );
   }
   return requireUtcInstant(date.toISOString());
+}
+
+function availabilitySlot(
+  schedule: Schedule,
+  displayTimeZone: TimeZone,
+  startInstant: UtcInstant,
+  start: number,
+  end: number,
+): AvailabilitySlot {
+  return Object.freeze({
+    allocationEndInstant: availabilityInstant(end + schedule.cleanupBufferMinutes * MINUTE_MILLISECONDS),
+    allocationStartInstant: availabilityInstant(start - schedule.setupBufferMinutes * MINUTE_MILLISECONDS),
+    displayTimeZone,
+    endInstant: availabilityInstant(end),
+    startInstant,
+  });
 }
 
 export function calculateScheduleAvailability(
@@ -111,16 +178,13 @@ export function calculateScheduleAvailability(
   while (localDate <= effectiveEndLocalDate) {
     for (const interval of scheduleIntervalsForDate(schedule, localDate)) {
       const intervalStart = localTimeMinutes(interval.startTime);
-      const lastStart = localTimeMinutes(interval.endTime) - durationMinutes;
+      const intervalEndMinute = localTimeMinutes(interval.endTime);
       const intervalEndCandidates = resolveLocalIntervalBoundary({
         localDate,
         localTime: interval.endTime,
         timeZone: schedule.timeZone,
       }).map((instant) => new Date(instant).getTime());
-      for (
-        let startMinutes = intervalStart;
-        startMinutes <= lastStart;
-      ) {
+      for (let startMinutes = intervalStart; startMinutes < intervalEndMinute;) {
         const startCandidates = resolveLocalDateTime({
           localDate,
           localTime: localTimeFromMinutes(startMinutes),
@@ -131,30 +195,13 @@ export function calculateScheduleAvailability(
           if (start < earliestStart || start > latestStart) {
             continue;
           }
-          const intervalEnd = intervalEndCandidates.find(
-            (candidate) => candidate > start,
-          );
-          if (intervalEnd === undefined) {
-            continue;
-          }
           const end = start + durationMinutes * MINUTE_MILLISECONDS;
-          const endInstant = availabilityInstant(end);
-          if (end > intervalEnd) {
+          if (!fitsElapsedInterval(start, end, intervalEndCandidates)) {
             continue;
           }
-          availabilitySlots.push(Object.freeze({
-            allocationEndInstant: availabilityInstant(
-              end + schedule.cleanupBufferMinutes * MINUTE_MILLISECONDS,
-            ),
-            allocationStartInstant: availabilityInstant(
-              start - schedule.setupBufferMinutes * MINUTE_MILLISECONDS,
-            ),
-            displayTimeZone,
-            endInstant,
-            startInstant,
-          }));
+          availabilitySlots.push(availabilitySlot(schedule, displayTimeZone, startInstant, start, end));
         }
-        if (schedule.startIncrementMinutes > lastStart - startMinutes) {
+        if (schedule.startIncrementMinutes >= intervalEndMinute - startMinutes) {
           break;
         }
         startMinutes += schedule.startIncrementMinutes;

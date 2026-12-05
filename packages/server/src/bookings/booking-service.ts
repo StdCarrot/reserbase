@@ -3,9 +3,11 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   StableError,
   approveBooking,
+  bookingHoldConfirmationConflict,
   cancelBooking,
   changeBookingPartySize,
   completeBooking,
+  confirmBookingHold,
   createApplicationResult,
   createAuditAppendInput,
   createBookingLifecyclePolicySnapshot,
@@ -19,6 +21,7 @@ import {
   rescheduleBooking,
   resourceAssignmentConflict,
   satisfyBookingRequirement,
+  findScheduleAvailabilitySlot,
   startBooking,
   markBookingNoShow,
   type Booking,
@@ -38,9 +41,11 @@ import {
   expireFixedPartyGrowthHoldsInTransaction,
   createTypeOrmIdempotencyRepository,
   createTypeOrmOutboxRepository,
+  hasLiveOperationPermission,
   readDatabaseTime,
   retryInventoryTransaction,
   runTypeOrmBookingTransitionTransaction,
+  waitlistEntryIdForBooking,
   type InventoryRetryOptions,
   type TypeOrmBookingTransitionRepository,
 } from "@reserbase/typeorm";
@@ -56,13 +61,13 @@ import { projectBookingSeriesCalendar } from "../caldav/calendar-series-projecti
 import { appendRejectedBookingRefund } from "../payments/payment-service.js";
 import {
   appendBookingInventoryReleaseRequests,
-  appendWaitlistPromotionRequest,
 } from "../waitlist/promotion-outbox.js";
 import {
   createPublicBookingApproveCommand,
   createPublicBookingAssignCommand,
   createPublicBookingCancelCommand,
   createPublicBookingCompleteCommand,
+  createPublicBookingConfirmHoldCommand,
   createPublicBookingCreateCommand,
   createPublicBookingNoShowCommand,
   createPublicBookingPartySizeCommand,
@@ -72,6 +77,7 @@ import {
   type PublicBookingApproveCommand,
   type PublicBookingAssignCommand,
   type PublicBookingCancelCommand,
+  type PublicBookingConfirmHoldCommand,
   type PublicBookingCreateCommand,
   type PublicBookingPartySizeCommand,
   type PublicBookingReassignCommand,
@@ -175,6 +181,7 @@ export interface BookingService {
   reschedulePublic(context: TrustedOrganizationContext, input: PublicBookingRescheduleCommand): Promise<StoredIdempotencyOutcome>;
   changePartySizePublic(context: TrustedOrganizationContext, input: PublicBookingPartySizeCommand): Promise<StoredIdempotencyOutcome>;
   cancelPublic(context: TrustedOrganizationContext, input: PublicBookingCancelCommand): Promise<StoredIdempotencyOutcome>;
+  confirmHoldPublic(context: TrustedOrganizationContext, input: PublicBookingConfirmHoldCommand): Promise<StoredIdempotencyOutcome>;
   completePublic(context: TrustedOrganizationContext, input: PublicBookingTerminalCommand): Promise<StoredIdempotencyOutcome>;
   markNoShowPublic(context: TrustedOrganizationContext, input: PublicBookingTerminalCommand): Promise<StoredIdempotencyOutcome>;
   approve(
@@ -281,30 +288,6 @@ function digestIdentifiers(values: readonly string[]) {
   return createHash("sha256").update(JSON.stringify([...values].sort()), "utf8").digest("hex");
 }
 
-function releasedQuantity(previous: Booking, next: Booking) {
-  if (previous.occurrenceId !== null) {
-    return Math.max(0, previous.partySize - next.partySize);
-  }
-  const previousUnits = previous.allocations.reduce(
-    (total, allocation) => total + allocation.quantity,
-    0,
-  );
-  const nextUnits = next.allocations.reduce(
-    (total, allocation) => total + allocation.quantity,
-    0,
-  );
-  return Math.max(0, previousUnits - nextUnits);
-}
-
-function cancellationReleasedQuantity(booking: Booking) {
-  return booking.occurrenceId === null
-    ? booking.allocations.reduce(
-        (total, allocation) => total + allocation.quantity,
-        0,
-      )
-    : booking.partySize;
-}
-
 type MutationPlan = Readonly<{
   action: string;
   auditEntryId: string;
@@ -312,6 +295,7 @@ type MutationPlan = Readonly<{
   idempotencyKey: string | null;
   operation: string;
   requestValue: unknown;
+  authorizeReplay?(repository: TypeOrmBookingTransitionRepository, manager: EntityManager): Promise<unknown>;
   run(
     repository: TypeOrmBookingTransitionRepository,
     manager: EntityManager,
@@ -340,6 +324,16 @@ function policyRequirementId(
   return record.requirementId === undefined
     ? policyKey
     : requireIdentifier(record.requirementId);
+}
+
+function approvalRule(policies: readonly ResolvedInheritedPolicy[]): "MANAGER" | "EMPLOYEE" {
+  const value = resolvedPolicyValue(policies, "approval");
+  const rule = typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Readonly<Record<string, JsonCompatibleValue>>).rule
+    : undefined;
+  if (rule === undefined || rule === "MANAGER") return "MANAGER";
+  if (rule === "EMPLOYEE") return "EMPLOYEE";
+  throw new StableError("REQUEST_VALIDATION_FAILED", "The configured approval rule is invalid.");
 }
 
 function nonnegativePolicyMinutes(
@@ -446,7 +440,7 @@ function allocationInputs(
   }));
 }
 
-function requireExpectedOccurrenceInterval(
+export function requireExpectedOccurrenceInterval(
   requestedTime: PublicBookingCreateCommand["requestedTime"],
   source: BookingCommandSourceSnapshot,
 ) {
@@ -457,6 +451,19 @@ function requireExpectedOccurrenceInterval(
   if (source.occurrence?.startInstant !== startInstant || source.occurrence.endInstant !== endInstant) {
     throw new StableError("OCCURRENCE_INTERVAL_CONFLICT", "The published occurrence interval changed.");
   }
+}
+
+export function requirePublicOfferingSchedule(
+  source: BookingCommandSourceSnapshot,
+  startInstant: string,
+  endInstant: string,
+) {
+  if (source.offering.inventoryMode !== "ON_DEMAND") return;
+  const schedule = source.offeringSchedule;
+  if (schedule !== null && findScheduleAvailabilitySlot({
+    schedule, startInstant, endInstant, nowInstant: source.databaseTime,
+  }) !== null) return;
+  throw new StableError("SCHEDULE_NOT_AVAILABLE", "The requested time is outside the offering schedule.");
 }
 
 export function preparePublicBookingStartInput(
@@ -490,6 +497,7 @@ export function preparePublicBookingStartInput(
     ?? (requested.kind === "ON_DEMAND" ? requested.startInstant : "");
   const endInstant = occurrence?.endInstant
     ?? (requested.kind === "ON_DEMAND" ? requested.endInstant : "");
+  requirePublicOfferingSchedule(source, startInstant, endInstant);
   const timeZone = occurrence?.timeZone
     ?? (requested.kind === "ON_DEMAND" ? requested.timeZone : "");
   const approvalRequirementId = policyRequirementId(
@@ -527,6 +535,7 @@ export function preparePublicBookingStartInput(
     ]),
     policySnapshot: createBookingLifecyclePolicySnapshot({
       approvalRequirementId,
+      ...(approvalRequirementId === null ? {} : { approvalRule: approvalRule(source.resolvedPolicies) }),
       paymentRequirementId,
       paymentTiming: paymentRequirementId === null
         ? null
@@ -687,16 +696,28 @@ export function createBookingService(config: Readonly<{
                   key: plan.idempotencyKey as string,
                   requestValue: plan.requestValue,
                 });
-            if (claim?.state === "REPLAY") {
-              rejectRetiredCalDavReplay(plan.operation, plan.idempotencyKey);
-              return claim.outcome;
-            }
-
             const repository = createTypeOrmBookingTransitionRepository(
               dataSource,
               manager,
             );
+            if (claim?.state === "REPLAY") {
+              rejectRetiredCalDavReplay(plan.operation, plan.idempotencyKey);
+              await plan.authorizeReplay?.(repository, manager);
+              return claim.outcome;
+            }
+            const retainsAllocationHistory = ["booking.approve", "booking.assign", "booking.reassign", "booking.reschedule", "booking.changePartySize"]
+              .includes(plan.operation);
+            const endsScheduledBooking = plan.operation === "booking.complete" || plan.operation === "booking.markNoShow";
+            const previous = retainsAllocationHistory || endsScheduledBooking
+              ? await repository.findById(context, plan.bookingId, { deferInventoryLocks: true })
+              : null;
             const booking = await plan.run(repository, manager);
+            if (previous !== null && ["booking.approve", "booking.assign", "booking.reassign"].includes(plan.operation)) {
+              await appendBookingInventoryReleaseRequests(dataSource, manager, plan.auditEntryId, [previous], [booking]);
+            }
+            if (previous !== null && endsScheduledBooking) {
+              await appendBookingInventoryReleaseRequests(dataSource, manager, plan.auditEntryId, [previous], [], booking.updatedInstant);
+            }
             if (plan.operation === "booking.create" || plan.operation === "booking.reschedule" || plan.operation === "booking.cancel") {
               await projectCalDavBookingInTransaction({
                 operation: plan.operation, idempotencyKey: plan.idempotencyKey,
@@ -722,6 +743,8 @@ export function createBookingService(config: Readonly<{
               action: plan.action,
               target: { type: "booking", id: booking.bookingId },
               changeSummary: {
+                ...(previous === null || JSON.stringify(previous.allocations) === JSON.stringify(booking.allocations)
+                  ? {} : { previousAllocations: previous.allocations.map((allocation) => ({ ...allocation })) }),
                 allocationIds: booking.allocations.map(
                   ({ bookingAllocationId }) => bookingAllocationId,
                 ),
@@ -853,7 +876,7 @@ export function createBookingService(config: Readonly<{
           const booking = await repository.apply(context, startBooking({
             ...prepared,
             externalIdentifiers: extension?.externalIdentifiers ?? prepared.externalIdentifiers,
-          }));
+          }), { deriveResourceTimeZones: true });
           await extension?.persist(booking.bookingId);
           return booking;
         },
@@ -900,6 +923,7 @@ export function createBookingService(config: Readonly<{
               ? undefined
               : {
                   allowOperationalSelection: true,
+                  deriveResourceTimeZones: true,
                   operation: "APPROVAL",
                   replacementAllocations: replacements,
                 },
@@ -924,16 +948,13 @@ export function createBookingService(config: Readonly<{
             context,
             booking,
             resourceIds(booking.allocations),
+            { managerOnly: true },
           );
           const rejected = await repository.apply(
             context,
             rejectBooking(booking, await currentInstant(manager)),
           );
-          await appendWaitlistPromotionRequest(dataSource, manager, {
-            booking,
-            releasedQuantity: cancellationReleasedQuantity(booking),
-            sourceEventId: auditEntryId,
-          });
+          await appendBookingInventoryReleaseRequests(dataSource, manager, auditEntryId, [booking], []);
           return rejected;
         },
       });
@@ -968,6 +989,7 @@ export function createBookingService(config: Readonly<{
             context,
             booking,
             resourceIds([...booking.allocations, ...replacements]),
+            { permissionId: "reserbase.booking.assign" },
           );
           if (!booking.policySnapshot.assignmentRequirementIds.includes(
             input.requirementId,
@@ -984,6 +1006,7 @@ export function createBookingService(config: Readonly<{
             }),
             {
               allowOperationalSelection: true,
+              deriveResourceTimeZones: true,
               operation: "ASSIGNMENT",
               replacementAllocations: replacements,
             },
@@ -1021,6 +1044,7 @@ export function createBookingService(config: Readonly<{
             context,
             booking,
             resourceIds([...booking.allocations, ...replacements]),
+            { permissionId: "reserbase.booking.assign" },
           );
           return repository.apply(
             context,
@@ -1031,7 +1055,7 @@ export function createBookingService(config: Readonly<{
               timeZone: booking.timeZone,
               rescheduledInstant: await currentInstant(manager),
             }),
-            { allowOperationalSelection: true, operation: "REASSIGNMENT" },
+            { allowOperationalSelection: true, deriveResourceTimeZones: true, operation: "REASSIGNMENT" },
           );
         },
       });
@@ -1073,6 +1097,7 @@ export function createBookingService(config: Readonly<{
             ?? (input.requestedTime.kind === "ON_DEMAND"
               ? input.requestedTime.endInstant
               : "");
+          requirePublicOfferingSchedule(source, startInstant, endInstant);
           const timeZone = source.occurrence?.timeZone
             ?? (input.requestedTime.kind === "ON_DEMAND"
               ? input.requestedTime.timeZone
@@ -1116,19 +1141,12 @@ export function createBookingService(config: Readonly<{
             transition,
             {
               allowOperationalSelection: true,
+              deriveResourceTimeZones: true,
               operation: "RESCHEDULE",
               preserveResourceTargets: authority === "PARTICIPANT",
             },
           );
-          if (booking.occurrenceId === null) {
-            await appendBookingInventoryReleaseRequests(dataSource, manager, auditEntryId, [booking], [changed]);
-          } else if (booking.occurrenceId !== changed.occurrenceId) {
-            await appendWaitlistPromotionRequest(dataSource, manager, {
-              booking,
-              releasedQuantity: cancellationReleasedQuantity(booking),
-              sourceEventId: auditEntryId,
-            });
-          }
+          await appendBookingInventoryReleaseRequests(dataSource, manager, auditEntryId, [booking], [changed]);
           return changed;
         },
       });
@@ -1177,11 +1195,7 @@ export function createBookingService(config: Readonly<{
             }),
             { allowOperationalSelection: true, operation: "PARTY_SIZE" },
           );
-          await appendWaitlistPromotionRequest(dataSource, manager, {
-            booking,
-            releasedQuantity: releasedQuantity(booking, changed),
-            sourceEventId: auditEntryId,
-          });
+          await appendBookingInventoryReleaseRequests(dataSource, manager, auditEntryId, [booking], [changed]);
           return changed;
         },
       });
@@ -1211,12 +1225,41 @@ export function createBookingService(config: Readonly<{
             cancelledInstant: await currentInstant(manager),
             reason: input.reason,
           }));
-          await appendWaitlistPromotionRequest(dataSource, manager, {
-            booking,
-            releasedQuantity: cancellationReleasedQuantity(booking),
-            sourceEventId: auditEntryId,
-          });
+          await appendBookingInventoryReleaseRequests(dataSource, manager, auditEntryId, [booking], []);
           return cancelled;
+        },
+      });
+    },
+
+    confirmHoldPublic(context, suppliedInput) {
+      const input = createPublicBookingConfirmHoldCommand(suppliedInput);
+      const principalId = authenticatedPrincipalId(context);
+      const scope = createOrganizationOperationScope(context);
+      const permissionId = "reserbase.booking.create";
+      const authorizedBooking = async (repository: TypeOrmBookingTransitionRepository, manager: EntityManager, replay = false) => {
+        if (!context.permissions.some((permission) => permission.permissionId === permissionId)
+          || !await hasLiveOperationPermission(manager, scope, permissionId)) {
+          throw tenantRecordNotFound();
+        }
+        const booking = await find(repository, context, input.bookingId, { deferInventoryLocks: replay });
+        if (booking.createdByPrincipalId !== principalId && !booking.participantIds.includes(principalId)) {
+          throw tenantRecordNotFound();
+        }
+        return booking;
+      };
+      return mutate(context, {
+        action: "booking.hold.confirmed",
+        auditEntryId: randomUUID(),
+        bookingId: input.bookingId,
+        idempotencyKey: input.idempotencyKey,
+        operation: "booking.confirmHold",
+        requestValue: input,
+        authorizeReplay: (repository, manager) => authorizedBooking(repository, manager, true),
+        async run(repository, manager) {
+          const booking = await authorizedBooking(repository, manager);
+          if (waitlistEntryIdForBooking(booking) !== null) throw bookingHoldConfirmationConflict();
+          const now = (await readDatabaseTime(manager, { wallClock: true })).toISOString();
+          return repository.apply(context, confirmBookingHold(booking, now));
         },
       });
     },
@@ -1409,6 +1452,7 @@ export function createBookingService(config: Readonly<{
               ...booking.allocations,
               ...input.replacementAllocations,
             ]),
+            { managerOnly: true },
           );
           if (
             !booking.policySnapshot.assignmentRequirementIds.includes(
@@ -1460,6 +1504,7 @@ export function createBookingService(config: Readonly<{
               ...booking.allocations,
               ...input.replacementAllocations,
             ]),
+            { managerOnly: true },
           );
           return repository.apply(
             context,
@@ -1521,9 +1566,7 @@ export function createBookingService(config: Readonly<{
               preserveResourceTargets: authority === "PARTICIPANT",
             },
           );
-          if (booking.occurrenceId === null) {
-            await appendBookingInventoryReleaseRequests(dataSource, manager, input.auditEntryId, [booking], [changed]);
-          }
+          await appendBookingInventoryReleaseRequests(dataSource, manager, input.auditEntryId, [booking], [changed]);
           return changed;
         },
       });
@@ -1574,11 +1617,7 @@ export function createBookingService(config: Readonly<{
             allowOperationalSelection: true,
             operation: "PARTY_SIZE",
           });
-          await appendWaitlistPromotionRequest(dataSource, manager, {
-            booking,
-            releasedQuantity: releasedQuantity(booking, changed),
-            sourceEventId: input.auditEntryId,
-          });
+          await appendBookingInventoryReleaseRequests(dataSource, manager, input.auditEntryId, [booking], [changed]);
           return changed;
         },
       });
@@ -1611,11 +1650,7 @@ export function createBookingService(config: Readonly<{
             cancelledInstant: input.cancelledInstant,
             reason: input.reason,
           }));
-          await appendWaitlistPromotionRequest(dataSource, manager, {
-            booking,
-            releasedQuantity: cancellationReleasedQuantity(booking),
-            sourceEventId: input.auditEntryId,
-          });
+          await appendBookingInventoryReleaseRequests(dataSource, manager, input.auditEntryId, [booking], []);
           return cancelled;
         },
       });
@@ -1639,16 +1674,13 @@ export function createBookingService(config: Readonly<{
             context,
             booking,
             resourceIds(booking.allocations),
+            { managerOnly: true },
           );
           const rejected = await repository.apply(
             context,
             rejectBooking(booking, input.rejectedInstant),
           );
-          await appendWaitlistPromotionRequest(dataSource, manager, {
-            booking,
-            releasedQuantity: cancellationReleasedQuantity(booking),
-            sourceEventId: input.auditEntryId,
-          });
+          await appendBookingInventoryReleaseRequests(dataSource, manager, input.auditEntryId, [booking], []);
           return rejected;
         },
       });

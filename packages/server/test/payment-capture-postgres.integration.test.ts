@@ -22,7 +22,7 @@ test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1")(
         organizationId: "capture-race",
         locale: "en",
         timeZone: "UTC",
-        permissions: [],
+        permissions: [{ permissionId: "reserbase.payment.manage" }],
         requestId: "capture-race",
       });
       const tenancy = database.createTypeOrmTenancyRepositories(source);
@@ -40,6 +40,11 @@ test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1")(
         displayName: "Location",
         parentScopeNodeId: null,
         state: "ACTIVE",
+      });
+      await tenancy.memberships.insert(context, {
+        membershipId: "capture-race-membership", principalId: "customer",
+        roles: ["ORG_ADMIN"], assignedScopeNodeIds: [],
+        permissionIds: ["reserbase.payment.manage"], state: "ACTIVE",
       });
       await tenancy.services.insert(context, { serviceId: "service", displayName: "Service", state: "ACTIVE" });
       await tenancy.serviceOfferings.insert(context, {

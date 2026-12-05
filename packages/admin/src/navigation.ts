@@ -1,3 +1,5 @@
+import { canonicalMountPath } from "@reserbase/sdk";
+
 import { CORE_ADMIN_PAGES } from "./pages/core-pages.js";
 
 export const ADMIN_CAPABILITY_PERMISSIONS = Object.freeze({
@@ -62,23 +64,19 @@ export interface AdminNavigationItem extends AdminNavigationDefinition {
   readonly href: string;
 }
 
-const MOUNT_PATH = /^\/(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*)?$/;
-
 export function createAdminNavigation(input: Readonly<{
   mountPath: string;
   capabilities: AdminCapabilities;
   definitions?: readonly AdminNavigationDefinition[];
 }>): readonly AdminNavigationItem[] {
-  if (!MOUNT_PATH.test(input.mountPath) || input.mountPath === "/") {
-    throw new TypeError("Administration mount path is invalid.");
-  }
+  const mountPath = canonicalMountPath(input.mountPath);
   const definitions = input.definitions ?? CORE_ADMIN_PAGES;
   return Object.freeze(definitions
     .filter(({ capability }) => input.capabilities[capability] === true)
     .map((definition) => Object.freeze({
       ...definition,
       href: definition.path === undefined
-        ? `${input.mountPath}/${definition.segment}`
-        : `${input.mountPath}${definition.path}`,
+        ? `${mountPath}/${definition.segment}`
+        : `${mountPath}${definition.path}`,
     })));
 }

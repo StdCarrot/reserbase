@@ -10,9 +10,9 @@ Run PostgreSQL or MySQL for multi-process deployments. SQLite supports a single 
 | Readiness | `/api/reserbase/health/ready` | `/readiness` |
 | Migrations | `/api/reserbase/health/migrations` | `/migrations` |
 
-Liveness checks the process. Route traffic using readiness, which returns HTTP 503 when a required component is unavailable. Optional health checks can report degraded status while readiness succeeds. The CLI-generated host checks database connectivity and pending migrations in its readiness probe. In a custom full host, supply a core `readinessProbe` that reports an unavailable database component when the database is unreachable or required migrations are pending.
+Liveness checks the process. Route traffic using readiness, which returns HTTP 503 when a required component is unavailable. Optional health checks can report degraded status while readiness succeeds. The CLI-generated host and the reference host compare the configured namespace and migration catalog with the ledger and read representative schema objects before reporting a current database. Readiness reports `DATABASE_MIGRATIONS_PENDING` for a compatible incomplete ledger and `DATABASE_SCHEMA_INCOMPATIBLE` for unknown ledger records, a mismatched namespace marker, or incompatible schema objects in an otherwise current ledger. In a custom full host, supply a core `readinessProbe` that checks the database contract needed to serve traffic.
 
-Configure the full server's separate `migrationDiagnostics` callback to report applied and pending counts for the runtime DataSource and its configured ledger. The endpoint reports `current` (200), `pending` (503), or `unavailable` (503). Omitting the callback yields `MIGRATION_CHECK_NOT_CONFIGURED` and does not change readiness. A configured SQLite migration response includes `SQLITE_SINGLE_NODE_ONLY`. Keep the diagnostic callback read-only and apply migrations through the [deployment workflow](MIGRATIONS.md).
+Configure the full server's separate `migrationDiagnostics` callback to report applied and pending counts for the runtime DataSource and its configured ledger. The endpoint reports `current` (200), `pending` (503), or `unavailable` (503). Omitting the callback yields `MIGRATION_CHECK_NOT_CONFIGURED` and does not change readiness. A configured SQLite migration response includes `SQLITE_SINGLE_NODE_ONLY`. CLI-generated network checks use dedicated connections with a 1.5-second deadline and close their sockets on cancellation. Keep custom diagnostic callbacks read-only and bound their connection, query, and cleanup time. Apply migrations through the [deployment workflow](MIGRATIONS.md).
 
 These checks use `Cache-Control: no-store`. Use GET for the response body or HEAD for the status. Liveness is public and does not connect to the database. Readiness, migration diagnostics, and legacy `/api/reserbase/health` require explicit `operationalProbeAccess` on the full server. A request without access receives a 404 before the check runs.
 
@@ -25,6 +25,8 @@ Use the mount-relative paths for a CLI-generated host. For example, probe `/api/
 ## Ingress and credentials
 
 Terminate HTTPS at a trusted ingress and preserve the browser-facing scheme, host, and path in the request presented to Next.js. Enable only the routes needed by the deployment. Keep reference seeds, demo sign-in, and acceptance fixtures out of public deployments. Preserve `Cache-Control: no-store` for probes, authenticated responses, and responses containing session or credential material.
+
+Persistent reference SQLite deployments require explicit migrations and a stable `RESERBASE_CREDENTIAL_PROTECTION_KEY` containing 32 bytes encoded as base64url. Give each process opening the same database the same key from the secret store. The process-local key and automatic schema creation are reserved for the reference application's in-memory compatibility environment. See [credential recovery and rotation](RECOVERY.md#reference-credential-protection).
 
 Apply request-size, connection, and rate limits at the ingress as well as in the host. Built-in body readers allow up to 1 MiB for REST, OAuth, and CalDAV PUT, 64 KiB for CalDAV PROPFIND and REPORT, 16 KiB for authentication interactions, and 2 KiB for API credential exchange. They measure bytes as they arrive and use a 10-second body-read deadline. An oversized body returns 413. A read timeout or interruption returns 408 where the connection is still open. Set limits separately for host routes and providers.
 
@@ -40,7 +42,11 @@ Revoke a compromised API credential in the host that issued it. Bearer access to
 
 ## Interactive account and OAuth upgrades
 
-Password reset and TOTP setup, including recovery-code issuance, require a matching password-authenticated session created within the last five minutes. Ask users with an older session to sign in again. Accounts with an active authenticator sign in with a password and either a current authenticator code or an unused recovery code.
+Ordinary password reset and TOTP setup, including recovery-code issuance, require a matching password-authenticated session created within the last five minutes. A valid recovery session can also authorize password reset. Ask users with an older ordinary session to sign in again. Accounts with an active authenticator sign in with a password and either a current authenticator code or an unused recovery code.
+
+Set `RESERBASE_MFA_REQUIRED_ORGANIZATIONS` to a comma-separated list of organization identifiers in the reference or example host. Active organization administrators in those organizations and system administrators must enroll TOTP. A password verified before enrollment opens a five-minute TOTP setup session. Sign in with the password and a second factor after confirming enrollment to open an ordinary session.
+
+The reference and example hosts persist self-service password, authenticator, and recovery changes with their system audit entries. When a custom host mounts the default identity interactions, supply `interactiveAudit` to `createAuthAdapter`. Append with the supplied transaction manager so the audit entry and credential change commit together. The host identity authority enforces global principal suspension and retains its audit record.
 
 The recovery form accepts a single-use recovery code and opens password reset with a separate five-minute session limited to that operation. Successful reset consumes the recovery session and sends the user back to sign-in. The active authenticator and remaining recovery codes continue to work.
 
@@ -73,5 +79,13 @@ For a previously completed cancellation job whose intent is still `RECONCILING`,
 Upgrade waitlist workers before enabling booking writes on upgraded processes. The updated worker accepts existing release events and fixed-occurrence release events with the new `seriesRelease` marker. Those events use stored booking history to match eligible series entries against the released occurrence.
 
 Restrict webhook worker egress to approved HTTPS destinations. The bundled webhook network policy checks resolved addresses, and the bundled transport connects to the approved address without following redirects. Keep access to private and local addresses disabled unless the host explicitly authorizes a required destination. Supply equivalent destination and redirect controls if you replace the network policy or transport. Apply destination controls separately to scheduling, SMTP, payment providers, and other host-owned integrations.
+
+Use implicit TLS with a trusted relay certificate for SMTP authentication. The built-in transport supports plaintext SMTP without credentials for trusted relays.
+
+The TypeORM audit-retention job redacts SMTP recipient identifiers, addresses and rendered messages after 30 days for delivered, dead-lettered and terminal render-failure records. Configure `notificationSnapshotRetentionSeconds` on the maintenance repository to change the window. The job retains stable delivery identities and outcomes. A replay can send to eligible recipients whose snapshots still exist.
+
+When composing webhook administration, supply an `issuanceTransaction` that binds the subscription repository and audit store to the same database transaction. Pass the repository created by `createTypeOrmBookingDeliveryProgressRepository` as the booking delivery handler's `progress` to checkpoint completed effects across retries.
+
+Supply `webhookSecrets` to `createTypeOrmMaintenanceJobRepository` so the audit-retention job can retire signing references when a subscription is disabled or its previous key expires. The reference composition includes the secret store. Retirement and redaction use the available maintenance batch capacity. External stores should allocate a distinct opaque reference per issuance and support idempotent removal. Reconcile provider-side allocations left unreferenced by process interruption before the subscription transaction commits.
 
 Use the [backup and recovery procedure](RECOVERY.md) before changing storage or restoring an installation. See the [reference benchmark](BENCHMARKS.md) for recorded dataset, resource limits and latency conditions.

@@ -132,6 +132,11 @@ export interface OutboxClaimedRecord extends OutboxRecord {
   readonly attemptNumber: number;
 }
 
+export interface BookingDeliveryProgressStore {
+  listCompleted(event: OutboxClaimedRecord): Promise<readonly string[]>;
+  complete(event: OutboxClaimedRecord, effectId: string): Promise<void>;
+}
+
 export interface OutboxAttempt {
   readonly eventId: string;
   readonly attemptNumber: number;
@@ -176,6 +181,11 @@ export interface OutboxDiagnosticsSnapshot {
   readonly oldestPendingAgeMilliseconds: number;
   readonly deadLetterCount: number;
   readonly oldestReconciliationAgeMilliseconds: number;
+  readonly oldestUnresolvedFinancialAgeMilliseconds?: Readonly<{
+    paymentDispatch: number;
+    paymentCancellation: number;
+    refundDispatch: number;
+  }>;
 }
 
 export interface OutboxStore {

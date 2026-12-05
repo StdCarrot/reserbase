@@ -25,10 +25,13 @@ import {
 } from "./core-routes.js";
 import {
   hashRateLimitKey,
+  resolveRateLimitConfig,
   type ResolvedRateLimitConfig,
   type RateLimitResult,
 } from "./rate-limit.js";
 import {
+  decodePathParameter,
+  MAXIMUM_IDEMPOTENCY_KEY_LENGTH,
   readJsonObject,
   readQuery,
   requestIdentifier,
@@ -44,7 +47,6 @@ export interface ResolvedCorsConfig {
 }
 
 const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
-const IDEMPOTENCY_KEY_MAXIMUM_LENGTH = 512;
 
 function canonicalOrigin(value: string) {
   const url = new URL(value);
@@ -94,28 +96,17 @@ const definitionsById = new Map(CORE_OPERATION_CATALOG.map((definition) => (
   [definition.operationId, definition]
 )));
 
-function decodeSegment(value: string) {
-  if (/%2f|%5c/i.test(value)) {
-    throw new TypeError("Encoded path separators are not accepted.");
-  }
-  const decoded = decodeURIComponent(value);
-  if (decoded.length === 0 || decoded === "." || decoded === "..") {
-    throw new TypeError("Path parameter is invalid.");
-  }
-  return decoded;
-}
-
 function matchRoutePath(route: CompiledRoute, pathname: string) {
   const supplied = pathname === "/" ? [] : pathname.slice(1).split("/");
-  if (supplied.length !== route.segments.length) return undefined;
+  if (supplied.length !== route.segments.length || route.segments.some(
+    (segment, index) => !segment.startsWith(":") && segment !== supplied[index],
+  )) return undefined;
   const parameters: Record<string, string> = {};
   for (let index = 0; index < route.segments.length; index += 1) {
     const expected = route.segments[index]!;
     const actual = supplied[index]!;
     if (expected.startsWith(":")) {
-      parameters[expected.slice(1)] = decodeSegment(actual);
-    } else if (actual !== expected) {
-      return undefined;
+      parameters[expected.slice(1)] = decodePathParameter(actual);
     }
   }
   return Object.freeze(parameters);
@@ -229,6 +220,16 @@ function errorResponse(
     : jsonResponse(mapped.body, mapped.status, headers);
 }
 
+function endpointNotFound() {
+  return new HttpBoundaryError("NOT_FOUND", "The requested endpoint was not found.", 404);
+}
+
+export function unmatchedEndpointResponse(request: Request) {
+  return errorResponse(
+    endpointNotFound(), requestIdentifier(request), undefined, undefined, request.method === "HEAD",
+  );
+}
+
 function successResponse(
   result: PublicOperationResult,
   operation: PublicOperationDefinition,
@@ -292,7 +293,7 @@ function readIdempotencyKey(
   if (
     !operation.mutation
     || supplied.trim().length === 0
-    || Array.from(supplied).length > IDEMPOTENCY_KEY_MAXIMUM_LENGTH
+    || Array.from(supplied).length > MAXIMUM_IDEMPOTENCY_KEY_LENGTH
   ) {
     throw new HttpBoundaryError(
       "IDEMPOTENCY_KEY_INVALID",
@@ -330,7 +331,19 @@ async function limited(
   });
 }
 
+function requireRateLimitAllowance(result: RateLimitResult) {
+  if (result.allowed) return;
+  const seconds = Math.max(1, Math.ceil((Date.parse(result.resetAt) - Date.now()) / 1_000));
+  throw new HttpBoundaryError(
+    "RATE_LIMITED",
+    "The request rate limit has been reached.",
+    429,
+    { headers: { "retry-after": String(seconds) } },
+  );
+}
+
 export function createRestRouter(config: RestRouterConfig): RestRouter {
+  const admission = config.rateLimit.admission ?? resolveRateLimitConfig(undefined).admission;
   const enabledRoutes = compiledRoutes.filter(({ definition }) => (
     Object.hasOwn(config.operations ?? {}, definition.operationId)
   ));
@@ -348,11 +361,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
         const pathMatches = matches(path, enabledRoutes);
         const extensionMatches = config.extensionRegistry?.match(path) ?? [];
         if (pathMatches.length === 0 && extensionMatches.length === 0) {
-          throw new HttpBoundaryError(
-            "NOT_FOUND",
-            "The requested endpoint was not found.",
-            404,
-          );
+          throw endpointNotFound();
         }
         const allowedMethods = orderedMethods([
           ...methodsFor(pathMatches),
@@ -410,8 +419,18 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
           );
         }
         requireJsonResponseAccepted(request);
+        rateLimit = await admission.store.consume({
+          bucketKey: hashRateLimitKey(`rest-admission:${await admission.key(request)}`),
+          limit: admission.limit,
+          windowSeconds: admission.windowSeconds,
+        });
+        requireRateLimitAllowance(rateLimit);
+        rateLimit = undefined;
         const context = await config.core.resolveRequestContext(request);
         requestId = context.requestId;
+        await config.initializeDataSource();
+        rateLimit = await limited(config, request, context);
+        requireRateLimitAllowance(rateLimit);
         const operation = selected === undefined
           ? selectedExtension?.definition
           : definitionsById.get(selected.route.definition.operationId);
@@ -426,6 +445,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
           selected === undefined
             ? selectedExtension?.numericQueryKeys ?? []
             : selected.route.definition.numericQueryKeys,
+          selectedExtension !== undefined,
         );
         const selectedMethod = selected === undefined
           ? selectedExtension!.method
@@ -441,23 +461,10 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
                 ? selectedExtension!.bodyRequired
                 : selected.route.definition.bodyRequired,
               selected === undefined
-                ? selectedExtension!.bodySchemas
+                ? selectedExtension!.validateBody
                 : undefined,
             );
         const idempotencyKey = readIdempotencyKey(request, operation);
-        await config.initializeDataSource();
-        rateLimit = await limited(config, request, context);
-        if (!rateLimit.allowed) {
-          const seconds = Math.max(1, Math.ceil(
-            (Date.parse(rateLimit.resetAt) - Date.now()) / 1_000,
-          ));
-          throw new HttpBoundaryError(
-            "RATE_LIMITED",
-            "The request rate limit has been reached.",
-            429,
-            { headers: { "retry-after": String(seconds) } },
-          );
-        }
         let result: PublicOperationResult;
         if (selectedExtension !== undefined) {
           result = await config.extensionRegistry!.invoke(selectedExtension, {

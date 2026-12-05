@@ -35,7 +35,7 @@ class FleetMigration {
 }
 
 function extension(
-  validate: (value: unknown) => void | Promise<void>,
+  validate: (value: unknown, signal: AbortSignal) => void | Promise<void>,
   critical = true,
 ) {
   return defineReserbaseExtension({
@@ -47,14 +47,50 @@ function extension(
         path: "/vehicles/{vehicleId}",
         method: "GET",
         permission: "manage",
-        openApi: { responses: { "200": { description: "Vehicle" } } },
+        openApi: {
+          parameters: [{
+            name: "vehicleId", in: "path", required: true,
+            schema: { type: "string", minLength: 1, maxLength: 64 },
+          }],
+          responses: { "200": {
+            description: "Vehicle",
+            content: { "application/json": { schema: {
+              type: "object",
+              additionalProperties: false,
+              required: ["vehicleId"],
+              properties: { vehicleId: { type: "string" } },
+            } } },
+          } },
+          "x-reserbase-errors": ["AUTHORIZATION_DENIED"],
+        },
       },
       {
         name: "vehicle.create",
         path: "/vehicles",
         method: "POST",
         permission: "manage",
-        openApi: { responses: { "201": { description: "Vehicle" } } },
+        openApi: {
+          parameters: [{
+            name: "Idempotency-Key", in: "header", required: true,
+            schema: { type: "string", minLength: 1, maxLength: 512 },
+          }],
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: {
+              type: "object",
+              additionalProperties: false,
+              required: ["vehicleId", "valid"],
+              properties: {
+                vehicleId: { type: "string", minLength: 1, maxLength: 64 },
+                valid: { type: "boolean" },
+              },
+            } } },
+          },
+          responses: { "201": { description: "Vehicle" } },
+          "x-reserbase-errors": [
+            "AUTHORIZATION_DENIED", "VEHICLE_COMPATIBILITY_REJECTED", "EXTENSION_VALIDATION_TIMEOUT",
+          ],
+        },
       },
     ],
     entities: [{ name: "vehicle", declaration: vehicleEntity }],
@@ -94,7 +130,7 @@ function requestContext(request: Request): ReserbaseRequestContext {
 }
 
 function runtimeFixture(input: Readonly<{
-  validate?: (value: unknown) => void | Promise<void>;
+  validate?: (value: unknown, signal: AbortSignal) => void | Promise<void>;
   currentPermission?: () => boolean;
   criticalHealth?: boolean;
   checkHealth?: (signal?: AbortSignal) => Promise<Readonly<{
@@ -135,10 +171,19 @@ function runtimeFixture(input: Readonly<{
     requestId: context.requestId,
     timestamp: "2026-07-22T00:00:00.000Z",
   }));
-  const claim = vi.fn(async () => ({ state: "STARTED" as const, claimId: "claim-one" }));
+  const replay = vi.fn<() => ReturnType<typeof createStoredIdempotencyOutcome> | undefined>(
+    () => undefined,
+  );
+  const claim = vi.fn(async () => {
+    const outcome = replay();
+    return outcome === undefined
+      ? { state: "STARTED" as const, claimId: "claim-one" }
+      : { state: "REPLAY" as const, outcome };
+  });
   const complete = vi.fn(async (_scope, _claimId, outcome) => (
     createStoredIdempotencyOutcome(outcome)
   ));
+  const abandon = vi.fn(async () => {});
   const fail = vi.fn(async (_scope, _claimId, error: StableError) => (
     createStoredIdempotencyFailure({
       code: error.code,
@@ -147,7 +192,7 @@ function runtimeFixture(input: Readonly<{
     })
   ));
   const mutationExecutor = createPublicMutationExecutor({
-    idempotency: { claim, complete, fail },
+    idempotency: { claim, complete, fail, abandon },
   });
   const audit = Object.freeze({
     append: auditAppend,
@@ -203,9 +248,7 @@ function runtimeFixture(input: Readonly<{
         audit: {
           action: "fleet.vehicle.created",
           targetType: "fleet_vehicle",
-          targetId: ({ body }: { body: Readonly<Record<string, unknown>> }) => (
-            String(body.vehicleId)
-          ),
+          targetIdField: { source: "body", name: "vehicleId" },
         },
         handle: create,
       },
@@ -221,6 +264,7 @@ function runtimeFixture(input: Readonly<{
     audit,
   });
   return {
+    abandon,
     audit,
     auditAppend,
     authorization,
@@ -234,6 +278,7 @@ function runtimeFixture(input: Readonly<{
     read,
     registration,
     registry,
+    replay,
     render,
     validate,
   };
@@ -366,7 +411,79 @@ describe("extension runtime registration", () => {
     expect(crossOrganization.status).toBe(404);
   });
 
-  test("validates before idempotency, then records one mutation and audit result", async () => {
+  test("uses the published schema to reject a request before claiming its operation", async () => {
+    const fixture = runtimeFixture();
+    const response = await server(fixture.registry).handle(extensionRequest(
+      "/extensions/fleet/vehicles",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": "vehicle-one" },
+        body: JSON.stringify({ valid: true }),
+      },
+    ));
+    expect(response.status).toBe(400);
+    expect(fixture.claim).not.toHaveBeenCalled();
+  });
+
+  test("replays a completed operation after its mutable eligibility changes", async () => {
+    let eligible = true;
+    const fixture = runtimeFixture({
+      validate() {
+        if (!eligible) throw new StableError("VEHICLE_COMPATIBILITY_REJECTED", "Unavailable");
+      },
+    });
+    const instance = server(fixture.registry);
+    const request = () => extensionRequest("/extensions/fleet/vehicles", {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "vehicle-one" },
+      body: JSON.stringify({ vehicleId: "vehicle-one", valid: true }),
+    });
+    expect((await instance.handle(request())).status).toBe(201);
+    fixture.replay.mockReturnValue(createStoredIdempotencyOutcome({
+      category: "CREATED", payload: { vehicleId: "vehicle-one" },
+    }));
+    eligible = false;
+    const replayed = await instance.handle(request());
+    expect(replayed.status).toBe(201);
+    await expect(replayed.json()).resolves.toEqual({ vehicleId: "vehicle-one" });
+    expect(fixture.auditAppend).toHaveBeenCalledTimes(1);
+  });
+
+  test("returns the published extension error code with a fixed public message", async () => {
+    const fixture = runtimeFixture({
+      validate() {
+        throw new StableError("VEHICLE_COMPATIBILITY_REJECTED", "Fleet eligibility check");
+      },
+    });
+    const response = await server(fixture.registry).handle(extensionRequest(
+      "/extensions/fleet/vehicles",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": "vehicle-eligibility" },
+        body: JSON.stringify({ vehicleId: "vehicle-one", valid: true }),
+      },
+    ));
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      code: "VEHICLE_COMPATIBILITY_REJECTED",
+      message: "The extension could not complete the operation.",
+      requestId: "request-extension",
+    });
+  });
+
+  test("enforces the declared response shape before returning an extension result", async () => {
+    const fixture = runtimeFixture();
+    fixture.read.mockResolvedValueOnce(createApplicationResult({
+      category: "VALUE", payload: { vehicleId: 1 },
+    }));
+    const response = await server(fixture.registry).handle(extensionRequest(
+      "/extensions/fleet/vehicles/vehicle%2Done",
+    ));
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({ code: "INTERNAL_ERROR" });
+  });
+
+  test("validates new execution after the idempotency claim and records one audit result", async () => {
     const fixture = runtimeFixture();
     const instance = server(fixture.registry);
     const invalid = await instance.handle(extensionRequest(
@@ -385,7 +502,8 @@ describe("extension runtime registration", () => {
       status: 422,
       body: expect.objectContaining({ code: "VEHICLE_COMPATIBILITY_REJECTED" }),
     });
-    expect(fixture.claim).not.toHaveBeenCalled();
+    expect(fixture.claim).toHaveBeenCalledTimes(1);
+    expect(fixture.abandon).toHaveBeenCalledTimes(1);
     expect(fixture.create).not.toHaveBeenCalled();
     expect(fixture.auditAppend).not.toHaveBeenCalled();
 
@@ -399,7 +517,7 @@ describe("extension runtime registration", () => {
     ));
     expect(valid.status).toBe(201);
     await expect(valid.json()).resolves.toEqual({ vehicleId: "vehicle-one" });
-    expect(fixture.claim).toHaveBeenCalledOnce();
+    expect(fixture.claim).toHaveBeenCalledTimes(2);
     expect(fixture.complete).toHaveBeenCalledOnce();
     expect(fixture.create).toHaveBeenCalledOnce();
     expect(fixture.auditAppend).toHaveBeenCalledWith(
@@ -412,7 +530,11 @@ describe("extension runtime registration", () => {
   });
 
   test("bounds validator execution without leaving mutation fragments", async () => {
-    const fixture = runtimeFixture({ validate: () => new Promise(() => {}) });
+    let signal: AbortSignal | undefined;
+    const fixture = runtimeFixture({ validate: (_input, suppliedSignal) => {
+      signal = suppliedSignal;
+      return new Promise(() => {});
+    } });
     const response = await server(fixture.registry).handle(extensionRequest(
       "/extensions/fleet/vehicles",
       {
@@ -429,9 +551,11 @@ describe("extension runtime registration", () => {
       status: 422,
       body: expect.objectContaining({ code: "EXTENSION_VALIDATION_TIMEOUT" }),
     });
-    expect(fixture.claim).not.toHaveBeenCalled();
+    expect(fixture.claim).toHaveBeenCalledOnce();
+    expect(fixture.abandon).toHaveBeenCalledOnce();
     expect(fixture.create).not.toHaveBeenCalled();
     expect(fixture.auditAppend).not.toHaveBeenCalled();
+    expect(signal?.aborted).toBe(true);
   });
 
   test("exposes frozen persistence, administration, provider, effect, and health metadata", async () => {

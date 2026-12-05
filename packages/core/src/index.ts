@@ -26,9 +26,12 @@ export type {
 } from "./booking/booking.js";
 export {
   approveBooking,
+  bookingHoldConfirmationConflict,
   cancelBooking,
+  withdrawBookingHold,
   changeBookingPartySize,
   completeBooking,
+  confirmBookingHold,
   expireBookingHold,
   markBookingNoShow,
   rejectBooking,

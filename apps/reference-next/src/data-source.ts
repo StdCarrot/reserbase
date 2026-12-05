@@ -4,8 +4,10 @@ import type { ProbeResult } from "@reserbase/core";
 import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
+  IncompatibleReserbaseSchemaError,
+  inspectReserbaseSchema,
 } from "@reserbase/typeorm";
-import { DataSource, MigrationExecutor } from "typeorm";
+import { DataSource } from "typeorm";
 
 const dataSourceKey = Symbol.for(
   "@reserbase/reference-next/data-source/0.0.0",
@@ -26,13 +28,16 @@ const globalDataSources = globalThis as typeof globalThis & {
   [key: symbol]: unknown;
 };
 
+const namespace = createDatabaseNamespace({ dialect: "sqlite" });
+
 function createReferenceDataSource() {
-  const namespace = createDatabaseNamespace({ dialect: "sqlite" });
   const configuration = createReserbaseDataSourceConfiguration(namespace);
+  const database = process.env.RESERBASE_DATABASE_PATH ?? ":memory:";
 
   return new DataSource({
     type: "better-sqlite3",
-    database: process.env.RESERBASE_DATABASE_PATH ?? ":memory:",
+    database,
+    fileMustExist: database !== ":memory:",
     entities: [...configuration.entities],
     migrations: [...configuration.migrations],
     synchronize: configuration.synchronize,
@@ -85,7 +90,18 @@ export function initializeReferenceDataSource(): Promise<DataSource> {
       if (initializedHere) {
         await dataSource.initialize();
       }
-      await dataSource.runMigrations();
+      if (dataSource.options.type === "better-sqlite3" && dataSource.options.database === ":memory:") {
+        await dataSource.runMigrations();
+      } else {
+        const runner = dataSource.createQueryRunner();
+        try {
+          if ((await inspectReserbaseSchema(runner, namespace)).pending > 0) {
+            throw new Error("Apply reference database migrations before starting the application.");
+          }
+        } finally {
+          await runner.release();
+        }
+      }
       globalDataSources[dataSourceMigrationKey] = dataSource;
       return dataSource;
     } catch (error) {
@@ -153,7 +169,7 @@ function databaseLifecycleInProgress() {
 
 type DatabaseInspection =
   | Readonly<{ applied: number; pending: number }>
-  | Readonly<{ errorCode: "DATABASE_NOT_INITIALIZED" | "DATABASE_UNREACHABLE" }>;
+  | Readonly<{ errorCode: "DATABASE_NOT_INITIALIZED" | "DATABASE_UNREACHABLE" | "DATABASE_SCHEMA_INCOMPATIBLE" }>;
 
 async function runDatabaseInspection(signal?: AbortSignal): Promise<DatabaseInspection> {
   signal?.throwIfAborted();
@@ -178,6 +194,7 @@ async function runDatabaseInspection(signal?: AbortSignal): Promise<DatabaseInsp
       readOnly = new DataSource({
         ...options,
         readonly: true,
+        timeout: 500,
         synchronize: false,
         migrationsRun: false,
         dropSchema: false,
@@ -187,16 +204,14 @@ async function runDatabaseInspection(signal?: AbortSignal): Promise<DatabaseInsp
 
     signal?.throwIfAborted();
     const connection = readOnly ?? primary;
-    await connection.query("SELECT 1");
-    signal?.throwIfAborted();
-    const pending = await new MigrationExecutor(connection).getPendingMigrations();
-    if (databaseLifecycleInProgress()) {
-      return { errorCode: "DATABASE_NOT_INITIALIZED" };
+    const runner = connection.createQueryRunner();
+    try {
+      const counts = await inspectReserbaseSchema(runner, namespace);
+      signal?.throwIfAborted();
+      return databaseLifecycleInProgress() ? { errorCode: "DATABASE_NOT_INITIALIZED" } : counts;
+    } finally {
+      await runner.release();
     }
-    return {
-      applied: connection.migrations.length - pending.length,
-      pending: pending.length,
-    };
   } finally {
     if (readOnly?.isInitialized) await readOnly.destroy();
   }
@@ -207,7 +222,10 @@ function inspectReferenceDatabase(signal?: AbortSignal): Promise<DatabaseInspect
   if (inFlight !== undefined) return inFlight as Promise<DatabaseInspection>;
 
   const check = runDatabaseInspection(signal)
-    .catch((): DatabaseInspection => ({ errorCode: "DATABASE_UNREACHABLE" }))
+    .catch((error): DatabaseInspection => ({
+      errorCode: error instanceof IncompatibleReserbaseSchemaError
+        ? "DATABASE_SCHEMA_INCOMPATIBLE" : "DATABASE_UNREACHABLE",
+    }))
     .finally(() => {
       delete globalDataSources[databaseInspectionKey];
     });

@@ -1,5 +1,6 @@
 import {
   StableError,
+  normalizeWebhookResponseContentType,
   requireCreatedOperationScope,
   requireCreatedWebhookFailureMetadata,
   requireIdentifier,
@@ -28,7 +29,17 @@ import {
   type OutboxRecordRow,
 } from "../entities/outbox-record.js";
 import { readDatabaseTime } from "./database-time.js";
-import { runInTransaction, runSqliteImmediateTransaction } from "./transaction.js";
+import {
+  requireActiveTransactionManager,
+  runInTransaction,
+  runSqliteImmediateTransaction,
+} from "./transaction.js";
+
+import {
+  RETIRED_WEBHOOK_REFERENCE,
+  retireWebhookSubscriptionSecrets,
+  scheduleWebhookSecretRetirement,
+} from "./webhook-secret-retirement.js";
 
 const SUBSCRIPTION_PAGE_SIZE = 100;
 const MAX_INSPECTION_DELIVERIES = 100;
@@ -112,6 +123,9 @@ function eventTypes(value: unknown) {
 function secretReference(value: WebhookSecretReference, label: string) {
   if (typeof value !== "object" || value === null) {
     throw new TypeError(`${label} is invalid.`);
+  }
+  if (value.reference === RETIRED_WEBHOOK_REFERENCE) {
+    throw new TypeError("Webhook secret reference is invalid.");
   }
   return Object.freeze({
     reference: boundedText(value.reference, `${label} reference`, 512),
@@ -198,7 +212,7 @@ function deliveryFromRow(row: WebhookDeliveryRow): WebhookDelivery {
     state: row.state,
     attemptCount: nonnegativeInteger(Number(row.attemptCount), "Stored webhook attempt count"),
     responseStatus: row.responseStatus === null ? null : nonnegativeInteger(Number(row.responseStatus), "Stored webhook response status", 599),
-    responseContentType: row.responseContentType,
+    responseContentType: normalizeWebhookResponseContentType(row.responseContentType),
     responseBytes: row.responseBytes === null ? null : nonnegativeInteger(Number(row.responseBytes), "Stored webhook response bytes"),
     durationMilliseconds: row.durationMilliseconds === null ? null : nonnegativeInteger(Number(row.durationMilliseconds), "Stored webhook duration", 60_000),
     failureCode: row.failureCode,
@@ -221,15 +235,9 @@ function response(value: WebhookResponseMetadata) {
     599,
   );
   if (responseStatus < 100) throw new TypeError("Webhook response status is invalid.");
-  const responseContentType = value.responseContentType === null
-    ? null
-    : boundedText(value.responseContentType, "Webhook response content type", 255);
-  if (responseContentType !== null && /[\r\n]/u.test(responseContentType)) {
-    throw new TypeError("Webhook response content type is invalid.");
-  }
   return Object.freeze({
     responseStatus,
-    responseContentType,
+    responseContentType: normalizeWebhookResponseContentType(value.responseContentType),
     responseBytes: nonnegativeInteger(value.responseBytes, "Webhook response bytes"),
     durationMilliseconds: nonnegativeInteger(
       value.durationMilliseconds,
@@ -300,10 +308,16 @@ async function requiredSubscription(
   manager: EntityManager,
   organization: string,
   subscriptionId: string,
+  lockForAdmission = false,
 ) {
   const row = await manager.getRepository<WebhookSubscriptionRow>(
     webhookSubscriptionEntityName,
-  ).findOneBy({ organizationId: organization, subscriptionId });
+  ).findOne({
+    where: { organizationId: organization, subscriptionId },
+    ...(lockForAdmission && manager.connection.options.type !== "better-sqlite3"
+      ? { lock: { mode: "pessimistic_read" as const } }
+      : {}),
+  });
   if (row === null) throw missingSubscription();
   return row;
 }
@@ -325,26 +339,76 @@ async function requiredDelivery(
   return row;
 }
 
+async function beginDeliveryAttempt(
+  manager: EntityManager,
+  row: WebhookDeliveryRow,
+  destination = row.endpointUrl,
+) {
+  if (row.state === "DELIVERED") return deliveryFromRow(row);
+  const attemptCount = Number(row.attemptCount) + 1;
+  if (!Number.isSafeInteger(attemptCount)) {
+    throw new TypeError("Webhook attempt count is invalid.");
+  }
+  const repository = manager.getRepository<WebhookDeliveryRow>(webhookDeliveryEntityName);
+  const destinationChanged = destination !== row.endpointUrl;
+  await repository.update({ deliveryId: row.deliveryId }, {
+    attemptCount,
+    endpointUrl: destination,
+    updatedAt: await readDatabaseTime(manager),
+    ...(destinationChanged ? {
+      responseStatus: null,
+      responseContentType: null,
+      responseBytes: null,
+      durationMilliseconds: null,
+      failureCode: null,
+      failureMessage: null,
+    } : {}),
+  });
+  return deliveryFromRow(await repository.findOneByOrFail({ deliveryId: row.deliveryId }));
+}
+
 export interface TypeOrmWebhookRepository
   extends WebhookSubscriptionManagementStore, WebhookDeliveryStore {
   findActiveForEventPage: NonNullable<WebhookSubscriptionManagementStore["findActiveForEventPage"]>;
+  findUnattemptedForEventPage: NonNullable<WebhookSubscriptionManagementStore["findUnattemptedForEventPage"]>;
 }
 
 export function createTypeOrmWebhookRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): TypeOrmWebhookRepository {
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
   }
-  const findActiveForEventPage: TypeOrmWebhookRepository["findActiveForEventPage"] = async (input) => {
+  const boundManager = suppliedManager === undefined
+    ? undefined
+    : requireActiveTransactionManager(dataSource, suppliedManager);
+  const readManager = () => boundManager === undefined
+    ? dataSource.manager
+    : requireActiveTransactionManager(dataSource, boundManager);
+  const write = <T>(operation: (manager: EntityManager) => Promise<T>) => (
+    boundManager === undefined
+      ? writeTransaction(dataSource, operation)
+      : operation(requireActiveTransactionManager(dataSource, boundManager))
+  );
+  async function findSelectionPage(
+    input: Parameters<TypeOrmWebhookRepository["findActiveForEventPage"]>[0],
+    eventId?: string,
+  ) {
     const organizationId = boundedIdentifier(input.organizationId, "Webhook organization identifier");
     const eventType = boundedText(input.eventType, "Webhook event type", 128);
     const subscriptionId = input.subscriptionId === undefined
       ? undefined
       : boundedIdentifier(input.subscriptionId, "Webhook subscription identifier");
-    const builder = dataSource.getRepository<WebhookSubscriptionRow>(webhookSubscriptionEntityName)
+    const builder = readManager().getRepository<WebhookSubscriptionRow>(webhookSubscriptionEntityName)
       .createQueryBuilder("subscription")
       .where("subscription.organizationId = :organizationId AND subscription.state = :state", { organizationId, state: "ACTIVE" });
+    if (eventId !== undefined) {
+      builder.leftJoin(webhookDeliveryEntityName, "attempted",
+        "attempted.organizationId = subscription.organizationId AND attempted.subscriptionId = subscription.subscriptionId AND attempted.eventId = :eventId AND attempted.attemptCount > 0",
+        { eventId },
+      ).andWhere("attempted.deliveryId IS NULL");
+    }
     if (subscriptionId !== undefined) builder.andWhere("subscription.subscriptionId = :subscriptionId", { subscriptionId });
     if (input.afterSubscriptionId !== undefined) {
       const after = boundedIdentifier(input.afterSubscriptionId, "Webhook subscription cursor");
@@ -366,7 +430,26 @@ export function createTypeOrmWebhookRepository(
       items,
       nextAfterSubscriptionId: rows.length > SUBSCRIPTION_PAGE_SIZE ? items.at(-1)!.subscriptionId : null,
     });
-  };
+  }
+  async function beginActiveAttempt(suppliedIdentity: WebhookDeliveryIdentity) {
+    return write(async (manager) => {
+      const row = await requiredDelivery(manager, suppliedIdentity);
+      const subscription = subscriptionFromRow(await requiredSubscription(
+        manager,
+        row.organizationId,
+        row.subscriptionId,
+        true,
+      ));
+      if (subscription.state !== "ACTIVE" || (
+        row.eventType !== "webhook.test" && !subscription.eventTypes.includes(row.eventType)
+      )) return null;
+      return Object.freeze({
+        delivery: await beginDeliveryAttempt(manager, row, subscription.endpointUrl),
+        subscription,
+      });
+    });
+  }
+
   return Object.freeze<TypeOrmWebhookRepository>({
     async create(scope, input) {
       const organization = organizationId(scope);
@@ -381,7 +464,7 @@ export function createTypeOrmWebhookRepository(
         eventTypes: eventTypes(input.eventTypes),
         currentSecret: secretReference(input.currentSecret, "Webhook secret"),
       };
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const repository = manager.getRepository<WebhookSubscriptionRow>(
           webhookSubscriptionEntityName,
         );
@@ -422,7 +505,7 @@ export function createTypeOrmWebhookRepository(
         suppliedSubscriptionId,
         "Webhook subscription identifier",
       );
-      const row = await dataSource.getRepository<WebhookSubscriptionRow>(
+      const row = await readManager().getRepository<WebhookSubscriptionRow>(
         webhookSubscriptionEntityName,
       ).findOneBy({ organizationId: organization, subscriptionId });
       return row === null ? null : subscriptionFromRow(row);
@@ -436,7 +519,7 @@ export function createTypeOrmWebhookRepository(
       );
       const acceptedEndpoint = endpointUrl(input.endpointUrl);
       const acceptedEvents = eventTypes(input.eventTypes);
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const row = await requiredSubscription(manager, organization, subscriptionId);
         if (row.state !== "ACTIVE") throw missingSubscription();
         const now = await readDatabaseTime(manager);
@@ -461,17 +544,11 @@ export function createTypeOrmWebhookRepository(
         suppliedSubscriptionId,
         "Webhook subscription identifier",
       );
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const row = await requiredSubscription(manager, organization, subscriptionId);
         if (row.state === "DISABLED") return subscriptionFromRow(row);
         const now = await readDatabaseTime(manager);
-        await manager.getRepository<WebhookSubscriptionRow>(
-          webhookSubscriptionEntityName,
-        ).update({ organizationId: organization, subscriptionId }, {
-          state: "DISABLED",
-          disabledAt: now,
-          updatedAt: now,
-        });
+        await retireWebhookSubscriptionSecrets(manager, row, now, true);
         return subscriptionFromRow(await requiredSubscription(
           manager,
           organization,
@@ -491,7 +568,7 @@ export function createTypeOrmWebhookRepository(
       if (Number.isNaN(overlap.getTime())) {
         throw new TypeError("Webhook overlap expiry is invalid.");
       }
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const row = await requiredSubscription(manager, organization, subscriptionId);
         if (
           row.state !== "ACTIVE"
@@ -505,6 +582,13 @@ export function createTypeOrmWebhookRepository(
         const now = await readDatabaseTime(manager);
         if (overlap.getTime() <= now.getTime()) {
           throw new TypeError("Webhook overlap expiry must be in the future.");
+        }
+        if (row.previousSecretReference !== null && row.previousSecretKeyId !== null
+          && row.previousSecretValidUntil !== null) {
+          await scheduleWebhookSecretRetirement(manager, row, {
+            reference: row.previousSecretReference,
+            keyId: row.previousSecretKeyId,
+          }, row.previousSecretValidUntil);
         }
         await manager.getRepository<WebhookSubscriptionRow>(
           webhookSubscriptionEntityName,
@@ -527,7 +611,7 @@ export function createTypeOrmWebhookRepository(
     },
 
     async findActiveForEvent(input) {
-      const page = await findActiveForEventPage(input);
+      const page = await findSelectionPage(input);
       if (page.nextAfterSubscriptionId !== null) {
         throw new StableError(
           "WEBHOOK_SUBSCRIPTION_LIMIT_EXCEEDED",
@@ -537,7 +621,10 @@ export function createTypeOrmWebhookRepository(
       return page.items;
     },
 
-    findActiveForEventPage,
+    findActiveForEventPage(input) { return findSelectionPage(input); },
+    findUnattemptedForEventPage(input) {
+      return findSelectionPage(input, boundedIdentifier(input.eventId, "Webhook event identifier"));
+    },
 
     async inspect(scope, suppliedSubscriptionId) {
       const organization = organizationId(scope);
@@ -545,8 +632,8 @@ export function createTypeOrmWebhookRepository(
         suppliedSubscriptionId,
         "Webhook subscription identifier",
       );
-      await requiredSubscription(dataSource.manager, organization, subscriptionId);
-      const rows = await dataSource.getRepository<WebhookDeliveryRow>(
+      await requiredSubscription(readManager(), organization, subscriptionId);
+      const rows = await readManager().getRepository<WebhookDeliveryRow>(
         webhookDeliveryEntityName,
       ).find({
         where: { organizationId: organization, subscriptionId },
@@ -562,7 +649,7 @@ export function createTypeOrmWebhookRepository(
         eventId: boundedIdentifier(input.eventId, "Webhook event identifier"),
         subscriptionId: boundedIdentifier(input.subscriptionId, "Webhook subscription identifier"),
       };
-      const row = await dataSource.getRepository<WebhookDeliveryRow>(
+      const row = await readManager().getRepository<WebhookDeliveryRow>(
         webhookDeliveryEntityName,
       ).findOneBy(accepted);
       return row === null ? null : deliveryFromRow(row);
@@ -570,7 +657,7 @@ export function createTypeOrmWebhookRepository(
 
     async prepare(suppliedInput) {
       const input = prepareInput(suppliedInput);
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const repository = manager.getRepository<WebhookDeliveryRow>(
           webhookDeliveryEntityName,
         );
@@ -635,6 +722,7 @@ export function createTypeOrmWebhookRepository(
         const now = await readDatabaseTime(manager);
         await repository.insert({
           ...input,
+          endpointUrl: endpointUrl(subscribed.endpointUrl),
           eventCreatedAt: new Date(input.eventCreatedAt),
           state: "PENDING",
           attemptCount: 0,
@@ -655,29 +743,16 @@ export function createTypeOrmWebhookRepository(
     },
 
     async beginAttempt(suppliedIdentity) {
-      return writeTransaction(dataSource, async (manager) => {
-        const row = await requiredDelivery(manager, suppliedIdentity);
-        if (row.state === "DELIVERED") return deliveryFromRow(row);
-        const attemptCount = Number(row.attemptCount) + 1;
-        if (!Number.isSafeInteger(attemptCount)) {
-          throw new TypeError("Webhook attempt count is invalid.");
-        }
-        const now = await readDatabaseTime(manager);
-        await manager.getRepository<WebhookDeliveryRow>(
-          webhookDeliveryEntityName,
-        ).update({ deliveryId: row.deliveryId }, {
-          attemptCount,
-          updatedAt: now,
-        });
-        return deliveryFromRow(await manager.getRepository<WebhookDeliveryRow>(
-          webhookDeliveryEntityName,
-        ).findOneByOrFail({ deliveryId: row.deliveryId }));
-      });
+      const admitted = await beginActiveAttempt(suppliedIdentity);
+      if (admitted === null) throw missingSubscription();
+      return admitted.delivery;
     },
+
+    beginActiveAttempt,
 
     async markDelivered(suppliedIdentity, suppliedResponse) {
       const acceptedResponse = response(suppliedResponse);
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const row = await requiredDelivery(manager, suppliedIdentity);
         if (row.state === "DELIVERED") return deliveryFromRow(row);
         if (Number(row.attemptCount) < 1) {
@@ -708,7 +783,7 @@ export function createTypeOrmWebhookRepository(
       const acceptedResponse = suppliedResponse === undefined
         ? null
         : response(suppliedResponse);
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const row = await requiredDelivery(manager, suppliedIdentity);
         if (row.state === "DELIVERED") return deliveryFromRow(row);
         if (Number(row.attemptCount) < 1) {

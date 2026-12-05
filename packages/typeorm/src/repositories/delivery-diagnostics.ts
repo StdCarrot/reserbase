@@ -12,6 +12,17 @@ function ageMilliseconds(databaseTime: Date, oldest: Date | undefined) {
     : Math.max(0, databaseTime.getTime() - oldest.getTime());
 }
 
+async function oldestFinancialIntent(
+  manager: EntityManager,
+  entityName: string,
+  state: PaymentIntentRow["state"] | RefundIntentRow["state"],
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  return manager.getRepository<{ state: string; createdAt: Date }>(entityName)
+    .findOne({ select: { createdAt: true }, where: { state }, order: { createdAt: "ASC" } });
+}
+
 export async function readDeliveryDiagnostics(
   manager: EntityManager,
   signal: AbortSignal,
@@ -27,20 +38,11 @@ export async function readDeliveryDiagnostics(
   });
   signal.throwIfAborted();
   const deadLetterCount = await outbox.countBy({ state: "DEAD_LETTER" });
-  signal.throwIfAborted();
-  const oldestPayment = await manager.getRepository<PaymentIntentRow>(paymentIntentEntityName)
-    .findOne({
-      select: { createdAt: true },
-      where: { state: "RECONCILING" },
-      order: { createdAt: "ASC" },
-    });
-  signal.throwIfAborted();
-  const oldestRefund = await manager.getRepository<RefundIntentRow>(refundIntentEntityName)
-    .findOne({
-      select: { createdAt: true },
-      where: { state: "RECONCILING" },
-      order: { createdAt: "ASC" },
-    });
+  const oldestPayment = await oldestFinancialIntent(manager, paymentIntentEntityName, "RECONCILING", signal);
+  const oldestRefund = await oldestFinancialIntent(manager, refundIntentEntityName, "RECONCILING", signal);
+  const paymentDispatch = await oldestFinancialIntent(manager, paymentIntentEntityName, "DISPATCH_PENDING", signal);
+  const paymentCancellation = await oldestFinancialIntent(manager, paymentIntentEntityName, "CANCEL_PENDING", signal);
+  const refundDispatch = await oldestFinancialIntent(manager, refundIntentEntityName, "DISPATCH_PENDING", signal);
   return Object.freeze({
     oldestPendingAgeMilliseconds: ageMilliseconds(databaseTime, oldestPending?.createdAt),
     deadLetterCount,
@@ -49,5 +51,10 @@ export async function readDeliveryDiagnostics(
       ageMilliseconds(databaseTime, oldestPayment?.createdAt),
       ageMilliseconds(databaseTime, oldestRefund?.createdAt),
     ),
+    oldestUnresolvedFinancialAgeMilliseconds: Object.freeze({
+      paymentDispatch: ageMilliseconds(databaseTime, paymentDispatch?.createdAt),
+      paymentCancellation: ageMilliseconds(databaseTime, paymentCancellation?.createdAt),
+      refundDispatch: ageMilliseconds(databaseTime, refundDispatch?.createdAt),
+    }),
   });
 }

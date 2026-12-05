@@ -44,6 +44,8 @@ import {
   preparePublicBookingExtension,
   preparePublicBookingStartInput,
   preparePublicOperationalAllocations,
+  requireExpectedOccurrenceInterval,
+  requirePublicOfferingSchedule,
   type PublicBookingCreationPreparation,
 } from "./booking-service.js";
 import { createIdempotencyService } from "../idempotency/idempotency-service.js";
@@ -865,6 +867,7 @@ export function createBookingSeriesService(config: Readonly<{
             manager,
             organizationId,
             bookings,
+            { deriveResourceTimeZones: true },
           );
         },
         async run(repository) {
@@ -897,11 +900,14 @@ export function createBookingSeriesService(config: Readonly<{
           overrideId,
           recurrenceId: input.selectedRecurrenceId,
         },
-        prepareRepositoryOptions: replacementPreparation(
-          context,
-          input.extensionData,
-          input.replacement?.kind === "FIXED_OCCURRENCE" ? input.replacement.occurrenceId : undefined,
-        ),
+        async prepareRepositoryOptions(manager) {
+          const prepare = replacementPreparation(
+            context,
+            input.extensionData,
+            input.replacement?.kind === "FIXED_OCCURRENCE" ? input.replacement.occurrenceId : undefined,
+          );
+          return { ...await prepare?.(manager), deriveResourceTimeZones: true };
+        },
         async run(repository, manager) {
           const current = await manager.getRepository<StoredSeriesBookingRow>(
             "ReserbaseBooking",
@@ -930,6 +936,7 @@ export function createBookingSeriesService(config: Readonly<{
                   : [],
               )),
             }, "existing-booking");
+            requireExpectedOccurrenceInterval(input.replacement, source);
             const startInstant = source.occurrence?.startInstant
               ?? (input.replacement.kind === "ON_DEMAND"
                 ? input.replacement.startInstant
@@ -938,6 +945,7 @@ export function createBookingSeriesService(config: Readonly<{
               ?? (input.replacement.kind === "ON_DEMAND"
                 ? input.replacement.endInstant
                 : "");
+            requirePublicOfferingSchedule(source, startInstant, endInstant);
             const timeZone = source.occurrence?.timeZone
               ?? (input.replacement.kind === "ON_DEMAND"
                 ? input.replacement.timeZone
@@ -1005,7 +1013,10 @@ export function createBookingSeriesService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         operation: "bookingSeries.editWhole",
         requestValue: input,
-        prepareRepositoryOptions: replacementPreparation(context, input.extensionData),
+        async prepareRepositoryOptions(manager) {
+          const prepare = replacementPreparation(context, input.extensionData);
+          return { ...await prepare?.(manager), deriveResourceTimeZones: true };
+        },
         async run(repository, manager) {
           const rows = await manager.getRepository<StoredSeriesBookingRow>(
             "ReserbaseBooking",
@@ -1037,6 +1048,7 @@ export function createBookingSeriesService(config: Readonly<{
             const endInstant = new Date(
               row.startAt.getTime() + input.durationMinutes * 60_000,
             ).toISOString();
+            requirePublicOfferingSchedule(source, startInstant, endInstant);
             return createBookingSeriesReplacementInput({
               bookingId: randomUUID(),
               occurrenceId: row.occurrenceId,

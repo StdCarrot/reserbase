@@ -56,12 +56,21 @@ Run the following from the host root for a local SQLite installation:
 ```sh
 pnpm exec reserbase init --dry-run
 pnpm exec reserbase init --apply "$REVIEW"
-export RESERBASE_DATABASE_PATH="$PWD/reserbase.sqlite"
+umask 077
+mkdir -p "$HOME/.local/state/reserbase"
+chmod 700 "$HOME/.local/state/reserbase"
+export RESERBASE_DATABASE_PATH="$HOME/.local/state/reserbase/reservations.sqlite"
 pnpm exec reserbase check
 pnpm exec reserbase compatibility
 ```
 
-Set `REVIEW` to the value printed by the preview after reviewing its diff. The CLI creates narrow App Router and Proxy shims and a version 1 `reserbase.config.json`. Preview again after changing inputs. Compose existing routes and Proxy logic where the installer reports a collision. Export the connection environment variable named in the generated or supplied configuration before running `check`. The check reports package compatibility and missing environment variables. The compatibility check compares the required Reserbase package versions with the installed CLI version. Use the deployed readiness probe to verify connectivity. The default server adapter resolves anonymous requests. Supply host identity, operation services, and any configured providers before accepting production traffic.
+Set `REVIEW` to the value printed by the preview. It shows the content of new files and the paths and line ranges of composed host files. Review existing host code locally and inspect the resulting changes before committing them. Preview again after changing inputs. Use `pnpm exec reserbase` from the target host so preview and apply use its installed CLI. Apply requires that installation even when `--root` selects the host.
+
+Run installation in an operator-owned checkout. Keep its directory ancestry, route directories, and affected files protected from other writers. The installer checks POSIX ownership and group or other write permissions where available. Use a private local filesystem and keep other processes using the same account from editing the checkout during preview and apply. Apply requires an exclusive installation lock. Compose existing routes and Proxy logic manually where the installer reports a collision.
+
+Keep SQLite databases and backups outside the checkout. Use a separate private state directory and filename per installation. If a local test keeps its files in a checkout, exclude the database file and its `-wal`, `-shm`, and `-journal` sidecars from version control. Use the restrictive umask for the process running migrations, for the host, and for backups.
+
+Export the connection environment variable named in the generated or supplied configuration before running `check`. The check reports package compatibility and missing environment variables. The compatibility check compares the host's Reserbase package versions with the executing CLI version. Use the deployed readiness probe to verify connectivity. The default server adapter resolves anonymous requests. Supply host identity, operation services, and any configured providers before accepting production traffic.
 
 For custom mounts, set them in `reserbase.config.json` before previewing the generated route files. The following config uses the default mount paths and a dedicated PostgreSQL schema.
 
@@ -83,7 +92,9 @@ For custom mounts, set them in `reserbase.config.json` before previewing the gen
 
 Put credentials and connection values in the deployment secret store. Use `requiredEnv` to check for additional required variable names. Keep the browser-facing origin and mount paths consistent across the host, proxy, cookie configuration, and API client. The generated Next.js shim uses the adapter defaults. A host with custom session or CSRF names must supply matching `requestContext` settings when composing its Next.js adapter. [Cookie mutation contract](docs/en/booking-host.md#mount-the-routes).
 
-Review and [apply migrations](MIGRATIONS.md) on the target database before starting traffic. Set `RESERBASE_OPERATIONAL_PROBE_TOKEN` in the deployment secret store for the generated host. Build and start the host with its production Next.js commands, then verify [readiness and migration state](OPERATIONS.md#health-and-migration-checks) with the probe credential. For the three-operation customer API, see the [embedded booking host](docs/en/booking-host.md). See the [example catalog](docs/en/examples.md) for reference compositions.
+For remote MySQL, use the server DNS name in the connection URL. The generated host verifies the certificate and hostname using the Node.js trust store. If the database uses a private CA, set `database.mysqlTls` to `{ "caEnv": "RESERBASE_MYSQL_CA" }` and inject the PEM certificate chain through that variable. Runtime, migrations, and diagnostics all use this configuration. Enable required TLS on the database account. Local connections to `localhost`, `127.0.0.1`, or `::1` can omit `mysqlTls` for development. Set `mysqlTls` to `{}` to require verified TLS on a local DNS name.
+
+Review and [apply migrations](MIGRATIONS.md) on the target database before starting traffic. Set `RESERBASE_OPERATIONAL_PROBE_TOKEN` in the deployment secret store for the generated host. Build and start the host with its production Next.js commands, then verify [readiness and migration state](OPERATIONS.md#health-and-migration-checks) with the probe credential. For the customer API, see the [embedded booking host](docs/en/booking-host.md). See the [example catalog](docs/en/examples.md) for reference compositions.
 
 An existing generated shim can keep its host routes and add probe access through the host adapter. In the object returned from `createServerConfig`, add `operationalProbeAccess: createOperationalProbeBearerAccess(process.env.RESERBASE_OPERATIONAL_PROBE_TOKEN)` and import the helper from `@reserbase/server`. The installer preserves an existing managed shim, so upgrading the packages alone does not add this configuration.
 

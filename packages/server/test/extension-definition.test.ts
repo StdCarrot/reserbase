@@ -56,6 +56,22 @@ function extensionInput() {
 }
 
 describe("extension definition", () => {
+  test("rejects conflicting templates with equal precedence", () => {
+    const { input } = extensionInput();
+    const route = input.routes[0]!;
+    expect(() => defineReserbaseExtension({
+      ...input,
+      routes: [
+        { ...route, path: "/vehicles/{vehicleId}/details" },
+        { ...route, name: "vehicle.detail", path: "/vehicles/detail/{vehicleId}" },
+      ],
+    })).toThrow("collision");
+    expect(() => defineReserbaseExtension({
+      ...input,
+      routes: [route, { ...route, name: "vehicle.current", path: "/vehicles/current" }],
+    })).not.toThrow();
+  });
+
   test("normalizes namespaces and freezes registration metadata", () => {
     const { entity, input, migration, validate } = extensionInput();
     const extension = defineReserbaseExtension(input);

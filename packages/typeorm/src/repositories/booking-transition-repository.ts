@@ -4,6 +4,7 @@ import {
   createBookingLifecyclePolicySnapshot,
   createInventoryAllocationInputs,
   createInventoryGuardKeys,
+  createOrganizationOperationScope,
   inventoryCapacityConflict,
   occurrenceNotEligible,
   requireCreatedBookingTransition,
@@ -19,7 +20,6 @@ import {
   type BookingTransitionRepository,
   type InventoryAllocationInput,
   type JsonCompatibleValue,
-  type OrganizationRole,
   type TrustedOrganizationContext,
   type UtcInstant,
 } from "@reserbase/core";
@@ -40,8 +40,6 @@ import {
   type BookingRecord,
 } from "../entities/booking.js";
 import { inventoryGuardEntityName } from "../entities/inventory-guard.js";
-import { membershipScopeAssignmentEntityName } from "../entities/membership-scope-assignment.js";
-import { membershipEntityName } from "../entities/membership.js";
 import {
   occurrenceEntityName,
   type OccurrenceRecord,
@@ -51,15 +49,18 @@ import { resourcePoolEntityName } from "../entities/resource-pool.js";
 import { resourceRequirementEntityName } from "../entities/resource-requirement.js";
 import { resourceScopeAssignmentEntityName } from "../entities/resource-scope-assignment.js";
 import { resourceEntityName } from "../entities/resource.js";
-import { scopeAncestryEntityName } from "../entities/scope-ancestry.js";
 import {
   scheduleRuleEntityName,
   type ScheduleRuleRecord,
 } from "../entities/schedule-rule.js";
 import { serviceOfferingEntityName } from "../entities/service-offering.js";
+import { waitlistEntryEntityName } from "../entities/waitlist-entry.js";
 import { readDatabaseTime } from "./database-time.js";
+import { activeMemberships, coversLinkedScopes } from "./live-operation-authority.js";
 import { lockMysqlInventoryGuards } from "./mysql-inventory-guards.js";
 import { tenantRecordNotFound } from "./repository-errors.js";
+import { requireReservationPersistenceInstants } from "./reservation-persistence-instants.js";
+import { waitlistEntryIdForBooking } from "./waitlist-offer-booking.js";
 import {
   lockAndCheckAllocationCapacity,
   planConfiguredTransitionResourceAllocations,
@@ -72,6 +73,7 @@ import {
 
 export type BookingTransitionApplyOptions = Readonly<{
   allowOperationalSelection?: boolean;
+  deriveResourceTimeZones?: boolean;
   operation?: "APPROVAL" | "ASSIGNMENT" | "PARTY_SIZE" | "REASSIGNMENT"
     | "RESCHEDULE";
   preserveResourceTargets?: boolean;
@@ -83,6 +85,11 @@ export type BookingHistoricalReplacementInput = Readonly<{
   currentBookingId: string;
   replacement: BookingSeriesReplacementInput;
   externalIdentifiers?: Readonly<Record<string, string>>;
+}>;
+
+type BookingManagementAuthority = Readonly<{
+  managerOnly?: boolean;
+  permissionId?: string;
 }>;
 
 type HistoricalReplacementPair = Readonly<{
@@ -107,6 +114,7 @@ export interface TypeOrmBookingTransitionRepository
     context: TrustedOrganizationContext,
     booking: Booking,
     affectedResourceIds?: readonly string[],
+    authority?: BookingManagementAuthority,
   ): Promise<void>;
   requireApprovalAuthority(
     context: TrustedOrganizationContext,
@@ -116,6 +124,7 @@ export interface TypeOrmBookingTransitionRepository
   replaceHistory(
     context: TrustedOrganizationContext,
     inputs: readonly BookingHistoricalReplacementInput[],
+    options?: Readonly<{ deriveResourceTimeZones?: boolean }>,
   ): Promise<readonly Booking[]>;
 }
 
@@ -341,119 +350,60 @@ async function lockCurrentInventory(
   }
 }
 
-function rolesFromRaw(value: unknown): readonly OrganizationRole[] {
-  const parsed = typeof value === "string" ? JSON.parse(value) as unknown : value;
-  return Array.isArray(parsed) ? parsed as OrganizationRole[] : [];
-}
-
-async function managementMemberships(
-  manager: EntityManager,
-  context: TrustedOrganizationContext,
-) {
-  const organizationId = requireTrustedOrganizationId(context);
-  if (context.principal.kind !== "principal") {
-    throw tenantRecordNotFound();
-  }
-  return manager.createQueryBuilder()
-    .select("membership.membershipId", "membership_id")
-    .addSelect("membership.roles", "membership_roles")
-    .from(membershipEntityName, "membership")
-    .where("membership.organizationId = :organizationId", { organizationId })
-    .andWhere("membership.principalId = :principalId", {
-      principalId: context.principal.principalId,
-    })
-    .andWhere("membership.state = :state", { state: "ACTIVE" })
-    .getRawMany<{ membership_id: string; membership_roles: unknown }>();
-}
-
-async function managerCoversScope(
-  manager: EntityManager,
-  organizationId: string,
-  membershipIds: readonly string[],
-  scopeNodeId: string,
-) {
-  if (membershipIds.length === 0) {
-    return false;
-  }
-  return (await manager.createQueryBuilder()
-    .select("ancestry.depth", "depth")
-    .from(membershipScopeAssignmentEntityName, "assignment")
-    .innerJoin(
-      scopeAncestryEntityName,
-      "ancestry",
-      "ancestry.organizationId = assignment.organizationId "
-        + "AND ancestry.ancestorScopeNodeId = assignment.scopeNodeId "
-        + "AND ancestry.descendantScopeNodeId = :scopeNodeId",
-      { scopeNodeId },
-    )
-    .where("assignment.organizationId = :organizationId", { organizationId })
-    .andWhere("assignment.membershipId IN (:...membershipIds)", {
-      membershipIds,
-    })
-    .getRawOne()) !== undefined;
-}
-
 async function requireScopedAuthority(
   manager: EntityManager,
   context: TrustedOrganizationContext,
   booking: Booking,
   affectedResourceIds: readonly string[],
-  requiredRole: "EMPLOYEE" | "MANAGER",
+  allowedRoles: readonly ("EMPLOYEE" | "MANAGER")[],
+  permissionId?: string,
 ) {
   const organizationId = requireTrustedOrganizationId(context);
-  if (booking.organizationId !== organizationId) {
+  if (booking.organizationId !== organizationId || context.principal.kind !== "principal") {
     throw tenantRecordNotFound();
   }
-  const memberships = await managementMemberships(manager, context);
-  if (memberships.some(({ membership_roles }) => (
-    rolesFromRaw(membership_roles).includes("ORG_ADMIN")
-  ))) {
+  if (permissionId !== undefined && !context.permissions.some((permission) => permission.permissionId === permissionId)) {
+    throw tenantRecordNotFound();
+  }
+  const memberships = (await activeMemberships(manager, createOrganizationOperationScope(context)))
+    .filter((membership) => permissionId === undefined || membership.permissionIds.includes(permissionId));
+  if (memberships.some(({ roles }) => roles.includes("ORG_ADMIN"))) {
     return;
   }
-  const scopedMembershipIds = memberships.flatMap((row) => (
-    rolesFromRaw(row.membership_roles).includes(requiredRole)
-      ? [row.membership_id]
-      : []
-  ));
-  if (!await managerCoversScope(
-    manager,
-    organizationId,
-    scopedMembershipIds,
-    booking.scopeNodeId,
-  )) {
-    throw tenantRecordNotFound();
-  }
-  for (const resourceId of [...new Set(affectedResourceIds)]) {
+  const principalId = context.principal.principalId;
+  const resources = await Promise.all([...new Set(affectedResourceIds)].map(async (resourceId) => {
     const resource = await manager.getRepository(resourceEntityName).findOneBy({
       organizationId,
       resourceId,
     });
-    if (resource === null) {
+    if (resource?.organizationId !== organizationId || resource.resourceId !== resourceId) {
       throw tenantRecordNotFound();
     }
-    const additional = await manager.getRepository(
+    const assignments = await manager.getRepository(
       resourceScopeAssignmentEntityName,
     ).findBy({ organizationId, resourceId });
-    const scopeIds = [
+    const additional = assignments.filter((row) => row.organizationId === organizationId && row.resourceId === resourceId);
+    return { ownerPrincipalId: resource.ownerPrincipalId, scopeIds: [
       resource.primaryScopeNodeId as string,
       ...additional.map((row) => row.scopeNodeId as string),
-    ];
-    let covered = false;
-    for (const scopeNodeId of scopeIds) {
-      if (await managerCoversScope(
-        manager,
-        organizationId,
-        scopedMembershipIds,
-        scopeNodeId,
-      )) {
-        covered = true;
-        break;
+    ] };
+  }));
+  for (const role of allowedRoles) {
+    const membershipIds = memberships.flatMap((row) => (
+      row.roles.includes(role) ? [row.membershipId] : []
+    ));
+    if (membershipIds.length === 0 || (role === "EMPLOYEE" && resources.length === 0)) continue;
+    if (role === "MANAGER" && !await coversLinkedScopes(manager, organizationId, membershipIds, [booking.scopeNodeId])) continue;
+    const covered = await Promise.all(resources.map(async ({ ownerPrincipalId, scopeIds }) => {
+      if (role === "EMPLOYEE" && ownerPrincipalId === principalId) return true;
+      for (const scopeId of scopeIds) {
+        if (await coversLinkedScopes(manager, organizationId, membershipIds, [scopeId])) return true;
       }
-    }
-    if (!covered) {
-      throw tenantRecordNotFound();
-    }
+      return false;
+    }));
+    if (covered.every(Boolean)) return;
   }
+  throw tenantRecordNotFound();
 }
 
 async function requireManagementAuthority(
@@ -461,13 +411,15 @@ async function requireManagementAuthority(
   context: TrustedOrganizationContext,
   booking: Booking,
   affectedResourceIds: readonly string[],
+  authority: BookingManagementAuthority = {},
 ) {
   return requireScopedAuthority(
     manager,
     context,
     booking,
     affectedResourceIds,
-    "MANAGER",
+    authority.managerOnly ? ["MANAGER"] : ["MANAGER", "EMPLOYEE"],
+    authority.permissionId,
   );
 }
 
@@ -490,8 +442,20 @@ async function requireApprovalAuthority(
     context,
     booking,
     affectedResourceIds,
-    approvalRule === "EMPLOYEE" ? "EMPLOYEE" : "MANAGER",
+    approvalRule === "EMPLOYEE" ? ["EMPLOYEE"] : ["MANAGER"],
   );
+}
+
+async function requirePlannedAllocationAuthority(
+  manager: EntityManager, context: TrustedOrganizationContext, current: Booking,
+  replacement: Booking, operation: NonNullable<BookingTransitionApplyOptions["operation"]>,
+) {
+  const resources = [...current.allocations, ...replacement.allocations]
+    .filter(({ targetKind }) => targetKind === "RESOURCE").map(({ targetId }) => targetId);
+  if (operation === "APPROVAL") return requireApprovalAuthority(manager, context, current, resources);
+  if ((operation === "RESCHEDULE" || operation === "PARTY_SIZE") && context.principal.kind === "principal"
+    && (context.principal.principalId === current.createdByPrincipalId || current.participantIds.includes(context.principal.principalId))) return;
+  return requireManagementAuthority(manager, context, current, resources);
 }
 
 function bookingRecord(booking: Booking): BookingRecord {
@@ -578,27 +542,20 @@ async function requireOffering(
   }
 }
 
-function occurrenceQuantityDelta(previous: Booking | null, next: Booking) {
-  const previousQuantity = previous === null ? 0 : previous.partySize;
-  const nextQuantity = ["HOLD", "PENDING", "CONFIRMED"].includes(next.status)
-    ? next.partySize
-    : 0;
-  return nextQuantity - previousQuantity;
+function occurrenceQuantity(booking: Booking | null) {
+  return booking !== null && ["HOLD", "PENDING", "CONFIRMED"].includes(booking.status) ? booking.partySize : 0;
 }
 
 function requireMatchingOccurrence(
   occurrence: OccurrenceRecord,
   booking: Booking,
-  requireTime = true,
 ) {
   if (
     occurrence.serviceOfferingId !== booking.serviceOfferingId
     || occurrence.scopeNodeId !== booking.scopeNodeId
-    || (requireTime && (
-      occurrence.startAt.toISOString() !== booking.startInstant
-      || occurrence.endAt.toISOString() !== booking.endInstant
-      || occurrence.timeZone !== booking.timeZone
-    ))
+    || occurrence.startAt.toISOString() !== booking.startInstant
+    || occurrence.endAt.toISOString() !== booking.endInstant
+    || occurrence.timeZone !== booking.timeZone
   ) {
     throw tenantRecordNotFound();
   }
@@ -647,19 +604,15 @@ async function adjustOccurrence(
   if (next.occurrenceId === null) {
     return;
   }
+  const delta = occurrenceQuantity(next) - occurrenceQuantity(previous);
+  if (delta === 0) return;
   const occurrence = await lockOccurrence(
     manager,
     next.organizationId,
     next.occurrenceId,
   );
-  // Expiry releases the historical hold from the same occurrence counter,
-  // even if the current publication has since moved to a new time.
-  requireMatchingOccurrence(occurrence, next, next.status !== "EXPIRED");
-  const delta = occurrenceQuantityDelta(previous, next);
+  if (delta > 0) requireMatchingOccurrence(occurrence, next);
   if (occurrence.capacityState === "UNLIMITED") {
-    return;
-  }
-  if (delta === 0) {
     return;
   }
   const repository = manager.getRepository(occurrenceEntityName);
@@ -836,6 +789,7 @@ function historicalReplacement(
     createdInstant: changedInstant,
     updatedInstant: changedInstant,
   });
+  requireReservationPersistenceInstants(replacement);
   return Object.freeze({ changedInstant, current, replacement });
 }
 
@@ -845,7 +799,6 @@ async function adjustReplacementOccurrences(
   databaseTime: Date,
 ) {
   const deltaByOccurrence = new Map<string, number>();
-  const bookingsByOccurrence = new Map<string, Booking[]>();
   const add = (booking: Booking, delta: number) => {
     if (booking.occurrenceId === null) {
       return;
@@ -854,19 +807,20 @@ async function adjustReplacementOccurrences(
       booking.occurrenceId,
       (deltaByOccurrence.get(booking.occurrenceId) ?? 0) + delta,
     );
-    const bookings = bookingsByOccurrence.get(booking.occurrenceId) ?? [];
-    bookings.push(booking);
-    bookingsByOccurrence.set(booking.occurrenceId, bookings);
   };
   for (const { current, replacement } of pairs) {
-    add(current, -current.partySize);
-    add(replacement, replacement.partySize);
-    if (replacement.occurrenceId !== current.occurrenceId) {
+    add(current, -occurrenceQuantity(current));
+    add(replacement, occurrenceQuantity(replacement));
+    if (replacement.occurrenceId !== current.occurrenceId || replacement.startInstant !== current.startInstant
+      || replacement.endInstant !== current.endInstant || replacement.timeZone !== current.timeZone) {
       await requirePositiveOccurrenceEligibility(
         manager,
         replacement,
         databaseTime,
       );
+    } else if (replacement.occurrenceId !== null) {
+      const occurrence = await lockOccurrence(manager, replacement.organizationId, replacement.occurrenceId);
+      requireMatchingOccurrence(occurrence, replacement);
     }
   }
   for (const occurrenceId of [...deltaByOccurrence.keys()].sort()) {
@@ -875,9 +829,6 @@ async function adjustReplacementOccurrences(
       pairs[0]!.current.organizationId,
       occurrenceId,
     );
-    for (const booking of bookingsByOccurrence.get(occurrenceId) ?? []) {
-      requireMatchingOccurrence(occurrence, booking);
-    }
     const delta = deltaByOccurrence.get(occurrenceId) ?? 0;
     if (occurrence.capacityState === "UNLIMITED" || delta === 0) {
       continue;
@@ -937,12 +888,13 @@ export function createTypeOrmBookingTransitionRepository(
       return bookingFromRecords(record, allocations);
     },
 
-    async requireManagementAuthority(context, booking, affectedResourceIds = []) {
+    async requireManagementAuthority(context, booking, affectedResourceIds = [], authority) {
       await requireManagementAuthority(
         requireActiveTransactionManager(dataSource, manager),
         context,
         booking,
         affectedResourceIds,
+        authority,
       );
     },
 
@@ -955,7 +907,7 @@ export function createTypeOrmBookingTransitionRepository(
       );
     },
 
-    async replaceHistory(context, inputs) {
+    async replaceHistory(context, inputs, options = {}) {
       const organizationId = requireTrustedOrganizationId(context);
       if (context.principal.kind !== "principal") {
         throw tenantRecordNotFound();
@@ -1084,6 +1036,7 @@ export function createTypeOrmBookingTransitionRepository(
           databaseTime,
           {
             allowOperationalSelection: true,
+            deriveResourceTimeZones: options.deriveResourceTimeZones,
             excludedBookingIds,
             partySize: pair.replacement.partySize,
             phase: preservesPendingAssignment ? "CREATE" : "CONCRETE",
@@ -1178,6 +1131,7 @@ export function createTypeOrmBookingTransitionRepository(
       const organizationId = requireTrustedOrganizationId(context);
       const transition = requireCreatedBookingTransition(suppliedTransition);
       const next = transition.booking;
+      requireReservationPersistenceInstants({ ...next, allocations: options.replacementAllocations ?? next.allocations });
       if (next.organizationId !== organizationId) {
         throw tenantRecordNotFound();
       }
@@ -1217,15 +1171,14 @@ export function createTypeOrmBookingTransitionRepository(
       if (current !== null) {
         requireSameIdentity(current, next, occurrenceTransfer);
       }
-      await requireOffering(activeManager, next, creating
-        || transition.inventoryAction.kind === "REPLACE"
-        || options.replacementAllocations !== undefined);
-
       const replacementAllocations = options.replacementAllocations === undefined
         ? next.allocations
         : createInventoryAllocationInputs(options.replacementAllocations);
       const replacesAllocations = transition.inventoryAction.kind === "REPLACE"
         || options.replacementAllocations !== undefined;
+      if (creating || replacesAllocations || occurrenceQuantity(next) > occurrenceQuantity(current)) {
+        await requireOffering(activeManager, next, true);
+      }
       if (
         transition.inventoryAction.kind === "REPLACE"
         && current !== null
@@ -1237,7 +1190,7 @@ export function createTypeOrmBookingTransitionRepository(
         throw tenantRecordNotFound();
       }
       const databaseTime = await readDatabaseTime(activeManager);
-      if (occurrenceQuantityDelta(current, next) > 0) {
+      if (occurrenceQuantity(next) > occurrenceQuantity(current)) {
         await requirePositiveOccurrenceEligibility(
           activeManager,
           next,
@@ -1278,6 +1231,7 @@ export function createTypeOrmBookingTransitionRepository(
           {
             allowOperationalSelection: options.allowOperationalSelection
               ?? false,
+            deriveResourceTimeZones: !preservesAllocationRanges && options.deriveResourceTimeZones,
             partySize: next.partySize,
             useCommittedRanges: preservesAllocationRanges,
             ...(current === null
@@ -1289,6 +1243,10 @@ export function createTypeOrmBookingTransitionRepository(
           },
         );
         persistedNext = configuredBooking(next, configuredPlan);
+        if (current !== null && options.operation !== undefined) {
+          await requirePlannedAllocationAuthority(activeManager, context, current, persistedNext, options.operation);
+        }
+        requireReservationPersistenceInstants(persistedNext);
         if (preservesAllocationRanges) {
           requirePartySizeAllocationShape(current.allocations, persistedNext.allocations);
         }
@@ -1333,6 +1291,23 @@ export function createTypeOrmBookingTransitionRepository(
           await activeManager.getRepository(bookingAllocationEntityName).insert(
             rows as unknown as ObjectLiteral[],
           );
+        }
+      }
+      if (current?.status === "HOLD" && current.holdExpiresInstant !== null
+        && (persistedNext.status === "CANCELLED" || persistedNext.status === "REJECTED")) {
+        const waitlistEntryId = waitlistEntryIdForBooking(current);
+        if (waitlistEntryId !== null) {
+          await activeManager.getRepository(waitlistEntryEntityName).update({
+            organizationId,
+            waitlistEntryId,
+            createdByPrincipalId: current.createdByPrincipalId,
+            state: "OFFERED",
+            offerExpiresAt: new Date(current.holdExpiresInstant),
+          }, {
+            state: "REMOVED",
+            offerExpiresAt: null,
+            updatedAt: new Date(persistedNext.updatedInstant),
+          });
         }
       }
       return persistedNext;

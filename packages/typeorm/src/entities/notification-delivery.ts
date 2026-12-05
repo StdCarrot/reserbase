@@ -40,6 +40,7 @@ export type NotificationDeliveryRow = Readonly<{
   createdAt: Date;
   updatedAt: Date;
   deliveredAt: Date | null;
+  redactedAt: Date | null;
 }>;
 
 export const notificationDeliveryEntityName = "ReserbaseNotificationDelivery";
@@ -94,6 +95,7 @@ export function createNotificationDeliveryEntity(namespace: DatabaseNamespace) {
       failureMessage: { name: "failure_message", type: String, length: 1_024, nullable: true },
       createdAt: { name: "created_at", ...timestampColumnOptions(namespace) },
       updatedAt: { name: "updated_at", ...timestampColumnOptions(namespace) },
+      redactedAt: { name: "redacted_at", ...timestampColumnOptions(namespace), nullable: true },
       deliveredAt: { name: "delivered_at", ...timestampColumnOptions(namespace), nullable: true },
     },
     foreignKeys: [

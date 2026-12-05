@@ -2,14 +2,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync } from "node:fs";
-import { access, appendFile, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { appendFileSync, createReadStream } from "node:fs";
+import { access, appendFile, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { archiveSource, assertClosed, withDatabases } from "./verify-representative-scenarios.mjs";
 import { executeVerificationCommand } from "./verification-process.mjs";
+import { lambdaArtifactProof, lambdaEnvironment, privateOutputDirectory } from "./build-reference-lambda.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const runtime = process.execPath;
@@ -47,7 +48,7 @@ export function releaseSteps(output) {
     { id: "sdk-contract", stages: ["3", "6"], invocation: pnpm(["--filter", "@reserbase/sdk", "check:generated"]) },
     { id: "example-integration", stages: ["2.1", "3"], invocation: pnpm(["verify:stage-3:examples"]) },
     { id: "example-browser", stages: ["2.1", "3"], invocation: pnpm(["test:browser"]) },
-    { id: "lambda-artifact", stages: ["0"], invocation: pnpm(["--dir", "apps/reference-next", "build:lambda"]) },
+    { id: "lambda-artifact", stages: ["0"], invocation: node(["scripts/build-reference-lambda.mjs", "--output", join(output, "lambda")]) },
     { id: "lambda-invocation", stages: ["0"], invocation: pnpm(["--dir", "apps/reference-next", "test:lambda"]) },
     { id: "reference-auth-browser", stages: ["4", "4.1", "4.2"], invocation: pnpm(["--dir", "apps/reference-next", "exec",
       "vitest", "run", "--config", "vitest.config.ts", "test/auth-browser.test.ts", "--no-file-parallelism"]) },
@@ -240,6 +241,11 @@ async function databaseProof(output, source, packages) {
     type === "gate" && state === "passed" && phase === "migration" && target === "sqlite-prefix");
   assert.equal(migration?.proof?.applied?.length, packages.consumer.migrations,
     "Packed SQLite migrations differ from the verified database catalog");
+  for (const target of targets.filter((target) => target !== "sqlite-prefix")) {
+    const migrated = records.find((row) => row.type === "gate" && row.state === "passed"
+      && row.phase === "migration" && row.target === target);
+    assert.equal(migrated?.proof?.applied?.length, 25, `Migration catalog count differs for ${target}`);
+  }
   const plans = records.filter((row) => row.type === "representative-plan");
   const rows = records.filter((row) => row.type === "representative-row");
   assert(plans.length === 8, "Representative plans are incomplete");
@@ -266,13 +272,14 @@ export function packageProof(output) {
     }),
   "Package archive evidence is incomplete");
   assert(proof.consumer?.nextBuild === true && proof.consumer.sdkImport === true
-    && proof.consumer.repeat === 0 && proof.consumer.migrations > 0, "Packed consumer evidence is incomplete");
+    && proof.consumer.repeat === 0 && proof.consumer.migrations === 26, "Packed consumer evidence is incomplete");
   assert(proof.bookingDemo?.nextBuild === true && proof.bookingDemo.bookingFlow === true
     && proof.bookingDemo.repeat === 0 && proof.bookingDemo.migrations === proof.consumer.migrations, "Packed booking demo evidence is incomplete");
   return proof;
 }
 
 export async function verifyRetainedArchives(directory, proof) {
+  assert((await lstat(directory)).isDirectory(), "Expected a regular package archive directory");
   requireEvidenceKeys(proof.archives.map(({ filename }) => filename).sort(), (await readdir(directory)).sort());
   for (const { filename, sha256 } of proof.archives) {
     const path = join(directory, filename);
@@ -293,10 +300,18 @@ async function benchmarkProof(output, source, execute) {
 }
 
 async function fileDigest(file) {
-  return createHash("sha256").update(await readFile(file)).digest("hex");
+  assert((await lstat(file)).isFile(), `Expected a regular release evidence file: ${file}`);
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+async function verifyRetainedLambda(directory, proof) {
+  assert.deepEqual(await lambdaArtifactProof(directory), proof, "Retained Lambda artifact changed");
 }
 
 async function priorReleaseProgress(output, ledgerPath, source) {
+  assert((await lstat(ledgerPath)).isFile(), "Release evidence ledger must be a regular file");
   const records = (await readFile(ledgerPath, "utf8")).trim().split("\n").map(JSON.parse);
   const manifest = records[0];
   assert(manifest?.type === "manifest" && manifest.commit === source.commit && manifest.digest === source.digest,
@@ -307,10 +322,12 @@ async function priorReleaseProgress(output, ledgerPath, source) {
   const passed = records.filter((record) => record.type === "step" && record.state === "passed");
   if (passed.length > 0) requireEvidenceKeys(requiredProofs.slice(0, passed.length), passed.map(({ id }) => id));
   let packages;
+  let lambda;
   for (const receipt of passed) {
     const attempt = receipt.attempt;
     assert(Number.isSafeInteger(attempt) && attempt > 0, "Release resume evidence has an invalid attempt");
     const directory = join(output, `attempt-${attempt}`);
+    await privateOutputDirectory(directory);
     if (receipt.id === "public-contents") {
       await verifyPublicContents(source);
       continue;
@@ -324,23 +341,35 @@ async function priorReleaseProgress(output, ledgerPath, source) {
       assert.deepEqual(receipt.proof, { ...proof, directory: relative(output, archives) });
       packages = { proof, directory: archives };
     }
+    if (receipt.id === "lambda-artifact") {
+      const artifact = join(directory, "lambda");
+      const { directory: retainedAt, ...proof } = receipt.proof ?? {};
+      assert.equal(retainedAt, relative(output, artifact));
+      await verifyRetainedLambda(artifact, proof);
+      lambda = { proof, directory: artifact };
+    }
+    if (receipt.id === "lambda-invocation") assert.deepEqual(receipt.proof, lambda.proof);
     if (receipt.id === "runtime-verification") assert.deepEqual(receipt.proof, await runtimeProof(directory, source, packages.proof));
     if (receipt.id === "database-verification") assert.deepEqual(receipt.proof, await databaseProof(directory, source, packages.proof));
   }
-  return { executed: passed.map(({ id }) => id), attempt: 2 + records.filter(({ type }) => type === "resume").length, packages };
+  return { executed: passed.map(({ id }) => id), attempt: 2 + records.filter(({ type }) => type === "resume").length,
+    packages, lambda };
 }
 
 async function main() {
   const { values } = parseArgs({ options: { output: { type: "string" }, plan: { type: "boolean" }, resume: { type: "boolean" } } });
-  const output = resolve(values.output ?? "release-evidence");
+  const requested = resolve(values.output ?? "release-evidence");
   if (values.plan) {
-    const steps = releaseSteps(join(output, "attempt-1"));
+    const steps = releaseSteps(join(requested, "attempt-1"));
     assertReleaseCoverage(steps);
     process.stdout.write(JSON.stringify(steps, null, 2) + "\n");
     return;
   }
-  assert(values.output && !within(root, output), "Use --output with a new evidence directory outside the checkout");
+  assert(values.output, "Use --output with a new evidence directory outside the checkout");
+  const output = join(await realpath(dirname(requested)), basename(requested));
+  assert(!within(await realpath(root), output), "Use --output with a new evidence directory outside the checkout");
   if (!values.resume) await mkdir(output, { mode: 0o700 });
+  await privateOutputDirectory(output);
   const ledgerPath = join(output, "release.jsonl");
   if (!values.resume) await writeFile(ledgerPath, "", { flag: "wx", mode: 0o600 });
   const write = (record) => appendFile(ledgerPath, JSON.stringify(record) + "\n");
@@ -351,9 +380,10 @@ async function main() {
   const environment = { ...process.env, NO_COLOR: "1", NEXT_TELEMETRY_DISABLED: "1" };
   try {
     const source = await archiveSource();
-    const { attempt, executed, packages: priorPackages } = values.resume
+    const { attempt, executed, packages: priorPackages, lambda: priorLambda } = values.resume
       ? await priorReleaseProgress(output, ledgerPath, source) : { attempt: 1, executed: [] };
     let packages = priorPackages;
+    let lambda = priorLambda;
     const runDirectory = join(output, `attempt-${attempt}`);
     await mkdir(runDirectory, { mode: 0o700 });
     const steps = releaseSteps(runDirectory);
@@ -365,13 +395,13 @@ async function main() {
     if (values.resume) await write({ type: "resume", ...source, attempt, executed, startedAt: new Date().toISOString() });
     else await write({ type: "manifest", ...source, runtime: process.version, stages: expectedCoverage, expected: requiredProofs,
       startedAt: new Date().toISOString() });
-    async function execute(id, args, command, extraEnvironment = {}) {
+    async function execute(id, args, command, extraEnvironment = {}, baseEnvironment = environment) {
       const log = join(runDirectory, `${id}.log`);
       const stdout = join(runDirectory, `${id}.stdout`);
       await writeFile(log, "", { flag: "wx", mode: 0o600 });
       await writeFile(stdout, "", { flag: "wx", mode: 0o600 });
       const result = await executeVerificationCommand({
-        command, arguments: args, cwd: root, environment: { ...environment, ...extraEnvironment }, abortSignal: abort.signal,
+        command, arguments: args, cwd: root, environment: { ...baseEnvironment, ...extraEnvironment }, abortSignal: abort.signal,
         onStdout(chunk) { appendFileSync(stdout, chunk); appendFileSync(log, chunk); },
         onStderr(chunk) { appendFileSync(log, chunk); },
       });
@@ -384,7 +414,7 @@ async function main() {
       const exampleDatabases = step.id === "example-integration";
       const project = ["example-integration", "delivery-postgres", "delivery-mysql"].includes(step.id)
         ? `reserbase-release-${randomBytes(8).toString("hex")}` : undefined;
-      const scratch = ["package-contents", "lambda-artifact"].includes(step.id)
+      const scratch = ["package-contents", "lambda-invocation"].includes(step.id)
         ? join(runDirectory, `${step.id}-scratch`) : undefined;
       await write({ type: "step", state: "started", id: step.id, attempt, startedAt, stages: step.stages, project, scratch });
       process.stdout.write(`[${step.id}] started\n`);
@@ -410,14 +440,16 @@ async function main() {
           } else if (step.invocation !== undefined) {
             const args = step.id === "runtime-verification"
               ? [...step.invocation[1], "--packed-archives", packages.directory] : step.invocation[1];
+            if (step.id === "lambda-invocation") await verifyRetainedLambda(lambda.directory, lambda.proof);
             stdout = await execute(step.id, args, step.invocation[0], {
               ...(project === undefined ? {} : { RESERBASE_DELIVERY_PROJECT: project }),
               ...(step.id === "package-contents" ? {
                 RESERBASE_PACKAGE_VERIFICATION_ROOT: scratch,
                 RESERBASE_PACKAGE_ARTIFACTS: join(runDirectory, "packages"),
               } : {}),
-              ...(step.id === "lambda-artifact" ? { npm_config_cache: scratch } : {}),
-            });
+              ...(step.id === "lambda-invocation" ? { RESERBASE_LAMBDA_ARTIFACT: lambda.directory } : {}),
+            }, step.id === "lambda-invocation" ? lambdaEnvironment(scratch)
+              : step.id === "lambda-artifact" ? lambdaEnvironment(runDirectory) : environment);
           }
         } finally {
           if (ownsScratch) {
@@ -442,6 +474,19 @@ async function main() {
           packages = { proof: parsed, directory };
           proof = { ...parsed, directory: relative(output, directory) };
         }
+        if (step.id === "lambda-artifact") {
+          const parsed = JSON.parse(stdout.trim().split("\n").at(-1));
+          assert.deepEqual(parsed.source, source, "Lambda artifact source differs from the release source");
+          const directory = join(runDirectory, "lambda");
+          const artifact = { sha256: parsed.sha256, files: parsed.files };
+          await verifyRetainedLambda(directory, artifact);
+          lambda = { proof: artifact, directory };
+          proof = { ...artifact, directory: relative(output, directory) };
+        }
+        if (step.id === "lambda-invocation") {
+          await verifyRetainedLambda(lambda.directory, lambda.proof);
+          proof = lambda.proof;
+        }
         if (step.id === "runtime-verification") proof = await runtimeProof(runDirectory, source, packages.proof);
         if (step.id === "database-verification") proof = await databaseProof(runDirectory, source, packages.proof);
         if (step.id === "reference-benchmarks") proof = await benchmarkProof(runDirectory, source, execute);
@@ -462,7 +507,9 @@ async function main() {
     abort.signal.throwIfAborted();
     requireEvidenceKeys(requiredProofs, executed);
     await verifyRetainedArchives(packages.directory, packages.proof);
+    await verifyRetainedLambda(lambda.directory, lambda.proof);
     await write({ type: "complete", ...source, executed, packageDirectory: relative(output, packages.directory),
+      lambdaDirectory: relative(output, lambda.directory), lambdaSha256: lambda.proof.sha256,
       completedAt: new Date().toISOString() });
   } finally {
     process.off("SIGINT", interrupt);

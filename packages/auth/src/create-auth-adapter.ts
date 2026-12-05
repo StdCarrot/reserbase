@@ -1,6 +1,7 @@
 import {
   BROWSER_SESSION_COOKIE_NAMES,
   hasExplicitBearer,
+  isPublicPermissionId,
   readRequestCookies,
   type AuthAdapter,
   type RevokeSessionInput,
@@ -9,6 +10,7 @@ import type { DataSource } from "typeorm";
 
 import {
   createDefaultIdentityService,
+  type CreateDefaultIdentityServiceOptions,
   type DefaultIdentityService,
 } from "./default-identity-service.js";
 import {
@@ -26,7 +28,9 @@ export interface PublicAuthClient {
   readonly redirectUris: readonly string[];
 }
 
-export interface CreateAuthAdapterOptions {
+export interface CreateAuthAdapterOptions extends Pick<
+  CreateDefaultIdentityServiceOptions, "interactiveAudit" | "requiresTotp"
+> {
   readonly dataSource: DataSource;
   readonly credentialProtectionKey: Uint8Array;
   readonly issuer: string;
@@ -158,7 +162,11 @@ export function createAuthAdapter(
     resourceAudience,
     resourceScopes,
   });
-  const identity = createDefaultIdentityService(stableOptions);
+  const identity = createDefaultIdentityService({
+    ...stableOptions,
+    interactiveAudit: options.interactiveAudit,
+    requiresTotp: options.requiresTotp,
+  });
   const resolvePermissions = async (
     principalId: string,
     organizationId: string | undefined,
@@ -186,7 +194,8 @@ export function createAuthAdapter(
       }
       return Object.freeze((permissionIds as string[])
         .filter((permissionId) => (
-          scopes === undefined || scopeAllows(permissionId, scopes)
+          isPublicPermissionId(permissionId)
+          && (scopes === undefined || scopeAllows(permissionId, scopes))
         ))
         .map((permissionId) => Object.freeze({ permissionId })));
     } finally {

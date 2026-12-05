@@ -24,7 +24,12 @@ export interface OrganizationOperationScope extends OperationScopeBase {
   readonly kind: "ORGANIZATION";
   readonly organizationId: string;
   readonly principal: Principal | AnonymousPrincipal;
+  readonly readAccess?: OrganizationReadAccess;
 }
+
+export type OrganizationReadAccess =
+  | Readonly<{ kind: "OFFERING_AUDIENCE"; serviceOfferingId: string }>
+  | Readonly<{ kind: "MANAGER_SUBTREE"; permissionId: string }>;
 
 export type OperationScope =
   | SystemOperationScope
@@ -111,6 +116,7 @@ export function createSystemOperationScope(
 
 export function createOrganizationOperationScope(
   context: TrustedOrganizationContext,
+  readAccess?: OrganizationReadAccess,
 ): OrganizationOperationScope {
   const organizationId = requireTrustedOrganizationId(context);
   return brandScope({
@@ -118,6 +124,7 @@ export function createOrganizationOperationScope(
     organizationId,
     principal: snapshotPrincipal(context.principal, true),
     requestId: snapshotRequestId(context.requestId),
+    ...(readAccess === undefined ? {} : { readAccess: Object.freeze({ ...readAccess }) }),
   }) as OrganizationOperationScope;
 }
 

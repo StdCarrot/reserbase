@@ -1,5 +1,11 @@
+export { createTypeOrmWebhookSecretRetirementRepository } from "./repositories/webhook-secret-retirement.js";
+export { createTypeOrmBookingDeliveryProgressRepository } from "./repositories/booking-delivery-progress.js";
 export { createTypeOrmOfferingInvitationRepository } from "./repositories/offering-invitations.js";
+export { hasLiveOperationPermission, requireLiveBookingParticipant, requireScopedOperationPermission } from "./repositories/live-operation-authority.js";
+export { waitlistEntryIdForBooking, waitlistOfferBookingId } from "./repositories/waitlist-offer-booking.js";
+export { hasOnDemandWaitlistForResourceRelease } from "./repositories/waitlist-resource-partitions.js";
 export { createReserbaseDataSourceConfiguration } from "./data-source.js";
+export { inspectReserbaseSchema, IncompatibleReserbaseSchemaError } from "./migrations/inspect-schema.js";
 export {
   withTypeOrmDiagnostics,
   type TypeOrmMetric,

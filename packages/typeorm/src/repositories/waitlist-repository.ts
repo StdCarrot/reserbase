@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
   StableError,
   claimWaitlistPromotion,
@@ -5,6 +7,7 @@ import {
   createOrganizationOperationScope,
   createOnDemandWaitlistTarget,
   createWaitlistEntry,
+  expireBookingHold,
   requireCreatedWaitlistEntry,
   requireCreatedWaitlistLeaveCompareAndSetInput,
   requireCreatedWaitlistPromotionClaimByIdInput,
@@ -13,6 +16,7 @@ import {
   requireCreatedWaitlistPromotionExpireInput,
   requireIdentifier,
   requireTrustedOrganizationId,
+  withdrawBookingHold,
   type TrustedOrganizationContext,
   type WaitlistEntry,
   type WaitlistLeaveCompareAndSetInput,
@@ -52,7 +56,13 @@ import {
   type WaitlistEntryRecord,
 } from "../entities/waitlist-entry.js";
 import { createTypeOrmBookingCommandSourceRepository } from "./booking-command-source-repository.js";
+import { createTypeOrmBookingTransitionRepository } from "./booking-transition-repository.js";
+import { createTypeOrmAuditRepository } from "./audit-repository.js";
 import { readDatabaseTime } from "./database-time.js";
+import { appendWaitlistPromotionForReleasedBooking } from "./waitlist-inventory-release.js";
+import { createTypeOrmOutboxRepository } from "./outbox-repository.js";
+import { applyWaitlistResourceReleaseWhere } from "./waitlist-resource-partitions.js";
+import { waitlistEntryIdForBooking, waitlistOfferBookingId } from "./waitlist-offer-booking.js";
 import {
   normalizeForeignKeyFailure,
   tenantRecordNotFound,
@@ -85,6 +95,7 @@ const candidateConflictReasons = new Set([
   "SCHEDULE_NOT_AVAILABLE",
   "TENANT_RECORD_NOT_FOUND",
 ]);
+const permanentCandidateIneligibility = "WAITLIST_PARTICIPANT_INELIGIBLE";
 
 function waitlistNotAvailable() {
   return new StableError(
@@ -340,13 +351,9 @@ function applyTargetWhere(
   target: WaitlistTarget,
   seriesRelease: boolean,
 ) {
-  query.andWhere("entry.serviceOfferingId = :serviceOfferingId", {
-    serviceOfferingId: target.serviceOfferingId,
-  }).andWhere("entry.scopeNodeId = :scopeNodeId", {
-    scopeNodeId: target.scopeNodeId,
-  }).andWhere("entry.targetKind = :targetKind", {
-    targetKind: target.kind,
-  });
+  query.andWhere("entry.targetKind = :targetKind", { targetKind: target.kind });
+  query.andWhere("entry.serviceOfferingId = :serviceOfferingId", { serviceOfferingId: target.serviceOfferingId })
+    .andWhere("entry.scopeNodeId = :scopeNodeId", { scopeNodeId: target.scopeNodeId });
   if (target.kind === "FIXED_OCCURRENCE") {
     query.andWhere("entry.occurrenceId = :occurrenceId", {
       occurrenceId: target.occurrenceId,
@@ -386,14 +393,17 @@ function applyTargetWhere(
   return query;
 }
 
-async function onDemandTargetsOverlap(
+async function waitlistResourcePreferencesOverlap(
   manager: EntityManager,
   organizationId: string,
-  candidate: Extract<WaitlistTarget, { kind: "ON_DEMAND" }>,
-  released: Extract<WaitlistTarget, { kind: "ON_DEMAND" }>,
+  candidate: Extract<WaitlistTarget, { kind: "ON_DEMAND" }>["resourcePreferences"],
+  released: Extract<WaitlistTarget, { kind: "ON_DEMAND" }>["resourcePreferences"],
 ) {
-  for (const left of candidate.resourcePreferences) {
-    for (const right of released.resourcePreferences) {
+  if (candidate.length === 0 || released.length === 0) {
+    return true;
+  }
+  for (const left of candidate) {
+    for (const right of released) {
       if (left.targetKind === right.targetKind && left.targetId === right.targetId) {
         return true;
       }
@@ -421,6 +431,27 @@ function validateClaimInput(input: WaitlistPromotionClaimInput) {
   return requireCreatedWaitlistPromotionClaimInput(input);
 }
 
+async function* candidateRows(
+  query: SelectQueryBuilder<WaitlistEntryRecord>,
+  after: WaitlistCandidateCursor | undefined,
+) {
+  const pageSize = 100;
+  let cursor = after;
+  for (;;) {
+    const batch = query.clone().take(pageSize);
+    if (cursor !== undefined) {
+      batch.andWhere("(entry.createdAt > :afterDate OR (entry.createdAt = :afterDate AND entry.waitlistEntryId > :afterId))", {
+        afterDate: new Date(cursor.createdAt), afterId: cursor.waitlistEntryId,
+      });
+    }
+    const rows = await batch.getMany();
+    yield* rows;
+    if (rows.length < pageSize) return;
+    const last = rows.at(-1)!;
+    cursor = { createdAt: last.createdAt.toISOString(), waitlistEntryId: last.waitlistEntryId };
+  }
+}
+
 async function claimCandidate(
   manager: EntityManager,
   actor: Actor,
@@ -428,8 +459,9 @@ async function claimCandidate(
   waitlistEntryId: string | null,
   releasedSeats?: number,
   after?: WaitlistCandidateCursor,
+  resourceRelease = false,
 ): Promise<WaitlistPromotionClaimResult | null> {
-  await requireStoredTarget(manager, actor.organizationId, input.target, releasedSeats !== undefined);
+  if (!resourceRelease) await requireStoredTarget(manager, actor.organizationId, input.target, releasedSeats !== undefined);
   let query = manager.getRepository<WaitlistEntryRecord>(waitlistEntryEntityName)
     .createQueryBuilder("entry")
     .where("entry.organizationId = :organizationId", {
@@ -442,14 +474,9 @@ async function claimCandidate(
       + "entry.eligibilityReason IN (:...recheckReasons)))", {
       recheckReasons: ["PARTY_SIZE_EXCEEDS_AVAILABLE_CAPACITY", ...candidateConflictReasons],
     });
-  if (after !== undefined) {
-    query.andWhere("(entry.createdAt > :afterDate OR ("
-      + "entry.createdAt = :afterDate AND entry.waitlistEntryId > :afterId))", {
-      afterDate: new Date(after.createdAt),
-      afterId: after.waitlistEntryId,
-    });
-  }
-  query = applyTargetWhere(query, input.target, releasedSeats !== undefined);
+  query = resourceRelease && input.target.kind === "ON_DEMAND"
+    ? applyWaitlistResourceReleaseWhere(query, input.target)
+    : applyTargetWhere(query, input.target, releasedSeats !== undefined);
   if (waitlistEntryId === null) {
     query.andWhere("entry.promotionPolicy <> 'MANUAL'");
   } else {
@@ -459,32 +486,17 @@ async function claimCandidate(
   }
   query.orderBy("entry.createdAt", "ASC")
     .addOrderBy("entry.waitlistEntryId", "ASC");
-  if (locksRows(manager)) {
-    query.setLock("pessimistic_write");
-  }
-  const storedRows = await query.getMany() as WaitlistEntryRecord[];
-  const rows: WaitlistEntryRecord[] = [];
-  for (const row of storedRows) {
-    if (input.target.kind !== "ON_DEMAND") {
-      rows.push(row);
-      continue;
-    }
-    const candidate = targetFor(row);
-    if (
-      candidate.kind === "ON_DEMAND"
-      && await onDemandTargetsOverlap(
-        manager,
-        actor.organizationId,
-        candidate,
-        input.target,
-      )
-    ) rows.push(row);
-  }
   const now = await readDatabaseTime(manager);
   const repository = manager.getRepository<WaitlistEntryRecord>(
     waitlistEntryEntityName,
   );
-  for (const row of rows) {
+  for await (const row of candidateRows(query, after)) {
+    if (input.target.kind === "ON_DEMAND") {
+      const candidate = targetFor(row);
+      if (candidate.kind !== "ON_DEMAND" || !await waitlistResourcePreferencesOverlap(
+        manager, actor.organizationId, candidate.resourcePreferences, input.target.resourcePreferences,
+      )) continue;
+    }
     if (row.quantity > input.availableQuantity) {
       if (row.eligibilityStatus === "ELIGIBLE") {
         await repository.update({
@@ -571,6 +583,11 @@ interface TypeOrmWaitlistRepository extends WaitlistRepository {
     context: TrustedOrganizationContext,
     input: WaitlistPromotionClaimInput,
     releasedSeats: number,
+    after?: WaitlistCandidateCursor,
+  ): Promise<WaitlistPromotionClaimResult | null>;
+  claimNextAfterResourceRelease(
+    context: TrustedOrganizationContext,
+    input: WaitlistPromotionClaimInput,
     after?: WaitlistCandidateCursor,
   ): Promise<WaitlistPromotionClaimResult | null>;
 }
@@ -676,6 +693,17 @@ export function createTypeOrmWaitlistRepository(
       );
     },
 
+    async claimNextAfterResourceRelease(context, suppliedInput, after) {
+      const actor = requireActor(context);
+      const input = validateClaimInput(suppliedInput);
+      if (input.target.kind !== "ON_DEMAND" || input.target.resourcePreferences.length === 0) {
+        throw new TypeError("On-demand resource release is invalid.");
+      }
+      return runWaitlistTransaction(dataSource, suppliedManager, (manager) => (
+        claimCandidate(manager, actor, input, null, undefined, after, true)
+      ));
+    },
+
     async claimById(context, suppliedInput: WaitlistPromotionClaimByIdInput) {
       const actor = requireActor(context);
       const input = requireCreatedWaitlistPromotionClaimByIdInput(suppliedInput);
@@ -720,7 +748,8 @@ export function createTypeOrmWaitlistRepository(
     },
 
     async recordIneligibleClaim(context, waitlistEntryId, claimId, error) {
-      if (!(error instanceof StableError) || !candidateConflictReasons.has(error.code)) return false;
+      if (!(error instanceof StableError)
+        || (error.code !== permanentCandidateIneligibility && !candidateConflictReasons.has(error.code))) return false;
       const actor = requireActor(context);
       const manager = requireActiveTransactionManager(dataSource, readManager);
       const result = await manager.getRepository<WaitlistEntryRecord>(waitlistEntryEntityName).update({
@@ -795,20 +824,44 @@ export function createTypeOrmWaitlistRepository(
       ) {
         throw tenantRecordNotFound();
       }
-      const result = await write((manager) => manager.getRepository<WaitlistEntryRecord>(
-        waitlistEntryEntityName,
-      ).update({
-        organizationId: actor.organizationId,
-        waitlistEntryId: entry.waitlistEntryId,
-        createdByPrincipalId: actor.principalId,
-        state: input.expectedState,
-        updatedAt: new Date(input.expectedUpdatedAt),
-      }, {
-        state: "REMOVED",
-        offerExpiresAt: null,
-        updatedAt: new Date(entry.updatedAt),
-      }));
-      return result.affected === 1 ? entry : null;
+      return runWaitlistTransaction(dataSource, suppliedManager, async (manager) => {
+        const bookings = createTypeOrmBookingTransitionRepository(dataSource, manager);
+        const bookingId = waitlistOfferBookingId(actor.organizationId, entry.waitlistEntryId);
+        const current = input.expectedState === "OFFERED" ? await bookings.findById(context, bookingId) : null;
+        const result = await manager.getRepository<WaitlistEntryRecord>(waitlistEntryEntityName).update({
+          organizationId: actor.organizationId,
+          waitlistEntryId: entry.waitlistEntryId,
+          createdByPrincipalId: actor.principalId,
+          state: input.expectedState,
+          updatedAt: new Date(input.expectedUpdatedAt),
+        }, {
+          state: "REMOVED",
+          offerExpiresAt: null,
+          updatedAt: new Date(entry.updatedAt),
+        });
+        if (result.affected !== 1) return null;
+        if (current?.status === "HOLD" && current.holdExpiresInstant !== null
+          && current.createdByPrincipalId === actor.principalId && waitlistEntryIdForBooking(current) === entry.waitlistEntryId) {
+          const now = (await readDatabaseTime(manager, { wallClock: true })).toISOString();
+          const expired = now >= current.holdExpiresInstant;
+          const closed = await bookings.apply(context, expired ? expireBookingHold(current, now)
+            : withdrawBookingHold(current, actor.principalId, now));
+          const eventType = expired ? "booking.hold.expired" : "booking.cancelled";
+          const eventId = createHash("sha256").update(`waitlist-withdrawal:${bookingId}`).digest("hex");
+          const payload = { previousStatus: current.status, status: closed.status };
+          await createTypeOrmAuditRepository(dataSource, manager).append(context, {
+            auditEntryId: eventId, action: eventType, target: { type: "booking", id: bookingId }, changeSummary: payload,
+          });
+          await createTypeOrmOutboxRepository(dataSource, manager).append({
+            schemaVersion: 1, eventId, eventType,
+            scope: { kind: "ORGANIZATION", organizationId: actor.organizationId },
+            aggregate: { type: "booking", id: bookingId }, payload,
+            jobId: "delivery.booking-domain-event", attemptLimit: 8,
+          });
+          await appendWaitlistPromotionForReleasedBooking(dataSource, manager, current, eventId);
+        }
+        return entry;
+      });
     },
   });
 }

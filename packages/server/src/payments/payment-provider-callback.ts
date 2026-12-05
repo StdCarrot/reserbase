@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
   StableError,
   requireIdentifier,
@@ -33,7 +35,9 @@ const callbackDefinitions = new Map(CORE_OPERATION_CATALOG.map((definition) => (
 )));
 
 export interface PaymentProviderCallbackIngress {
-  accept(input: PaymentProviderWebhookInput): Promise<OutboxRecord>;
+  accept(input: PaymentProviderWebhookInput): Promise<Readonly<OutboxRecord & {
+    providerEventId: string;
+  }>>;
 }
 
 function positiveSafeInteger(value: unknown, label: string) {
@@ -115,6 +119,13 @@ function callbackPayload(event: PaymentProviderEvent) {
   });
 }
 
+function callbackOutboxId(event: PaymentProviderEvent) {
+  // An organization has one configured provider account in this payment boundary.
+  return createHash("sha256").update(JSON.stringify([
+    CALLBACK_EVENT_TYPE, event.organizationId, event.eventId,
+  ])).digest("hex");
+}
+
 function operationDefinition(event: PaymentProviderEvent) {
   const operationId = event.intentKind === "PAYMENT"
     ? "paymentIntent.reconcile"
@@ -155,7 +166,12 @@ async function authorizeCallback(
   const scope = await authorization.authorize(
     context,
     operationDefinition(event) as PublicOperationDefinition,
-    Object.freeze({}),
+    Object.freeze({
+      recordScopeTarget: {
+        kind: event.intentKind === "PAYMENT" ? "PAYMENT_INTENT" as const : "REFUND_INTENT" as const,
+        id: event.reserbaseIntentId,
+      },
+    }),
   );
   if (scope.kind !== "ORGANIZATION") {
     throw new StableError(
@@ -215,9 +231,9 @@ export function createPaymentProviderCallbackIngress(config: Readonly<{
         signature: input.signature,
       }));
       await authorizeCallback(config.authorization, actor, event);
-      return config.outbox.append({
+      const accepted = await config.outbox.append({
         schemaVersion: 1,
-        eventId: event.eventId,
+        eventId: callbackOutboxId(event),
         eventType: CALLBACK_EVENT_TYPE,
         scope: {
           kind: "ORGANIZATION",
@@ -233,6 +249,7 @@ export function createPaymentProviderCallbackIngress(config: Readonly<{
         jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID,
         attemptLimit: limit,
       });
+      return Object.freeze({ ...accepted, providerEventId: event.eventId });
     },
   });
 }
@@ -261,7 +278,7 @@ function eventFromOutbox(record: OutboxClaimedRecord) {
     ? "payment-intent"
     : "refund-intent";
   if (
-    record.eventId !== event.eventId
+    (record.eventId !== callbackOutboxId(event) && record.eventId !== event.eventId)
     || record.scope.organizationId !== event.organizationId
     || record.aggregate.type !== expectedAggregateType
     || record.aggregate.id !== event.reserbaseIntentId

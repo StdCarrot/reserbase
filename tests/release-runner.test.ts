@@ -26,8 +26,8 @@ test("accepts only complete machine-readable archive and consumer evidence", () 
       "payments", "sdk", "server", "testing", "typeorm"].map((name) => ({
       package: `@reserbase/${name}`, filename: `reserbase-${name}-0.0.0.tgz`, version: "0.0.0", sha256: "a".repeat(64),
     })),
-    consumer: { migrations: 25, repeat: 0, nextBuild: true, sdkImport: true },
-    bookingDemo: { migrations: 25, repeat: 0, nextBuild: true, bookingFlow: true },
+    consumer: { migrations: 26, repeat: 0, nextBuild: true, sdkImport: true },
+    bookingDemo: { migrations: 26, repeat: 0, nextBuild: true, bookingFlow: true },
   };
   const output = JSON.stringify(report);
   expect(packageProof(output)).toEqual(report);

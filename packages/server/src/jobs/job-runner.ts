@@ -99,6 +99,15 @@ async function sampleDeliveryDiagnostics(store: OutboxStore, deadlineAt: number)
       name: "payment.reconciliation_age", value: snapshot.oldestReconciliationAgeMilliseconds,
       unit: "ms", attributes: {},
     });
+    const unresolved = snapshot.oldestUnresolvedFinancialAgeMilliseconds;
+    if (unresolved !== undefined) {
+      recordMetric({ name: "payment.unresolved_age", value: unresolved.paymentDispatch,
+        unit: "ms", attributes: { intent: "PAYMENT", state: "DISPATCH_PENDING" } });
+      recordMetric({ name: "payment.unresolved_age", value: unresolved.paymentCancellation,
+        unit: "ms", attributes: { intent: "PAYMENT", state: "CANCEL_PENDING" } });
+      recordMetric({ name: "payment.unresolved_age", value: unresolved.refundDispatch,
+        unit: "ms", attributes: { intent: "REFUND", state: "DISPATCH_PENDING" } });
+    }
   } catch {
     // A failed observation cannot change a completed job run.
   }

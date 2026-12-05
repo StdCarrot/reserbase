@@ -28,7 +28,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -385,7 +385,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -425,6 +425,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01",
@@ -440,7 +441,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -513,6 +514,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01",
@@ -543,7 +545,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -558,7 +560,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -597,6 +599,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
@@ -613,7 +616,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -709,6 +712,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
@@ -745,7 +749,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -785,6 +789,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
@@ -810,7 +815,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -844,10 +849,7 @@
                     "minLength": 1
                   }
                 },
-                "required": [
-                  "displayName",
-                  "state"
-                ]
+                "required": []
               }
             }
           }
@@ -888,6 +890,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
@@ -913,7 +916,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -961,6 +964,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
@@ -988,7 +992,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -1065,6 +1069,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-04",
@@ -1096,7 +1101,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -1111,7 +1116,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -1150,6 +1155,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
@@ -1164,7 +1170,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -1265,6 +1271,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
@@ -1299,7 +1306,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -1339,6 +1346,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
@@ -1362,7 +1370,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -1448,6 +1456,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
@@ -1471,7 +1480,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -1519,6 +1528,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-01"
@@ -1548,7 +1558,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -1563,7 +1573,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -1603,6 +1613,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -1623,7 +1634,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -1721,6 +1732,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -1761,7 +1773,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -1802,6 +1814,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -1831,7 +1844,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -1919,6 +1932,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -1948,7 +1962,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -1996,6 +2010,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -2031,7 +2046,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -2046,7 +2061,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -2086,6 +2101,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -2106,7 +2122,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -2195,6 +2211,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -2235,7 +2252,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -2276,6 +2293,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -2305,7 +2323,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -2384,6 +2402,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -2413,7 +2432,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -2461,6 +2480,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -2496,7 +2516,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -2511,7 +2531,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -2551,6 +2571,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -2571,7 +2592,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -2654,6 +2675,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -2694,7 +2716,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -2735,6 +2757,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -2764,7 +2787,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -2837,6 +2860,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -2866,7 +2890,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -2914,6 +2938,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -2949,7 +2974,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -2964,7 +2989,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3004,6 +3029,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -3024,7 +3050,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3131,6 +3157,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -3171,7 +3198,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3212,6 +3239,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -3241,7 +3269,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3338,6 +3366,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -3367,7 +3396,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3415,6 +3444,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -3482,7 +3512,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3524,6 +3554,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-02"
@@ -3540,7 +3571,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3625,6 +3656,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-02"
@@ -3641,7 +3673,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3719,6 +3751,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-02"
@@ -3753,7 +3786,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3793,6 +3826,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -3829,7 +3863,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3899,6 +3933,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -3965,7 +4000,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -4008,6 +4043,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-01",
@@ -4041,7 +4077,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -4056,7 +4092,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -4096,6 +4132,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-01",
@@ -4113,7 +4150,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -4215,6 +4252,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-01",
@@ -4252,7 +4290,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -4293,6 +4331,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-01",
@@ -4319,7 +4358,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -4416,6 +4455,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-01",
@@ -4442,7 +4482,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -4490,6 +4530,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-01",
@@ -4522,7 +4563,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -4537,7 +4578,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -4576,6 +4617,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -4606,7 +4648,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -4716,6 +4758,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -4766,7 +4809,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -4806,6 +4849,146 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
+        "x-reserbase-result-policy": "APPLICATION",
+        "x-reserbase-scenarios": [
+          "MR-02",
+          "MR-03",
+          "MR-04",
+          "MR-05",
+          "VS-04",
+          "VS-05",
+          "VS-06",
+          "SA-01",
+          "SA-02",
+          "SA-03",
+          "SA-04",
+          "MU-01",
+          "MU-02",
+          "MU-03",
+          "MU-04",
+          "MU-05",
+          "MU-06"
+        ]
+      }
+    },
+    "/bookings/{bookingId}/confirm-hold": {
+      "post": {
+        "operationId": "booking.confirmHold",
+        "tags": [
+          "booking"
+        ],
+        "parameters": [
+          {
+            "name": "bookingId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Organization-Id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The confirmed booking summary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "allocationIds",
+                    "bookingId",
+                    "endInstant",
+                    "partySize",
+                    "startInstant",
+                    "status"
+                  ],
+                  "properties": {
+                    "allocationIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "bookingId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "endInstant": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "partySize": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "startInstant": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "CONFIRMED"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A stable public API error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-reserbase-errors": [
+          "AUTHENTICATED_PRINCIPAL_REQUIRED",
+          "AUTHORIZATION_DENIED",
+          "ORGANIZATION_CONTEXT_REQUIRED",
+          "TENANT_RECORD_NOT_FOUND",
+          "VALIDATION_FAILED",
+          "IDEMPOTENCY_CONFLICT",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "BOOKING_HOLD_CONFIRMATION_CONFLICT",
+          "INVENTORY_CONTENTION"
+        ],
+        "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
+        "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -4847,7 +5030,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -4930,6 +5113,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -4971,7 +5155,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -5049,6 +5233,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -5090,7 +5275,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -5173,6 +5358,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -5214,7 +5400,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -5292,6 +5478,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -5333,7 +5520,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -5418,6 +5605,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -5459,7 +5647,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -5545,6 +5733,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -5586,7 +5775,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -5664,6 +5853,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -5705,7 +5895,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -5761,6 +5951,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -5802,7 +5993,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -5858,6 +6049,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MR-02",
@@ -5908,7 +6100,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -5948,6 +6140,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "AC-02",
@@ -5965,7 +6158,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -6107,6 +6300,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "AC-02",
@@ -6133,7 +6327,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -6233,6 +6427,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "AC-02",
@@ -6259,7 +6454,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -6341,6 +6536,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "AC-02",
@@ -6367,7 +6563,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -6466,6 +6662,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "AC-02",
@@ -6483,7 +6680,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -6561,6 +6758,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-05",
@@ -6596,7 +6794,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -6636,6 +6834,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-05",
@@ -6660,7 +6859,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -6708,6 +6907,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-05",
@@ -6734,7 +6934,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -6788,6 +6988,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-05",
@@ -6818,7 +7019,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -6833,7 +7034,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -6872,6 +7073,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-05",
@@ -6898,7 +7100,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -6959,6 +7161,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "MU-05",
@@ -6976,7 +7179,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -7142,6 +7345,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "ONE_TIME_SECRET",
         "x-reserbase-scenarios": [
           "CX-05",
@@ -7177,7 +7381,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -7218,6 +7422,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-05",
@@ -7242,7 +7447,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -7322,6 +7527,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-05",
@@ -7346,7 +7552,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -7395,6 +7601,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-05",
@@ -7421,7 +7628,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -7578,6 +7785,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "ONE_TIME_SECRET",
         "x-reserbase-scenarios": [
           "CX-05",
@@ -7604,7 +7812,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -7658,6 +7866,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-05",
@@ -7693,7 +7902,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -7734,6 +7943,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-05",
@@ -7760,7 +7970,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -7816,6 +8026,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04",
@@ -7843,7 +8054,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -7898,6 +8109,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04",
@@ -7925,7 +8137,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -7979,6 +8191,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04",
@@ -8006,7 +8219,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -8064,6 +8277,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04",
@@ -8091,7 +8305,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -8170,6 +8384,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04",
@@ -8197,7 +8412,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -8251,6 +8466,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04",
@@ -8282,13 +8498,13 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -8327,6 +8543,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04"
@@ -8352,7 +8569,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -8392,6 +8609,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04"
@@ -8415,7 +8633,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -8522,6 +8740,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04"
@@ -8545,7 +8764,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -8593,6 +8812,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04"
@@ -8622,13 +8842,13 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -8667,6 +8887,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04",
@@ -8698,13 +8919,13 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -8743,6 +8964,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04",
@@ -8770,7 +8992,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -8811,6 +9033,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04",
@@ -8838,7 +9061,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -8893,6 +9116,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-04",
@@ -8924,7 +9148,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -9067,7 +9291,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -9216,7 +9440,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -9474,7 +9698,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -9765,7 +9989,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -9980,7 +10204,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 9007199254740991
+              "maximum": 100
             }
           },
           {
@@ -10189,7 +10413,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -10228,6 +10452,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
@@ -10242,7 +10467,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -10278,8 +10503,7 @@
                 "required": [
                   "label",
                   "scopes",
-                  "subjectKind",
-                  "expiresAt"
+                  "subjectKind"
                 ]
               }
             }
@@ -10414,6 +10638,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "ONE_TIME_SECRET",
         "x-reserbase-scenarios": [
           "CX-09"
@@ -10439,7 +10664,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -10487,6 +10712,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
@@ -10503,7 +10729,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -10542,6 +10768,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"
@@ -10556,7 +10783,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -10581,8 +10808,7 @@
                   }
                 },
                 "required": [
-                  "label",
-                  "expiresAt"
+                  "label"
                 ]
               }
             }
@@ -10709,6 +10935,7 @@
         ],
         "x-reserbase-idempotency-scope": "NONE",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "ONE_TIME_SECRET",
         "x-reserbase-scenarios": [
           "CX-09"
@@ -10734,7 +10961,7 @@
           {
             "name": "X-Organization-Id",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -10782,6 +11009,7 @@
         ],
         "x-reserbase-idempotency-scope": "PRINCIPAL_OR_SERVICE_PRINCIPAL",
         "x-reserbase-organization-context": true,
+        "x-reserbase-organization-context-source": "HOST_RESOLVED",
         "x-reserbase-result-policy": "APPLICATION",
         "x-reserbase-scenarios": [
           "CX-09"

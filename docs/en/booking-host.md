@@ -1,6 +1,6 @@
 # Embed the Customer Booking API
 
-Use `@reserbase/server/booking-host` when the host already owns identity and catalog management. The booking host exposes three operations beneath the REST base path.
+Use `@reserbase/server/booking-host` when the host already owns identity and catalog management. By default, the booking host exposes three operations beneath the REST base path. Hosts with ordinary timed holds can [enable confirmation](#confirming-a-hold).
 
 | Method | Path | Operation |
 | --- | --- | --- |
@@ -50,11 +50,11 @@ A mutation carrying a session cookie must come from the same origin as the mount
 
 Set the Next.js adapter's `requestContext.sessionCookieName` to recognize an additional session cookie. Set `csrfCookieName` and `csrfHeaderName` if the host uses different proof names. For a direct mount with custom names, call `acceptsBrowserMutation(request, policy)` from `@reserbase/core` in the trusted host wrapper. Reject a false result and pass the same checked request to `bookingHost.handle`.
 
-The CSRF check also applies when a mutation carries both a session cookie and a Bearer header. Bearer clients that rely on token authentication alone should omit session cookies. The default auth adapter gives an explicit Bearer credential precedence and rejects an invalid token without session fallback. In a custom host, verify bearer credentials before accepting them and reject a failed verification without session fallback.
+The CSRF check also applies when a mutation carries both a session cookie and a Bearer header. Set `credentials: "omit"` on bearer-only SDK clients and leave the `Cookie` header unset. The SDK defaults to `credentials: "same-origin"` and rejects redirects. The default auth adapter gives an explicit Bearer credential precedence and rejects an invalid token without session fallback. In a custom host, verify bearer credentials before accepting them and reject a failed verification without session fallback.
 
 The built-in sign-in flow issues a REST CSRF cookie alongside the session. Browser clients read its value for the CSRF header. After upgrading, users with an existing session and no REST proof can sign in again to receive it. A host-owned sign-in flow must issue matching proof for its own session.
 
-The default REST base path is `/api/reserbase/v1`. If you supply `publicMountPaths.apiPath`, mount the route and configure clients at that path. Use `bookingHost.openApiDocument` to inspect or publish the contract for the three installed operations.
+The default REST base path is `/api/reserbase/v1`. If you supply `publicMountPaths.apiPath`, mount the route and configure clients at that path. Use `bookingHost.openApiDocument` to inspect or publish the contract for the installed operations.
 
 ## Run the booking flow
 
@@ -77,6 +77,7 @@ export function fixedOccurrenceId(selection: BookingAvailabilitySlot | undefined
 export function fixedBookingFlow(baseUrl: string, accessToken: string) {
   const client = createReserbaseBookingClient({
     baseUrl,
+    credentials: "omit",
     headers: { authorization: `Bearer ${accessToken}` },
   });
 
@@ -136,6 +137,32 @@ Generate an idempotency key when the customer confirms an intent. Save the key w
 On-demand availability shows candidate starts for one party using current resource capacity. Existing on-demand offerings without configured resource requirements still use their offering schedule. Fixed-occurrence availability uses published occurrences with capacity for one party. Occurrence quantity governs capacity when no resource requirements apply. Date filters use each occurrence’s stored timezone. The display timezone defaults to the offering schedule timezone. Availability reads are advisory, and booking writes check the requested party size and current inventory inside the transaction.
 
 For catalog administration, extensions, or additional public operations, use the full server composition. [Build a Reservation Product](./building-a-reservation-product.md#compose-public-operations).
+
+### Confirming a hold
+
+The full server exposes `POST /bookings/{bookingId}/confirm-hold`. On a booking host, set `enableHoldConfirmation: true` to register the same route and include it in the host's OpenAPI document.
+
+An offering with a configured `holdMinutes` policy can return a `HOLD` when the customer books. Use the full SDK's `bookingConfirmHold` after the booking's requirements are satisfied and before the hold expires. The creator or a current booking participant with `reserbase.booking.create` can send this request. Waitlist offers use their own acceptance operation.
+
+```ts
+import { createReserbaseClient } from "@reserbase/sdk";
+
+export function confirmBookingHold(
+  baseUrl: string,
+  accessToken: string,
+  bookingId: string,
+  idempotencyKey: string,
+) {
+  const client = createReserbaseClient({
+    baseUrl,
+    credentials: "omit",
+    headers: { authorization: `Bearer ${accessToken}` },
+  });
+  return client.bookingConfirmHold({ path: { bookingId }, idempotencyKey });
+}
+```
+
+Keep the confirmation key with the booking ID and reuse it after an interrupted request. A successful response returns the booking summary with `CONFIRMED` status. The Salon example's **Hold an appointment** mode demonstrates a hold without an approval or payment requirement.
 
 ## Operational checks
 

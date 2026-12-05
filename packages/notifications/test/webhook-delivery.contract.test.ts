@@ -188,7 +188,7 @@ describe("signed webhook delivery", () => {
         incoming.statusCode = 302;
         incoming.headers = {
           location: "https://restricted.example.test/next",
-          "content-type": "text/plain",
+          "content-type": "Text/Plain; Charset=UTF-8",
         };
         callback(incoming);
         incoming.end("redirect body");
@@ -206,7 +206,7 @@ describe("signed webhook delivery", () => {
       followRedirects: false,
       headers: { "content-type": "application/json" },
       body: Buffer.from("{}"),
-    })).resolves.toMatchObject({ status: 302, bodyBytes: 13 });
+    })).resolves.toMatchObject({ status: 302, bodyBytes: 13, contentType: "text/plain" });
     expect(request).toHaveBeenCalledTimes(1);
     expect(options).toMatchObject({
       hostname: "hooks.example.test",
@@ -225,6 +225,46 @@ describe("signed webhook delivery", () => {
       });
     });
     expect(resolved).toEqual({ address: "93.184.216.34", family: 4 });
+    const resolvedAll = await new Promise<unknown>((resolve) => {
+      lookup("hooks.example.test", { all: true }, (_error, entries) => {
+        resolve(entries);
+      });
+    });
+    expect(resolvedAll).toEqual([{ address: "93.184.216.34", family: 4 }]);
+  });
+
+  test("continues to a responsive destination when another adapter never settles", async () => {
+    const slow = subscription();
+    const healthy = subscription({
+      subscriptionId: "subscription-b",
+      endpointUrl: "https://hooks.example.test/healthy",
+    });
+    const { deliveryStore, deliveries } = memoryPersistence(slow);
+    const calls: string[] = [];
+    const handler = createWebhookHandler({
+      subscriptions: { async findActiveForEvent() { return [slow, healthy]; } },
+      deliveries: deliveryStore,
+      secrets,
+      networkPolicy: createWebhookNetworkPolicy({
+        async resolve() { return [{ address: "93.184.216.34", family: 4 }]; },
+      }),
+      http: {
+        async post(request) {
+          calls.push(request.url);
+          if (request.url === slow.endpointUrl) return new Promise(() => undefined);
+          return { status: 204, contentType: null, bodyBytes: 0, durationMilliseconds: 1 };
+        },
+      },
+    });
+    const deadlineAt = new Date(Date.now() + 100).toISOString();
+    const outcome = handler.handle(event(), { deadlineAt });
+    const timer = AbortSignal.timeout(250);
+    const timeout = new Promise((resolve) => timer.addEventListener("abort", () => resolve("hung")));
+    await expect(Promise.race([outcome, timeout])).rejects.toMatchObject({ failure: { code: "WEBHOOK_TIMEOUT" } });
+    expect(calls).toContain(healthy.endpointUrl);
+    expect([...deliveries.values()]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ subscriptionId: healthy.subscriptionId, state: "DELIVERED" }),
+    ]));
   });
 
   test("signs the timestamp and exact body bytes with overlap secrets", () => {

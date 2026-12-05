@@ -19,3 +19,16 @@ export function runDatabaseTransaction<T>(
     ? dataSource.transaction(operation)
     : dataSource.transaction(isolation, operation));
 }
+
+export function runBoundDatabaseTransaction<T>(
+  dataSource: DataSource,
+  manager: EntityManager | undefined,
+  operation: (manager: EntityManager) => Promise<T>,
+  isolation?: "REPEATABLE READ" | "SERIALIZABLE",
+): Promise<T> {
+  if (manager === undefined) return runDatabaseTransaction(dataSource, operation, isolation);
+  if (manager.connection !== dataSource || !manager.queryRunner?.isTransactionActive || manager.queryRunner.isReleased) {
+    throw new TypeError("Account storage requires an active transaction on its DataSource.");
+  }
+  return operation(manager);
+}

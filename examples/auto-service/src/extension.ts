@@ -180,7 +180,36 @@ export const autoServiceExtension = defineReserbaseExtension({
     permission: "manage",
     openApi: {
       summary: "Read one auto-service vehicle",
-      responses: { "200": { description: "Vehicle" } },
+      parameters: [{
+        name: "vehicleId", in: "path", required: true,
+        schema: { type: "string", minLength: 1, maxLength: 64 },
+      }],
+      responses: { "200": {
+        description: "Vehicle",
+        content: { "application/json": {
+          schema: { $ref: "#/components/schemas/extension.auto-service.Vehicle" },
+        } },
+      } },
+      "x-reserbase-errors": ["AUTHORIZATION_DENIED", "TENANT_RECORD_NOT_FOUND"],
+    },
+  }, {
+    name: "vehicle.summary",
+    path: "/vehicle-summaries/{vehicleId}",
+    method: "GET",
+    permission: "manage",
+    openApi: {
+      summary: "Read vehicle facts for administration",
+      parameters: [{
+        name: "vehicleId", in: "path", required: true,
+        schema: { type: "string", minLength: 1, maxLength: 64 },
+      }],
+      responses: { "200": {
+        description: "Vehicle facts",
+        content: { "application/json": {
+          schema: { $ref: "#/components/schemas/extension.auto-service.VehicleSummary" },
+        } },
+      } },
+      "x-reserbase-errors": ["AUTHORIZATION_DENIED", "TENANT_RECORD_NOT_FOUND"],
     },
   }],
   schemas: [{
@@ -195,6 +224,19 @@ export const autoServiceExtension = defineReserbaseExtension({
         model: { type: ["string", "null"] },
       },
       required: ["vehicleId", "bookingId", "category", "manufacturer", "model"],
+    },
+  }, {
+    name: "VehicleSummary",
+    schema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        vehicleId: { type: "string" },
+        category: { type: ["string", "null"] },
+        manufacturer: { type: ["string", "null"] },
+        model: { type: ["string", "null"] },
+      },
+      required: ["vehicleId", "category", "manufacturer", "model"],
     },
   }],
   entities: [{

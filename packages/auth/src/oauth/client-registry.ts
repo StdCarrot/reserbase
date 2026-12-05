@@ -8,7 +8,7 @@ import type { ClientMetadata } from "oidc-provider";
 import { IsNull, type DataSource, type EntityManager } from "typeorm";
 import type { PublicCursorQuery } from "@reserbase/core";
 
-import { runDatabaseTransaction } from "../database-operation.js";
+import { runBoundDatabaseTransaction, runDatabaseTransaction } from "../database-operation.js";
 import {
   createCredentialProtectionContext,
   protectCredential,
@@ -310,6 +310,7 @@ function requireProviderClientRow(
 export function createOAuthClientRegistry(options: Readonly<{
   credentialProtectionKey: Uint8Array;
   dataSource: DataSource;
+  administrativeManager?: EntityManager;
 }>) {
   const protection = createCredentialProtectionContext(
     options.credentialProtectionKey,
@@ -393,7 +394,7 @@ export function createOAuthClientRegistry(options: Readonly<{
             input.clientId,
             Buffer.from(clientSecret, "utf8"),
           );
-      await runDatabaseTransaction(options.dataSource, async (manager) => {
+      await runBoundDatabaseTransaction(options.dataSource, options.administrativeManager, async (manager) => {
         const now = await databaseTime(manager);
         const repository = manager.getRepository<OAuthClientRow>(
           oauthClientEntityName,
@@ -506,7 +507,7 @@ export function createOAuthClientRegistry(options: Readonly<{
     },
 
     async revoke(clientId: string) {
-      return runDatabaseTransaction(options.dataSource, async (manager) => {
+      return runBoundDatabaseTransaction(options.dataSource, options.administrativeManager, async (manager) => {
         const now = await databaseTime(manager);
         const result = await manager.getRepository<OAuthClientRow>(
           oauthClientEntityName,

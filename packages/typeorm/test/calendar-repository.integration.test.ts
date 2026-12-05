@@ -17,17 +17,21 @@ afterEach(async () => {
   openDataSources.clear();
 });
 
-async function fixture() {
+async function fixture(throughCalendarSyncMigration = false) {
   const namespace = createDatabaseNamespace({
     dialect: "sqlite",
     tablePrefix: "cal_",
   });
   const configuration = createReserbaseDataSourceConfiguration(namespace);
+  const calendarSyncMigration = configuration.migrations.findIndex(({ name }) => name === "CalendarSyncState0000000000025");
+  if (calendarSyncMigration < 0) throw new Error("Calendar sync migration is missing from the configuration.");
   const dataSource = new DataSource({
     type: "better-sqlite3",
     database: ":memory:",
     entities: [...configuration.entities],
-    migrations: [...configuration.migrations],
+    migrations: throughCalendarSyncMigration
+      ? configuration.migrations.slice(0, calendarSyncMigration + 1)
+      : [...configuration.migrations],
     synchronize: configuration.synchronize,
   });
   await dataSource.initialize();
@@ -183,6 +187,11 @@ describe("TypeORM calendar repository", () => {
       }],
       token: "urn:reserbase:sync:2",
     });
+    await expect(repository.changes({
+      organizationId: "organization-1",
+      principalId: "principal-1",
+      initial: true,
+    })).resolves.toEqual({ changes: [], token: delta.token });
     await expect(repository.get({
       href: object().href,
       organizationId: "organization-1",
@@ -216,7 +225,7 @@ describe("TypeORM calendar repository", () => {
   });
 
   test("migrates legacy sync history and restores the file representation on down", async () => {
-    const { dataSource, repository } = await fixture();
+    const { dataSource, repository } = await fixture(true);
     await dataSource.undoLastMigration();
     const projected = object({
       href: `/reserbase/dav/calendars/principal-1/bookings/reserbase-series-${"a".repeat(43)}.ics`,

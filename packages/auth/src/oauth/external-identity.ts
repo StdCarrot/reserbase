@@ -6,7 +6,7 @@ import {
 import { IsNull, type DataSource, type EntityManager } from "typeorm";
 import type { PublicCursorQuery } from "@reserbase/core";
 
-import { runDatabaseTransaction } from "../database-operation.js";
+import { runBoundDatabaseTransaction, runDatabaseTransaction } from "../database-operation.js";
 import {
   createCredentialProtectionContext,
   credentialDigest,
@@ -109,6 +109,7 @@ function requireUrl(value: unknown, label: string, maximumLength = 2_048) {
 export function createExternalIdentityService(options: Readonly<{
   credentialProtectionKey: Uint8Array;
   dataSource: DataSource;
+  administrativeManager?: EntityManager;
 }>) {
   const protection = createCredentialProtectionContext(
     options.credentialProtectionKey,
@@ -184,7 +185,7 @@ export function createExternalIdentityService(options: Readonly<{
         input.principalId,
         "Principal identifier",
       );
-      return runDatabaseTransaction(options.dataSource, async (manager) => {
+      return runBoundDatabaseTransaction(options.dataSource, options.administrativeManager, async (manager) => {
         const createdAt = await databaseTime(manager);
         const row = {
           externalIdentityId: randomUUID(),
@@ -315,7 +316,7 @@ export function createExternalIdentityService(options: Readonly<{
         externalIdentityId,
         "External identity identifier",
       );
-      return runDatabaseTransaction(options.dataSource, async (manager) => {
+      return runBoundDatabaseTransaction(options.dataSource, options.administrativeManager, async (manager) => {
         const now = await databaseTime(manager);
         const result = await manager.getRepository<ExternalIdentityRow>(
           externalIdentityEntityName,

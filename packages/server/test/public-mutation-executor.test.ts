@@ -13,6 +13,7 @@ import { describe, expect, expectTypeOf, test, vi } from "vitest";
 import {
   createOneTimeSecretIssuance,
   createPublicMutationExecutor,
+  runPublicMutationTransaction,
   type IdempotencyService,
 } from "../src/index.js";
 
@@ -171,6 +172,46 @@ describe("public mutation executor", () => {
       async run() { throw new Error("temporary adapter failure"); },
     })).rejects.toThrow("temporary adapter failure");
     expect(service.fail).toHaveBeenCalledOnce();
+  });
+
+  test("releases an exact pending claim when a pre-write check fails", async () => {
+    const abandon = vi.fn(async () => {});
+    const service = idempotency({ abandon });
+    const actor = scope();
+    const run = vi.fn(async () => ({ category: "EMPTY" as const, payload: null }));
+    const failure = new StableError("VALIDATION_FAILED", "The planned change is unavailable.");
+    await expect(createPublicMutationExecutor({ idempotency: service }).execute(actor, {
+      operationId: "organization.update",
+      idempotencyKey: "validated-command",
+      requestValue: { id: "one" },
+      async beforeRun() { throw failure; },
+      run,
+    })).rejects.toBe(failure);
+    expect(abandon).toHaveBeenCalledWith(actor, "claim-a");
+    expect(run).not.toHaveBeenCalled();
+    expect(service.complete).not.toHaveBeenCalled();
+  });
+
+  test("commits a terminal no-mutation receipt before returning the stable error", async () => {
+    const service = idempotency();
+    const executor = createPublicMutationExecutor({ idempotency: service });
+    const commit = vi.fn();
+    await expect(runPublicMutationTransaction(
+      async (run) => {
+        const outcome = await run(executor);
+        commit();
+        return outcome;
+      },
+      (boundExecutor: typeof executor) => boundExecutor.execute(scope(), {
+        operationId: "oauthClient.revoke",
+        idempotencyKey: "missing-client",
+        requestValue: { clientId: "missing" },
+        terminalErrorCodes: ["SYSTEM_RECORD_NOT_FOUND"],
+        async run() { throw new StableError("SYSTEM_RECORD_NOT_FOUND", "The client was not found."); },
+      }),
+    )).rejects.toMatchObject({ code: "SYSTEM_RECORD_NOT_FOUND" });
+    expect(service.fail).toHaveBeenCalledOnce();
+    expect(commit).toHaveBeenCalledOnce();
   });
 
   test.each([

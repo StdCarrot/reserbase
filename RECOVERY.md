@@ -19,9 +19,17 @@ Expect `ok` from the SQLite integrity check. Compare the restored ledger with th
 
 For a failed upgrade, stop application writes and job triggers. Record the deployed versions, the ledger, and actual database objects before deciding how to recover. Prefer a reviewed forward repair when the schema advanced or a migration cannot be reversed. Use a supported reverse migration only after confirming it preserves the data the earlier application expects. For a restore, select a known consistent backup and confirm which writes after its recovery point will be lost. Validate the restored schema and ledger without enabling traffic.
 
-Keep the restored namespace and migration history together. A restored PostgreSQL schema with its matching ledger is already installed. When they disagree, investigate the mismatch before migration apply. Review the [upgrade notes](MIGRATIONS.md#upgrade-notes) for participant capacity and invitation-grant recovery before reverting either change.
+Keep the restored namespace and migration history together. Start the matching application version on the isolated restore and check readiness and migration status. An incompatible or unavailable result can indicate a partial restore, a namespace mismatch, or a ledger newer than the application. Compare the actual objects and full ledger with the backup before applying migrations. Review the [upgrade notes](MIGRATIONS.md#upgrade-notes) before reversing a migration.
 
 Before reopening the host, check readiness, migration status, and booking and inventory invariants. Review pending outbox events, dead letters, and payment or refund intents against provider state. A database restore does not undo external effects, so reconcile ambiguous results before replaying jobs. Resume traffic and scheduling once the database, application, and provider state agree.
+
+## Reference credential protection
+
+Restore the stable `RESERBASE_CREDENTIAL_PROTECTION_KEY` used when the persistent reference database was backed up. Verify credential use, webhook delivery, and the reference payment callback against isolated provider configuration. Keep the old key for backups that still depend on it.
+
+Changing the key requires a coordinated migration of protected data and a matching change to the reference payment callback signing configuration. Pause traffic and scheduled delivery, reconcile pending work, and migrate recoverable secrets through a host-owned key migration or reissue the affected credentials. Replace webhook secrets and update recipient configuration before resuming delivery.
+
+If an older reference process used a process-local key that is no longer available, follow a reviewed recovery plan for the affected authentication persistence before restoring sign-in or OAuth authorization. Rebuild the OAuth storage key guard and recover or replace signing keys, then reauthorize clients and re-enroll or reissue affected credentials. Replace unavailable webhook secrets and reconcile the provider state before replaying delivery jobs.
 
 ## Historical booking extension data
 

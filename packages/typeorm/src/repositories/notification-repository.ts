@@ -1,5 +1,7 @@
 import {
   StableError,
+  createNotificationSafeFailureMetadata,
+  EMPTY_NOTIFICATION_SNAPSHOT,
   createPublicCursorQuery,
   createPublicPage,
   requireCreatedNotificationSafeFailureMetadata,
@@ -27,7 +29,7 @@ import {
   type OutboxRecordRow,
 } from "../entities/outbox-record.js";
 import { readDatabaseTime } from "./database-time.js";
-import { runInTransaction, runSqliteImmediateTransaction } from "./transaction.js";
+import { requireActiveTransactionManager, runInTransaction, runSqliteImmediateTransaction } from "./transaction.js";
 
 const MAX_DELIVERIES_PER_PLAN = 100;
 
@@ -114,6 +116,7 @@ function deliveryFromRow(row: NotificationDeliveryRow): NotificationDelivery {
     deliveredAt: row.deliveredAt === null
       ? null
       : timestamp(row.deliveredAt, "notification delivery time"),
+    ...(row.redactedAt === null ? {} : { redactedAt: timestamp(row.redactedAt, "notification redaction time") }),
     failureCode: row.failureCode,
     failureMessage: row.failureMessage,
     createdAt: timestamp(row.createdAt, "notification creation time"),
@@ -198,7 +201,8 @@ function deliveryInput(
       input.templateRevision,
       "Notification template revision",
     ),
-    rendered: rendered(input.rendered),
+    rendered: input.renderFailure === true ? EMPTY_NOTIFICATION_SNAPSHOT : rendered(input.rendered),
+    renderFailure: input.renderFailure === true,
     messageId,
   });
 }
@@ -218,6 +222,7 @@ function sameDelivery(
     && row.templateEventType === input.templateEventType
     && row.templateLocale === input.templateLocale
     && Number(row.templateRevision) === input.templateRevision
+    && (row.failureCode === "SMTP_TEMPLATE_INVALID") === input.renderFailure
     && row.subject === input.rendered.subject
     && row.text === input.rendered.text
     && row.html === input.rendered.html
@@ -296,10 +301,20 @@ function nextTemplateCursor(
 
 export function createTypeOrmNotificationRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): TypeOrmNotificationRepository {
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
   }
+
+  const readManager = suppliedManager === undefined
+    ? dataSource.manager
+    : requireActiveTransactionManager(dataSource, suppliedManager);
+  const write = <T>(operation: (manager: EntityManager) => Promise<T>) => (
+    suppliedManager === undefined
+      ? writeTransaction(dataSource, operation)
+      : operation(requireActiveTransactionManager(dataSource, suppliedManager))
+  );
 
   return Object.freeze<TypeOrmNotificationRepository>({
     async list(organizationId, suppliedQuery) {
@@ -310,7 +325,7 @@ export function createTypeOrmNotificationRepository(
       );
       const query = createPublicCursorQuery(suppliedQuery);
       const cursor = templateCursor(query.cursor);
-      const builder = dataSource.getRepository<NotificationTemplateRow>(
+      const builder = readManager.getRepository<NotificationTemplateRow>(
         notificationTemplateEntityName,
       ).createQueryBuilder("template")
         .where("template.organizationId = :organizationId", {
@@ -329,7 +344,7 @@ export function createTypeOrmNotificationRepository(
     },
 
     async findById(organizationId, templateId) {
-      const row = await dataSource.getRepository<NotificationTemplateRow>(
+      const row = await readManager.getRepository<NotificationTemplateRow>(
         notificationTemplateEntityName,
       ).findOneBy({
         organizationId: boundedIdentifier(
@@ -348,7 +363,7 @@ export function createTypeOrmNotificationRepository(
 
     async putTemplate(suppliedTemplate) {
       const template = requireNotificationTemplate(suppliedTemplate);
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const repository = manager.getRepository<NotificationTemplateRow>(
           notificationTemplateEntityName,
         );
@@ -423,7 +438,7 @@ export function createTypeOrmNotificationRepository(
         "Notification template identifier",
         64,
       );
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const repository = manager.getRepository<NotificationTemplateRow>(
           notificationTemplateEntityName,
         );
@@ -456,7 +471,7 @@ export function createTypeOrmNotificationRepository(
       );
       const eventType = boundedText(input.eventType, "Notification event type", 128);
       const locale = boundedLocale(input.locale, "Notification locale");
-      const row = await dataSource.getRepository<NotificationTemplateRow>(
+      const row = await readManager.getRepository<NotificationTemplateRow>(
         notificationTemplateEntityName,
       ).findOneBy({
         organizationId,
@@ -481,7 +496,7 @@ export function createTypeOrmNotificationRepository(
         "Notification event identifier",
         64,
       );
-      const event = await dataSource.getRepository<OutboxRecordRow>(
+      const event = await readManager.getRepository<OutboxRecordRow>(
         outboxRecordEntityName,
       ).findOneBy({ eventId });
       if (
@@ -495,7 +510,7 @@ export function createTypeOrmNotificationRepository(
           "The notification event does not belong to the requested organization.",
         );
       }
-      const rows = await dataSource.getRepository<NotificationDeliveryRow>(
+      const rows = await readManager.getRepository<NotificationDeliveryRow>(
         notificationDeliveryEntityName,
       ).find({
         where: { eventId, channel: "SMTP" },
@@ -546,7 +561,7 @@ export function createTypeOrmNotificationRepository(
         recipients.add(entry.stableRecipientId);
       }
 
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const event = await manager.getRepository<OutboxRecordRow>(
           outboxRecordEntityName,
         ).findOneBy({ eventId });
@@ -598,6 +613,9 @@ export function createTypeOrmNotificationRepository(
             rows.push(existing);
             continue;
           }
+          const failure = entry.renderFailure
+            ? createNotificationSafeFailureMetadata("SMTP_TEMPLATE_INVALID")
+            : null;
           const row: NotificationDeliveryRow = {
             deliveryId: entry.deliveryId,
             organizationId,
@@ -616,11 +634,12 @@ export function createTypeOrmNotificationRepository(
             messageId: entry.messageId,
             state: "PENDING",
             attemptCount: 0,
-            failureCode: null,
-            failureMessage: null,
+            failureCode: failure?.code ?? null,
+            failureMessage: failure?.message ?? null,
             createdAt: now,
             updatedAt: now,
             deliveredAt: null,
+            redactedAt: null,
           };
           await repository.insert(row);
           rows.push(row);
@@ -630,9 +649,11 @@ export function createTypeOrmNotificationRepository(
     },
 
     async beginAttempt(suppliedIdentity) {
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const row = await deliveryRow(manager, suppliedIdentity);
-        if (row.state === "DELIVERED") return deliveryFromRow(row);
+        if (row.state === "DELIVERED" || row.redactedAt !== null || row.failureCode === "SMTP_TEMPLATE_INVALID") {
+          return deliveryFromRow(row);
+        }
         if (Number(row.attemptCount) >= Number.MAX_SAFE_INTEGER) {
           throw new StableError(
             "NOTIFICATION_ATTEMPT_LIMIT_REACHED",
@@ -660,9 +681,9 @@ export function createTypeOrmNotificationRepository(
     },
 
     async markDelivered(suppliedIdentity) {
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const row = await deliveryRow(manager, suppliedIdentity);
-        if (row.state === "DELIVERED") return deliveryFromRow(row);
+        if (row.state === "DELIVERED" || row.redactedAt !== null) return deliveryFromRow(row);
         if (Number(row.attemptCount) < 1) {
           throw new StableError(
             "NOTIFICATION_ATTEMPT_NOT_STARTED",
@@ -694,9 +715,9 @@ export function createTypeOrmNotificationRepository(
     async markFailed(suppliedIdentity, suppliedFailure) {
       const failure: NotificationSafeFailureMetadata =
         requireCreatedNotificationSafeFailureMetadata(suppliedFailure);
-      return writeTransaction(dataSource, async (manager) => {
+      return write(async (manager) => {
         const row = await deliveryRow(manager, suppliedIdentity);
-        if (row.state === "DELIVERED") return deliveryFromRow(row);
+        if (row.state === "DELIVERED" || row.redactedAt !== null) return deliveryFromRow(row);
         if (Number(row.attemptCount) < 1) {
           throw new StableError(
             "NOTIFICATION_ATTEMPT_NOT_STARTED",

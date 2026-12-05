@@ -6,12 +6,40 @@ import { expect, test } from "vitest";
 
 import { prepareVehicleBooking } from "../src/booking-extension.js";
 import { vehicleCatalog, vehicleWindow } from "../src/catalog.js";
+import { createAutoServiceProductionHost } from "../src/reserbase.js";
 import {
   autoServiceVehicleEntityName,
   createAutoServiceVehicleEntity,
   createAutoServiceVehicleMigration,
 } from "../src/extension.js";
 import { seedVehicleCatalog } from "./vehicle-seed.js";
+
+test("the vehicle administration projection omits linkage while the detail contract retains it", async () => {
+  const origin = "http://127.0.0.1:3101";
+  const host = createAutoServiceProductionHost({ NODE_ENV: "test", RESERBASE_PUBLIC_ORIGIN: origin });
+  const { organizationId } = vehicleCatalog;
+  try {
+    await host.migrateDataSource();
+    await seedVehicleCatalog(host.dataSource);
+    await host.dataSource.getRepository(autoServiceVehicleEntityName).insert({
+      organizationId, vehicleId: "vehicle-one", bookingId: "booking-one", category: "CAR", manufacturer: "ACME", model: null,
+    });
+    const session = await host.authAdapter.identity.issueSession({
+      principalId: "administrator", organizationId, source: "PASSWORD", permissionVersion: 0, expiresInSeconds: 600,
+    });
+    const base = origin + host.publicMountPaths.apiPath + "/extensions/auto-service";
+    const headers = { cookie: `__Host-reserbase_session=${session.token}` };
+    const detail = await host.next.GET(new Request(base + "/vehicles/vehicle-one", { headers }));
+    const summary = await host.next.GET(new Request(base + "/vehicle-summaries/vehicle-one", { headers }));
+    expect(detail.status).toBe(200);
+    expect(summary.status).toBe(200);
+    const facts = { vehicleId: "vehicle-one", category: "CAR", manufacturer: "ACME", model: null };
+    expect(await detail.json()).toEqual({ ...facts, bookingId: "booking-one" });
+    expect(await summary.json()).toEqual(facts);
+  } finally {
+    if (host.dataSource.isInitialized) await host.dataSource.destroy();
+  }
+});
 
 test("auto-service booking preparation rolls back failed linked bookings and preserves generic recurrence", async () => {
   const namespace = createDatabaseNamespace({ dialect: "sqlite", tablePrefix: "vehicle_" });

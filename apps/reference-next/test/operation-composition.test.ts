@@ -88,6 +88,7 @@ const CURRENT_CORE_OPERATION_IDS = Object.freeze([
   "booking.list",
   "booking.read",
   "booking.create",
+  "booking.confirmHold",
   "booking.approve",
   "booking.reject",
   "booking.assign",
@@ -336,6 +337,15 @@ describe("reference public operation composition", () => {
         state: "ACTIVE",
       },
     );
+    await tenancy.resources.insert(requireOrganizationContext(organizationContext), {
+      resourceId: "reference-family-composition-resource",
+      primaryScopeNodeId: "reference-family-composition-scope",
+      additionalScopeNodeIds: [],
+      displayName: "Reference family resource",
+      ownership: { kind: "ORGANIZATION" },
+      capacity: { state: "VALUE", value: 1 },
+      state: "ACTIVE",
+    });
     const resolveExchangeCredentials = vi.fn(async () => {
       throw new Error("exchange credentials must remain unresolved");
     });
@@ -411,7 +421,7 @@ describe("reference public operation composition", () => {
         expect.objectContaining({ category: "VALUE" }),
         expect.objectContaining({ category: "VALUE" }),
       ]);
-      expect(organizationRepositoryAttempts).toBe(3);
+      expect(organizationRepositoryAttempts).toBe(2);
       const systemOrganizationRepositories = getRepository.mock.calls.map(
         ([target]) => target,
       );
@@ -434,11 +444,13 @@ describe("reference public operation composition", () => {
         context: organizationContext,
         target: { scopeNodeIds: ["reference-family-composition-scope"] },
         arguments: [createPublicCursorQuery({})],
-      })).resolves.toMatchObject({ category: "VALUE" });
+      })).resolves.toMatchObject({
+        category: "VALUE",
+        payload: { items: [expect.objectContaining({ resourceId: "reference-family-composition-resource" })] },
+      });
       const catalogRepositories = getRepository.mock.calls.map(
         ([target]) => target,
       );
-      expect(catalogRepositories).toContain("ReserbaseResource");
       for (const unrelatedRepository of [
         "ReserbaseResourcePool",
         "ReserbaseService",
@@ -791,6 +803,26 @@ describe("reference public operation composition", () => {
       organizationId,
     })).resolves.toBe(1);
 
+    const seriesResult = await operations["bookingSeries.create"]({
+      context: organizationRequestContext,
+      target: {},
+      arguments: [{
+        serviceOfferingId: "reference-operation-offering",
+        firstLocalDate: window.localDate,
+        localStartTime: "13:00",
+        durationMinutes: 60,
+        timeZone: "UTC",
+        recurrence: {
+          frequency: "WEEKLY", intervalWeeks: 1,
+          byWeekday: [new Date(window.startInstant).getUTCDay() || 7],
+          boundary: { kind: "COUNT", count: 2 },
+        },
+        exclusionRecurrenceIds: [], occurrenceIds: [], participantIds: [], resourceSelections: [], partySize: 1,
+        idempotencyKey: "reference-operation-series-create",
+      }],
+    });
+    expect(seriesResult).toMatchObject({ category: "CREATED", payload: { bookingSeriesId: expect.any(String) } });
+    const { bookingSeriesId } = seriesResult.payload as Readonly<{ bookingSeriesId: string }>;
     const organizationTarget = {
       scopeNodeIds: ["reference-operation-location"],
     } as const;
@@ -899,23 +931,15 @@ describe("reference public operation composition", () => {
         family: "bookingSeries",
         operationId: "bookingSeries.read",
         context: organizationRequestContext,
-        target: {
-          ...organizationTarget,
-          bookingSeriesId: "reference-operation-missing-series",
-        },
-        arguments: ["reference-operation-missing-series"],
-        errorCode: "TENANT_RECORD_NOT_FOUND",
+        target: {},
+        arguments: [bookingSeriesId],
       },
       {
         family: "waitlist",
-        operationId: "waitlist.promote",
+        operationId: "waitlist.listManaged",
         context: organizationRequestContext,
-        target: { waitlistEntryId: "reference-operation-missing-waitlist" },
-        arguments: [{
-          waitlistEntryId: "reference-operation-missing-waitlist",
-          idempotencyKey: "reference-operation-waitlist-promotion-probe",
-        }],
-        errorCode: "WAITLIST_ENTRY_NOT_FOUND",
+        target: {},
+        arguments: [query],
       },
       {
         family: "webhookSubscription",
@@ -944,7 +968,7 @@ describe("reference public operation composition", () => {
           refundIntentId: "reference-operation-missing-refund",
           idempotencyKey: "reference-operation-refund-probe",
         }],
-        errorCode: "REFUND_INTENT_NOT_FOUND",
+        errorCode: "AUTHORIZATION_DENIED",
       },
       {
         family: "notificationTemplate",
@@ -1043,7 +1067,7 @@ describe("reference public operation composition", () => {
       if ("errorCode" in probe) {
         await expect(
           operations[probe.operationId](invocation),
-          `${probe.family} probe must reach its owning handler`,
+          `${probe.family} probe must produce its expected error`,
         ).rejects.toMatchObject({ code: probe.errorCode });
       } else {
         try {

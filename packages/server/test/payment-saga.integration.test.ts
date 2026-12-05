@@ -120,7 +120,11 @@ async function fixture(options: Readonly<{
     organizationId: "organization-a",
     locale: "en",
     timeZone: "UTC",
-    permissions: [],
+    permissions: [
+      { permissionId: "reserbase.payment.create" },
+      { permissionId: "reserbase.payment.manage" },
+      { permissionId: "reserbase.refund.manage" },
+    ],
     requestId: "request-payment-saga",
   });
   const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(dataSource);
@@ -138,6 +142,14 @@ async function fixture(options: Readonly<{
     kind: "LOCATION",
     displayName: "Location",
     parentScopeNodeId: null,
+    state: "ACTIVE",
+  });
+  await tenancy.memberships.insert(context, {
+    membershipId: "financial-test-membership",
+    principalId: "customer",
+    roles: ["ORG_ADMIN"],
+    assignedScopeNodeIds: [],
+    permissionIds: ["reserbase.payment.create", "reserbase.payment.manage", "reserbase.refund.manage"],
     state: "ACTIVE",
   });
   await tenancy.services.insert(context, {
@@ -399,7 +411,7 @@ async function expectCallbackIngressAuthorizationDenied(
     message: "The public operation is not authorized.",
   });
   await expect(scenario.dataSource.getRepository("ReserbaseOutboxRecord")
-    .countBy({ eventId: scenario.event.eventId })).resolves.toBe(0);
+    .countBy({ jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID })).resolves.toBe(0);
   await expect(callbackIntentSnapshot(scenario)).resolves.toEqual(before);
   await expect(callbackSuccessAuditCount(scenario)).resolves.toBe(0);
 }
@@ -620,7 +632,7 @@ describe("payment saga", () => {
     await expect(service.refundIntent.createFull(context, {
       paymentIntentId: "different-payment",
       idempotencyKey: "refund-full-key",
-    })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    })).rejects.toMatchObject({ code: "PAYMENT_INTENT_NOT_FOUND" });
     const legacyFingerprint = createHash("sha256").update(JSON.stringify({
       amountMinor: 10_000,
       idempotencyKey: "refund-full-key",
@@ -644,6 +656,106 @@ describe("payment saga", () => {
     await expect(dataSource.getRepository("ReserbaseBooking").findOneByOrFail({
       bookingId: "booking-payment-saga",
     })).resolves.toMatchObject({ status: "PENDING" });
+  });
+
+  test("keeps an unresolved refund reserved and reconciles through the same provider intent", async () => {
+    const { context, dataSource } = await fixture();
+    const saga = createPaymentSagaService({ dataSource });
+    const payment = await saga.paymentIntent.create(context, {
+      bookingId: "booking-payment-saga", idempotencyKey: "recover-refund-payment",
+    });
+    const { paymentIntentId } = payment.payload as { paymentIntentId: string };
+    const provider = createTestPaymentProvider();
+    await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
+    const refund = await saga.refundIntent.createFull(context, {
+      paymentIntentId, idempotencyKey: "recover-refund-create",
+    });
+    const { refundIntentId } = refund.payload as { refundIntentId: string };
+    const lookupMiss = () => Object.assign(new Error("provider has no observation"), {
+      code: "PROVIDER_INTENT_NOT_FOUND",
+    });
+    const dispatchIds: string[] = [];
+    const recoveringProvider: core.PaymentProvider = {
+      ...provider,
+      async refund(input, options) {
+        dispatchIds.push(input.refundIntentId);
+        if (dispatchIds.length === 1) throw lookupMiss();
+        return provider.refund(input, options);
+      },
+      async reconcileRefund() { throw lookupMiss(); },
+    };
+    await dataSource.getRepository("ReserbaseRefundIntent").update(
+      { refundIntentId }, { createdAt: new Date(Date.now() - 60_000) },
+    );
+    const outbox = typeormAdapter.createTypeOrmOutboxRepository(dataSource);
+    const pending = await outbox.readDiagnostics!(new AbortController().signal);
+    expect(pending.oldestUnresolvedFinancialAgeMilliseconds?.refundDispatch)
+      .toBeGreaterThanOrEqual(59_000);
+    await expect(runner(dataSource, recoveringProvider)).resolves.toMatchObject({ retried: 1 });
+    const repository = typeormAdapter.createTypeOrmPaymentRepository(dataSource);
+    const scope = core.createOrganizationOperationScope(context);
+    await expect(repository.findRefund(scope, refundIntentId))
+      .resolves.toMatchObject({ state: "RECONCILING" });
+    await expect(repository.remainingRefundableAmount(scope, paymentIntentId)).resolves.toBe(0);
+    await saga.refundIntent.reconcile(context, { refundIntentId, idempotencyKey: "recover-refund-reconcile" });
+    await expect(runner(dataSource, recoveringProvider)).resolves.toMatchObject({ succeeded: 1 });
+    expect(dispatchIds).toEqual([refundIntentId, refundIntentId]);
+    await expect(repository.findRefund(scope, refundIntentId))
+      .resolves.toMatchObject({ state: "SUCCEEDED" });
+    await expect(saga.reconcileProviderEvent(context, {
+      organizationId: context.organizationId,
+      eventId: "equivalent-refund-provider-notice",
+      intentKind: "REFUND",
+      reserbaseIntentId: refundIntentId,
+      amountMinor: 12_500,
+      currency: "USD",
+      kind: "SUCCEEDED",
+      providerReference: `testrefund_${refundIntentId}`,
+      providerSequence: 1,
+    })).resolves.toMatchObject({ payload: { state: "SUCCEEDED" } });
+    await expect(dataSource.getRepository("ReserbaseAuditEntry").countBy({
+      targetId: refundIntentId, action: "refund.succeeded",
+    })).resolves.toBe(1);
+  });
+
+  test("checks current booking ancestry before a scoped manager replays reconciliation", async () => {
+    const { context, dataSource } = await fixture();
+    const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(dataSource);
+    const manager = core.requireOrganizationContext({
+      principal: { kind: "principal", principalId: "financial-manager" },
+      organizationId: context.organizationId,
+      locale: "en",
+      timeZone: "UTC",
+      requestId: "scoped-manager-reconciliation",
+      permissions: [{ permissionId: "reserbase.payment.manage" }],
+    });
+    await dataSource.getRepository("ReserbasePrincipal").insert({
+      principalId: "financial-manager", kind: "principal",
+    });
+    await tenancy.scopeHierarchy.createScope(context, {
+      displayName: "Manager district", scopeNodeId: "manager-district",
+      parentScopeNodeId: null, kind: "LOCATION", state: "ACTIVE",
+    });
+    await tenancy.scopeHierarchy.moveScope(context, "location", "manager-district");
+    await tenancy.memberships.insert(context, {
+      membershipId: "financial-manager-membership",
+      principalId: "financial-manager",
+      roles: ["MANAGER"],
+      assignedScopeNodeIds: ["manager-district"],
+      permissionIds: ["reserbase.payment.manage"],
+      state: "ACTIVE",
+    });
+    const saga = createPaymentSagaService({ dataSource });
+    const payment = await saga.paymentIntent.create(context, {
+      bookingId: "booking-payment-saga", idempotencyKey: "scoped-manager-create",
+    });
+    const { paymentIntentId } = payment.payload as { paymentIntentId: string };
+    const reconcile = { paymentIntentId, idempotencyKey: "scoped-manager-reconcile" };
+    const result = await saga.paymentIntent.reconcile(manager, reconcile);
+    await expect(saga.paymentIntent.reconcile(manager, reconcile)).resolves.toEqual(result);
+    await tenancy.scopeHierarchy.moveScope(context, "location", null);
+    await expect(saga.paymentIntent.reconcile(manager, reconcile))
+      .rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
   });
 
   test("applies callback capture once, ignores older callbacks, and satisfies the booking requirement", async () => {
@@ -764,12 +876,13 @@ describe("payment saga", () => {
       signature: createHmac("sha256", webhookSecret).update(body).digest("hex"),
     })).resolves.toEqual(accepted);
     expect(accepted).toMatchObject({
-      eventId: providerEvent.eventId,
+      eventId: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      payload: providerEvent,
       jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID,
       state: "AVAILABLE",
     });
     await expect(dataSource.getRepository("ReserbaseOutboxRecord").countBy({
-      eventId: providerEvent.eventId,
+      eventId: accepted.eventId,
     })).resolves.toBe(1);
 
     await expect(createJobRunner({
@@ -913,7 +1026,7 @@ describe("payment saga", () => {
       },
       eventId: "callback-revoked-before-reconciliation",
     });
-    await scenario.ingress.accept({
+    const accepted = await scenario.ingress.accept({
       body: scenario.body,
       signature: scenario.signature,
     });
@@ -949,13 +1062,13 @@ describe("payment saga", () => {
     await expect(callbackIntentSnapshot(scenario)).resolves.toEqual(before);
     await expect(callbackSuccessAuditCount(scenario)).resolves.toBe(0);
     await expect(scenario.dataSource.getRepository("ReserbaseOutboxRecord")
-      .findOneByOrFail({ eventId: scenario.event.eventId }))
+      .findOneByOrFail({ eventId: accepted.eventId }))
       .resolves.toMatchObject({
         attemptCount: 1,
         state: "DEAD_LETTER",
       });
     const attempts = await scenario.outbox.listAttempts(
-      scenario.event.eventId,
+      accepted.eventId,
     );
     expect(attempts).toMatchObject([{
       classification: "PERMANENT",
@@ -1267,6 +1380,12 @@ describe("payment saga", () => {
     });
     const provider = createTestPaymentProvider();
     await runner(dataSource, provider, "payment-rejection-capture");
+    await typeormAdapter.runTypeOrmBookingTransitionTransaction(dataSource, async (manager) => {
+      const bookings = typeormAdapter.createTypeOrmBookingTransitionRepository(dataSource, manager);
+      const booking = await bookings.findById(context, "booking-payment-saga");
+      const now = await typeormAdapter.readDatabaseTime(manager);
+      await bookings.apply(context, core.rejectBooking(booking!, now.toISOString()));
+    });
     const effect = createPaymentRefundDeliveryEffect({
       actorPrincipalId: "customer",
       dataSource,

@@ -201,6 +201,11 @@ export type PublicCatalogAuthorizationTarget =
       targetId: string;
     }>;
 
+export type PublicRecordScopeTarget = Readonly<{
+  kind: "RESOURCE_POOL" | "SERVICE" | "WAITLIST_ENTRY" | "PAYMENT_INTENT" | "REFUND_INTENT";
+  id: string;
+}>;
+
 export interface PublicAuthorizationStateRepository {
   hasSystemAdministrator(principalId: string): Promise<boolean>;
   hasActiveOrganization(scope: OrganizationOperationScope): Promise<boolean>;
@@ -232,6 +237,22 @@ export interface PublicAuthorizationStateRepository {
     scopeNodeId: string;
     resourceIds: readonly string[];
   }> | null>;
+  findBookingSeriesAuthorityTarget?(
+    scope: OrganizationOperationScope,
+    bookingSeriesId: string,
+    recurrenceId?: string,
+  ): Promise<Readonly<{
+    scopeNodeIds: readonly string[];
+    resourceIds: readonly string[];
+  }> | null>;
+  findRecordScopeIds?(
+    scope: OrganizationOperationScope,
+    target: PublicRecordScopeTarget,
+  ): Promise<readonly string[] | null>;
+  findMembershipById?(
+    scope: OrganizationOperationScope,
+    membershipId: string,
+  ): Promise<OrganizationMembership | null>;
   containsEveryResource(
     scope: OrganizationOperationScope,
     resourceIds: readonly string[],
@@ -402,15 +423,18 @@ export interface PublicOccurrenceRepository {
   insert(
     scope: OrganizationOperationScope,
     input: PublicOccurrenceCreateInput,
+    permissions?: readonly Readonly<{ permissionId: string }>[],
   ): Promise<Occurrence>;
   update(
     scope: OrganizationOperationScope,
     occurrenceId: string,
     input: PublicOccurrenceUpdateInput,
+    permissions?: readonly Readonly<{ permissionId: string }>[],
   ): Promise<Occurrence>;
   deactivate(
     scope: OrganizationOperationScope,
     occurrenceId: string,
+    permissions?: readonly Readonly<{ permissionId: string }>[],
   ): Promise<Occurrence>;
 }
 

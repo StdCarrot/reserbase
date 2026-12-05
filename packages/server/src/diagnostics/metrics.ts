@@ -34,6 +34,7 @@ export type DiagnosticMetric = TypeOrmMetric | Readonly<
   | { name: "notification.failure"; value: 1; unit: "count"; attributes: Readonly<{ channel: "SMTP" | "WEBHOOK" }> }
   | { name: "outbox.dead_letter_count"; value: number; unit: "count"; attributes: Readonly<Record<string, never>> }
   | { name: "outbox.oldest_age" | "payment.reconciliation_age"; value: number; unit: "ms"; attributes: Readonly<Record<string, never>> }
+  | { name: "payment.unresolved_age"; value: number; unit: "ms"; attributes: Readonly<{ intent: "PAYMENT" | "REFUND"; state: "DISPATCH_PENDING" | "CANCEL_PENDING" }> }
 >;
 
 type MetricCollection = {

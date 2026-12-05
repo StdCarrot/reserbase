@@ -44,10 +44,12 @@ describe("host installation", () => {
     await writeFile(join(directory, "route.ts"), 'export function GET() { return new Response("host API"); }\n');
     await writeFile(join(root, "proxy.ts"), 'export default function proxy() { return new Response("host Proxy"); }\n');
     const proposal = await planInstallation(root);
-    expect(proposal.diff).toContain("export default function proxy");
-    expect(proposal.diff).toContain("composeReserbaseProxy");
-    expect(proposal.diff).toContain("isReserbaseApiRequest");
+    expect(proposal.diff).toContain("+++ b/proxy.ts");
+    expect(proposal.diff).toContain("[Host source omitted]");
+    expect(proposal.diff).not.toContain("host Proxy");
     await applyInstallation(root, proposal.review);
+    expect(await readFile(join(root, "proxy.ts"), "utf8")).toContain("composeReserbaseProxy");
+    expect(await readFile(join(directory, "route.ts"), "utf8")).toContain("isReserbaseApiRequest");
     expect(await readdir(join(root, "app/api/reserbase"))).toEqual(["[[...path]]"]);
     expect((await planInstallation(root)).diff).toBe("");
   });
@@ -71,8 +73,8 @@ describe("host installation", () => {
     const proposal = await planInstallation(root);
     expect(proposal.diff).not.toContain("UNCHANGED_CREDENTIAL_SENTINEL");
     expect(proposal.diff).not.toContain('import type { NextRequest }');
-    expect(proposal.diff).toContain("@@ -0,0 +1,1 @@\n+// Reserbase installation Proxy");
-    expect(proposal.diff).toContain("@@ -3,1 +4,1 @@\n-export default function proxy");
+    expect(proposal.diff).toContain("@@ -0,0 +1,1 @@\n+[Host source omitted]");
+    expect(proposal.diff).toContain("@@ -3,1 +4,1 @@\n-[Host source omitted]");
     expect(proposal.diff).toContain("@@ -5,0 +7,");
     expect((await planInstallation(root)).review).toBe(proposal.review);
 

@@ -658,7 +658,7 @@ describe("transactional outbox repository", () => {
       core.createOrganizationOperationScope(trusted),
       "other-tenant",
       async () => { authorizerCalls += 1; return true; },
-    )).rejects.toMatchObject({ code: "OUTBOX_REPLAY_FORBIDDEN" });
+    )).rejects.toMatchObject({ code: "OUTBOX_DEAD_LETTER_NOT_FOUND" });
     expect(authorizerCalls).toBe(0);
   });
 

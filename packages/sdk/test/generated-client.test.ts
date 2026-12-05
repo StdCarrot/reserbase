@@ -14,6 +14,51 @@ import {
 } from "../src/generated/v1.js";
 
 describe("generated v1 client", () => {
+  test("sets an explicit credential policy and rejects redirect handling on requests", async () => {
+    const requests: Request[] = [];
+    const fetch = vi.fn(async (request: Request) => {
+      requests.push(request);
+      return Response.json({ components: [] });
+    });
+    const baseUrl = "https://example.test/v1";
+    await createReserbaseClient({ baseUrl, credentials: "omit", fetch }).bookingList();
+    await createReserbaseClient({ baseUrl, fetch }).diagnosticsReadiness();
+    expect(requests.map(({ credentials, redirect }) => ({ credentials, redirect }))).toEqual([
+      { credentials: "omit", redirect: "error" },
+      { credentials: "same-origin", redirect: "error" },
+    ]);
+  });
+
+  test("rejects unsupported query fields and unrepresentable path identifiers before sending a request", async () => {
+    const fetch = vi.fn(async () => Response.json({ bookingId: "booking-one" }));
+    const client = createReserbaseClient({ baseUrl: "https://example.test/v1", fetch });
+    await expect(client.bookingCreate({ query: { cursor: "next-page" } })).rejects.toThrow(TypeError);
+    await expect(client.bookingRead({ path: { bookingId: "." } })).rejects.toThrow(TypeError);
+    await expect(client.bookingRead({ path: { bookingId: "booking/one" } })).rejects.toThrow(TypeError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test("requires valid JSON with the declared media type in application successes", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response("Service temporarily unavailable"))
+      .mockResolvedValueOnce(new Response("{}"))
+      .mockResolvedValueOnce(new Response("", { headers: { "content-type": "application/json" } }));
+    const client = createReserbaseClient({ baseUrl: "https://example.test/v1", fetch });
+    for (let index = 0; index < 3; index += 1) {
+      await expect(client.bookingList()).rejects.toMatchObject({ code: "INVALID_API_RESPONSE" });
+    }
+  });
+
+  test("accepts an empty success for an operation declared to return no payload", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ accepted: true }));
+    const client = createReserbaseClient({ baseUrl: "https://example.test/v1", fetch });
+    const input = { path: { subscriptionId: "subscription-one" }, idempotencyKey: "disable-one" };
+    await expect(client.webhookSubscriptionDisable(input)).resolves.toBeUndefined();
+    await expect(client.webhookSubscriptionDisable(input)).rejects.toMatchObject({ code: "INVALID_API_RESPONSE" });
+  });
+
   test("overrides default headers regardless of casing for operations and probes", async () => {
     const fetch = vi.fn(async (request: Request) => {
       expect(request.headers.get("authorization")).toBe("Bearer replacement");
@@ -103,9 +148,9 @@ describe("generated v1 client", () => {
       new URL("../src/generated/v1.ts", import.meta.url),
       "utf8",
     );
-    expect(CORE_OPERATIONS).toHaveLength(116);
+    expect(CORE_OPERATIONS).toHaveLength(117);
     expect(new Set(CORE_OPERATIONS.map(({ operationId }) => operationId)).size)
-      .toBe(116);
+      .toBe(117);
     expect(CORE_OPERATIONS.filter(({ resultPolicy }) => (
       resultPolicy === "ONE_TIME_SECRET"
     )).map(({ operationId }) => operationId)).toEqual([
@@ -117,7 +162,7 @@ describe("generated v1 client", () => {
     ]);
     expect(CORE_OPERATIONS.filter(({ resultPolicy }) => (
       resultPolicy === "APPLICATION"
-    ))).toHaveLength(111);
+    ))).toHaveLength(112);
     expect(source).not.toContain("@reserbase/server");
     expect(source).not.toContain(process.cwd());
     expect(source).toContain(
@@ -134,12 +179,16 @@ describe("generated v1 client", () => {
     );
   });
 
-  test("sends path, query, organization, idempotency, and JSON body fields", async () => {
+  test("sends declared query, organization, idempotency, and JSON body fields", async () => {
     const fetch = vi.fn(async (input: string | URL | Request) => {
       const request = input instanceof Request ? input : new Request(input);
-      expect(request.url).toBe(
-        "https://api.example.test/api/reserbase/v1/bookings?cursor=next%2Fpage&limit=25",
-      );
+      if (request.method === "GET") {
+        expect(request.url).toBe(
+          "https://api.example.test/api/reserbase/v1/bookings?cursor=next%2Fpage&limit=25",
+        );
+        return Response.json({ items: [] });
+      }
+      expect(request.url).toBe("https://api.example.test/api/reserbase/v1/bookings");
       expect(request.method).toBe("POST");
       expect(request.headers.get("x-organization-id")).toBe("organization-one");
       expect(request.headers.get("idempotency-key")).toBe("booking-key");
@@ -157,20 +206,20 @@ describe("generated v1 client", () => {
       fetch,
     });
 
+    await expect(client.bookingList({ query: { cursor: "next/page", limit: 25 } })).resolves.toEqual({ items: [] });
     await expect(client.bookingCreate({
       organizationId: "organization-one",
       idempotencyKey: "booking-key",
-      query: { cursor: "next/page", limit: 25 },
       body: { serviceOfferingId: "offering-one", partySize: 1 },
     })).resolves.toEqual({ bookingId: "booking-one" });
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   test("interpolates path fields and exposes stable API errors", async () => {
     const fetch = vi.fn(async (input: string | URL | Request) => {
       const request = input instanceof Request ? input : new Request(input);
       expect(request.url).toBe(
-        "https://api.example.test/api/reserbase/v1/bookings/booking%2Fone",
+        "https://api.example.test/api/reserbase/v1/bookings/booking%2Bone",
       );
       return new Response(JSON.stringify({
         code: "AUTHORIZATION_DENIED",
@@ -187,7 +236,7 @@ describe("generated v1 client", () => {
     });
 
     const promise = client.bookingRead({
-      path: { bookingId: "booking/one" },
+      path: { bookingId: "booking+one" },
       organizationId: "organization-one",
     });
     await expect(promise).rejects.toMatchObject({
@@ -197,6 +246,34 @@ describe("generated v1 client", () => {
       status: 404,
     });
     await expect(promise).rejects.toBeInstanceOf(ReserbaseApiError);
+  });
+
+  test("confirms a booking hold with its reservation ID and original intent key", async () => {
+    const requests: Request[] = [];
+    const summary = {
+      allocationIds: ["allocated-one"],
+      bookingId: "held-booking",
+      endInstant: "2030-06-01T11:00:00.000Z",
+      partySize: 1,
+      startInstant: "2030-06-01T10:00:00.000Z",
+      status: "CONFIRMED",
+    };
+    const client = createReserbaseClient({
+      baseUrl: "https://api.example.test/reservations/v1",
+      async fetch(input, init) {
+        requests.push(new Request(input, init));
+        return Response.json(summary);
+      },
+    });
+    const intent = { path: { bookingId: "held-booking" }, idempotencyKey: "confirm-intent" };
+    await expect(client.bookingConfirmHold(intent)).resolves.toEqual(summary);
+    await expect(client.bookingConfirmHold(intent)).resolves.toEqual(summary);
+    expect(requests.map((request) => ({
+      url: request.url, method: request.method, key: request.headers.get("idempotency-key"), body: request.body,
+    }))).toEqual(Array.from({ length: 2 }, () => ({
+      url: "https://api.example.test/reservations/v1/bookings/held-booking/confirm-hold",
+      method: "POST", key: "confirm-intent", body: null,
+    })));
   });
 
   test("types and decodes each one-time issuance method", async () => {

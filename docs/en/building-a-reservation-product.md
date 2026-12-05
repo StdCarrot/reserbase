@@ -33,6 +33,23 @@ When mounting administration, derive the page’s client session from verified s
 
 To enable CalDAV, route its configured mount through the root Proxy and configure the server to verify a bearer token or per-device application password with the applicable `calendar:read` or `calendar:write` scopes. Keep the primary account password for normal account sign-in. The [reference composition](../../examples/shared/src/create-reference-reserbase.ts) shows both CalDAV credential verifiers.
 
+If the host Proxy applies network or access policy, pass that policy to
+`composeReserbaseProxy(next, existingProxy, { davPolicy })` for the CalDAV
+mount. The policy receives the request and Next.js event. Return a terminal
+response to stop DAV dispatch or return `undefined` to continue to calendar
+authentication.
+
+The server's `openApiDocument` describes the configured mounts and published
+operations. The reference host derives organization context from verified
+credentials. Hosts that resolve trusted organization context for anonymous
+requests can select `openApiOrganizationContext: "HOST_RESOLVED"` when
+constructing the server.
+
+Versioned REST has a process-local admission budget before authentication
+and a separate shared quota keyed by verified request context before body
+parsing. Hosts can set `rateLimit.admission` to use a shared ingress quota
+that is available before application database initialization.
+
 The reference host enables `caldav.requireAtomicProjection: true` with the TypeORM calendar store. To enable it in a custom host, supply a `DavCalendarStore` whose `withTransaction(transaction)` binds calendar writes to the booking transaction. Inside each custom booking create, reschedule, or cancel operation, await `projectCalDavBookingInTransaction` from `@reserbase/server` with the operation, idempotency key, booking ID, and active transaction before committing. Propagate a projection error so the booking, calendar projection, and sync change roll back together. The compatibility path for legacy stores can write the calendar projection separately.
 
 ## Handle customer mutations and retries
@@ -46,6 +63,10 @@ OAuth client creation, API credential creation, application password creation, w
 ## Keep extensions inside the host boundary
 
 Register host entities, migrations, bounded validation, namespaced routes, permissions, and administration entries with `defineReserbaseExtension`. Use the shared booking services to preserve authorization and inventory checks. Schedule external effects such as notifications and payments outside the booking transaction. The bundled payment provider exercises deterministic contracts for tests and examples.
+
+When upgrading extension routes, declare every path parameter as a required string and every accepted query parameter as a string or integer in `openApi.parameters`. A JSON request body needs an `application/json` object schema with `additionalProperties: false`. Declare one success response that matches the runtime `success` category, and list the runtime `errorCodes` in `openApi["x-reserbase-errors"]`. If `idempotencyRequired` is true, declare `Idempotency-Key` as a required header with a string schema bounded to 1–512 characters. [Auto Service route definitions](../../examples/auto-service/src/extension.ts).
+
+Replace a mutation's `audit.targetId` callback with `audit.targetIdField`, for example `{ source: "parameters", name: "vehicleId" }`. Use `source: "body"` to select a required body field. Select a non-sensitive field whose name ends in `Id` or `Identifier`. Routes with pre-commit validators declare `EXTENSION_VALIDATION_TIMEOUT` in both error lists. Validators receive an `AbortSignal` as their second argument.
 
 Booking creation, series creation, single-occurrence replacement, and whole-series duration edits can carry namespaced `extensionData`. The preparation hook validates and persists facts for each new booking inside the booking transaction. If a fact can belong to only one booking, the extension must reject requests that would create conflicting links. Forward splits and exclusions do not create new bookings. For series already stored before extension preparation covered these paths, see [historical booking extension data](../../RECOVERY.md#historical-booking-extension-data).
 

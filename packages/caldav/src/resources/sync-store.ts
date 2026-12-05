@@ -198,6 +198,7 @@ export function createMemoryCalendarStore(): DavCalendarStore {
 
     async changes(input: Parameters<DavCalendarStore["changes"]>[0]) {
       const since = parseDavSyncToken(input.since);
+      const start = input.initial === true ? 0 : since;
       const key = collectionKey(input.organizationId, input.principalId);
       const current = sequences.get(key) ?? 0;
       if (since > current) {
@@ -205,12 +206,12 @@ export function createMemoryCalendarStore(): DavCalendarStore {
       }
       const latest = new Map<string, DavSyncChange>();
       for (const change of history.get(key) ?? []) {
-        if (change.sequence > since) latest.set(change.href, change);
+        if (change.sequence > start) latest.set(change.href, change);
       }
       return Object.freeze({
-        changes: Object.freeze([...latest.values()].sort(
-          (left, right) => left.sequence - right.sequence,
-        )),
+        changes: Object.freeze([...latest.values()]
+          .filter((change) => input.initial !== true || !change.deleted)
+          .sort((left, right) => left.sequence - right.sequence)),
         token: token(current),
       });
     },

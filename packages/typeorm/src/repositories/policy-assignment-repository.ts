@@ -30,7 +30,8 @@ import {
   requireTenantRelations,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runDatabaseOperation, runInTransaction } from "./transaction.js";
+import { repositoryTransactionAccess } from "./transaction.js";
+import { applyActiveOfferingAudience } from "./offering-invitations.js";
 
 const unsafeAssignmentKeys = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -405,8 +406,9 @@ function resolutionIsolationLevel(
 
 export function createPolicyAssignmentRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): PolicyAssignmentRepository {
-  const repository = dataSource.getRepository(policyAssignmentEntityName);
+  const access = repositoryTransactionAccess(dataSource, suppliedManager);
 
   return Object.freeze<PolicyAssignmentRepository>({
     async find(context, owner, policyKey) {
@@ -426,8 +428,8 @@ export function createPolicyAssignmentRepository(
         }
         throw error;
       }
-      return runDatabaseOperation(dataSource, async () => {
-        const row = await repository.findOneBy(whereFor(
+      return access.read(async (manager) => {
+        const row = await manager.getRepository(policyAssignmentEntityName).findOneBy(whereFor(
           organizationId,
           validated,
           key,
@@ -448,7 +450,7 @@ export function createPolicyAssignmentRepository(
       const value = validatedValue(snapshot.value);
       const validated = Object.freeze({ owner, policyKey, value });
       try {
-        return await runInTransaction(dataSource, async (manager) => {
+        return await access.write(async (manager) => {
           await requireOwner(manager, owner);
           await manager.getRepository(policyAssignmentEntityName).upsert(
             assignmentRecord(validated),
@@ -465,7 +467,7 @@ export function createPolicyAssignmentRepository(
       const owner = validatedOwner(organizationId, ownerInput);
       const policyKey = requirePolicyKey(policyKeyInput);
       try {
-        await runInTransaction(dataSource, async (manager) => {
+        await access.write(async (manager) => {
           await requireOwner(manager, owner);
           const result = await manager.getRepository(policyAssignmentEntityName).delete(
             whereFor(organizationId, owner, policyKey),
@@ -478,16 +480,21 @@ export function createPolicyAssignmentRepository(
         return normalizeForeignKeyFailure(error);
       }
     },
-    async loadResolutionInput(context, input) {
+    async loadResolutionInput(context, input, audienceOfferingId) {
       const organizationId = requireTrustedOrganizationId(context);
       const validatedInput = validatedLoadInput(input);
-      return runInTransaction(
-        dataSource,
-        (manager) => loadResolutionInput(
-          manager,
-          organizationId,
-          validatedInput,
-        ),
+      return access.write(async (manager) => {
+        if (audienceOfferingId !== undefined) {
+          const serviceOfferingId = requireIdentifier(audienceOfferingId);
+          if (validatedInput.localOwner?.kind !== "OFFERING" || validatedInput.localOwner.ownerId !== serviceOfferingId
+            || !await applyActiveOfferingAudience(manager.getRepository(serviceOfferingEntityName)
+              .createQueryBuilder("offering").where({ organizationId, serviceOfferingId }), "offering",
+            context.principal.kind === "principal" ? context.principal.principalId : null).getExists()) {
+            throw tenantRecordNotFound();
+          }
+        }
+        return loadResolutionInput(manager, organizationId, validatedInput);
+      },
         resolutionIsolationLevel(dataSource),
       );
     },

@@ -69,6 +69,8 @@ async function browserOrder(
   const commands = [
     ["cookies", "set", "__Host-reserbase_session", sessions.visitor, ...cookieOptions, "--httpOnly"],
     ["cookies", "set", "__Host-reserbase.csrf", museumCsrf, ...cookieOptions],
+    ["reload"],
+    ["wait", 'select:has(option[value="' + product + '"])'],
     ["snapshot", "-i", "--delta"],
     ["select", 'select:has(option[value="' + product + '"])', product],
     ["eval", `(() => {

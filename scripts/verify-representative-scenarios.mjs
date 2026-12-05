@@ -1,15 +1,13 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { access, appendFile, lstat, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { access, appendFile, lstat, mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { setTimeout } from "node:timers/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-
-import { createServer } from "vite";
 
 const root = resolve(import.meta.dirname, "..");
 const composeFile = join(root, "compose.compatibility.yaml");
@@ -33,22 +31,31 @@ export function command(command, args, env = runEnvironment) {
   });
 }
 
-export async function archiveSource(snapshot) {
-  const commit = output("git", ["rev-parse", "HEAD"]);
-  const paths = [...new Set(output("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+export async function archiveSource(snapshot, { checkPath = () => {}, trackedOnly = false } = {}) {
+  const gitEnvironment = { PATH: process.env.PATH };
+  const commit = output("git", ["rev-parse", "HEAD"], gitEnvironment);
+  const flags = trackedOnly ? [] : ["--others", "--exclude-standard"];
+  const paths = [...new Set(output("git", ["ls-files", "-z", "--cached", ...flags], gitEnvironment)
     .split("\0").filter(Boolean))].sort();
   const hash = createHash("sha256").update(commit + "\0");
+  const physicalRoot = snapshot === undefined ? undefined : await realpath(root);
   for (const path of paths) {
+    checkPath(path);
     hash.update(path + "\0");
     const sourcePath = join(root, path);
+    const info = await lstat(sourcePath).catch((error) => {
+      if (error?.code !== "ENOENT") throw error;
+    });
+    if (info !== undefined && !info.isFile()) throw new Error(`Unsupported release source entry ${path}`);
+    if (info !== undefined && physicalRoot !== undefined && await realpath(sourcePath) !== join(physicalRoot, path)) {
+      throw new Error(`Unsupported release source path ${path}`);
+    }
     const content = await readFile(sourcePath).catch((error) => {
       if (error?.code === "ENOENT") return undefined;
       throw error;
     });
     hash.update(content === undefined ? "missing\0" : createHash("sha256").update(content).digest("hex") + "\0");
-    if (snapshot !== undefined && content !== undefined) {
-      const info = await lstat(sourcePath);
-      if (!info.isFile()) throw new Error(`Unsupported release source entry ${path}`);
+    if (snapshot !== undefined && content !== undefined && info !== undefined) {
       const destination = join(snapshot, path);
       await mkdir(dirname(destination), { recursive: true });
       await writeFile(destination, content, { mode: info.mode & 0o777, flag: "wx" });
@@ -180,6 +187,7 @@ export async function withDatabases(targets, observe, run, options = {}) {
 }
 
 async function main() {
+  const { createServer } = await import("vite");
   const { values } = parseArgs({
     options: {
       implementation: { type: "string" },

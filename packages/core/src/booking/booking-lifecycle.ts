@@ -14,6 +14,7 @@ import {
   type Booking,
   type BookingStartInput,
 } from "./booking.js";
+import { StableError } from "../errors.js";
 import {
   type BookingInventoryAction,
   type InventoryAllocationInput,
@@ -281,6 +282,20 @@ export function releaseBookingHold(
   return transition(next, action("RETAIN", next));
 }
 
+export function bookingHoldConfirmationConflict(): StableError {
+  return new StableError("BOOKING_HOLD_CONFIRMATION_CONFLICT", "The booking hold cannot be confirmed.");
+}
+
+export function confirmBookingHold(bookingValue: Booking, confirmedInstantValue: UtcInstant): BookingTransition {
+  const booking = requireCreatedBooking(bookingValue);
+  const confirmedInstant = requireTransitionInstant(booking, confirmedInstantValue, "Hold confirmation instant");
+  if (booking.status !== "HOLD" || booking.holdExpiresInstant === null
+    || confirmedInstant >= booking.holdExpiresInstant || booking.unmetRequirements.length > 0) {
+    throw bookingHoldConfirmationConflict();
+  }
+  return releaseBookingHold(booking, confirmedInstant);
+}
+
 export function approveBooking(
   bookingValue: Booking,
   input: BookingApprovalInput,
@@ -443,6 +458,18 @@ export function cancelBooking(
     requireIdentifier(snapshot.cancelledByPrincipalId),
     reason as string | null,
   );
+  return transition(next, action("RELEASE", next));
+}
+
+export function withdrawBookingHold(
+  bookingValue: Booking,
+  principalId: string,
+  withdrawnInstant: UtcInstant,
+): BookingTransition {
+  const booking = requireStatus(bookingValue, ["HOLD"], "Hold withdrawal");
+  const instant = requireTransitionInstant(booking, withdrawnInstant, "Withdrawal instant");
+  requireUnexpiredHoldAt(booking, instant);
+  const next = cancelBookingInternal(booking, instant, requireIdentifier(principalId), "Waitlist offer withdrawn.");
   return transition(next, action("RELEASE", next));
 }
 

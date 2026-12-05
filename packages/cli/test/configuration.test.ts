@@ -5,6 +5,7 @@ import { afterEach, expect, test } from "vitest";
 
 import { check } from "../src/commands/check.js";
 import { compatibility } from "../src/commands/compatibility.js";
+import { createInstallationDataSource } from "../src/config/data-source.js";
 import { loadConfig, resolveInstallationConfig } from "../src/config/load-config.js";
 
 const openRoots: string[] = [];
@@ -72,6 +73,23 @@ test("normalizes all namespace modes using the runtime namespace rules", () => {
     ...base,
     mounts: { ...base.mounts, caldavPath: "/api/booking/v1/dav" },
   })).toThrow();
+});
+
+test("builds verified MySQL TLS settings for remote connections", () => {
+  const config = resolveInstallationConfig({
+    ...base,
+    database: { namespace: { dialect: "mysql" }, connectionEnv: "BOOKING_DB_URL" },
+  });
+  const remote = createInstallationDataSource(config, {}, {
+    env: { BOOKING_DB_URL: "mysql://reservations.example.test/bookings" },
+  });
+  expect(remote.options).toMatchObject({
+    type: "mysql", ssl: { rejectUnauthorized: true, verifyIdentity: true },
+  });
+  const local = createInstallationDataSource(config, {}, {
+    env: { BOOKING_DB_URL: "mysql://127.0.0.1/bookings" },
+  });
+  expect(local.options).toMatchObject({ type: "mysql", ssl: undefined });
 });
 
 test("rejects a MySQL prefix that would exceed physical table-name limits", () => {

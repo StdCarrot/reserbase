@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import { lstat, link, mkdir, mkdtemp, open, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 
@@ -15,9 +15,29 @@ export function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === "ENOENT";
 }
 
+function assertOwnedDirectory(stats: Stats, path: string, ancestor = false) {
+  const uid = process.getuid?.();
+  const sharedParent = ancestor && stats.uid === 0 && (stats.mode & 0o1000) !== 0;
+  if (!stats.isDirectory() || (uid !== undefined && (
+    (stats.uid !== uid && !(ancestor && stats.uid === 0)) || ((stats.mode & 0o022) !== 0 && !sharedParent)
+  ))) {
+    throw new Error(`Installation requires a privately writable project directory at ${path}.`);
+  }
+}
+
+export async function assertInstallationRoot(root: string) {
+  let directory = root;
+  for (;;) {
+    assertOwnedDirectory(await lstat(directory), directory, directory !== root);
+    const parent = dirname(directory);
+    if (parent === directory) return;
+    directory = parent;
+  }
+}
+
 export async function inspect(root: string, path: string) {
   const segments = path.split("/");
-  if (segments.some((segment) => !segment || segment === "." || segment === ".." || segment.includes("\\"))) {
+  if (segments.some((segment) => !segment || segment === "." || segment === ".." || /[\\\x00-\x1f\x7f]/u.test(segment))) {
     throw new Error("Installation path is outside the project.");
   }
   let location = root;
@@ -31,10 +51,15 @@ export async function inspect(root: string, path: string) {
       throw error;
     }
     if (stats.isSymbolicLink()) throw new Error(`Symbolic links are unsupported at ${path}.`);
-    if (location !== join(root, path) && !stats.isDirectory()) {
-      throw new Error(`Expected a directory at ${path}.`);
+    if (stats.isDirectory()) assertOwnedDirectory(stats, path);
+    else if (location !== join(root, path)) throw new Error(`Expected a directory at ${path}.`);
+    if (location === join(root, path)) {
+      const uid = process.getuid?.();
+      if (stats.isFile() && uid !== undefined && ((stats.mode & 0o022) !== 0 || stats.uid !== uid)) {
+        throw new Error(`Installation requires a privately writable file at ${path}.`);
+      }
+      return stats;
     }
-    if (location === join(root, path)) return stats;
   }
 }
 

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
-import { DataSource, MigrationExecutor } from "typeorm";
+import { DataSource, MigrationExecutor, type DataSourceOptions } from "typeorm";
+import { prepareReferenceDatabase } from "./support/prepare-reference-database.js";
 
 const probeToken = randomBytes(32).toString("base64url");
 
@@ -17,6 +18,7 @@ beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), "reserbase-probes-"));
   databasePath = join(directory, "database.sqlite");
   vi.stubEnv("RESERBASE_DATABASE_PATH", databasePath);
+  vi.stubEnv("RESERBASE_CREDENTIAL_PROTECTION_KEY", randomBytes(32).toString("base64url"));
   vi.stubEnv("RESERBASE_OPERATIONAL_PROBE_TOKEN", probeToken);
   dataSources = await import("../src/data-source.js");
   routes = await import("../app/api/reserbase/[[...path]]/route.js");
@@ -44,7 +46,7 @@ function probeRequest(path: string, method = "GET") {
 }
 
 test("reports aggregate migrations and SQLite's single-node limit without initializing the primary", async () => {
-  const observer = new DataSource(dataSources.referenceDataSource.options);
+  const observer = new DataSource({ ...dataSources.referenceDataSource.options, fileMustExist: false } as DataSourceOptions);
   await observer.initialize();
   try {
     const pending = await routes.GET(probeRequest(migrationStatus));
@@ -98,7 +100,7 @@ test("anonymous detailed probes leave a cold database untouched", async () => {
 });
 
 test("readiness checks an already migrated database on a cold application instance", async () => {
-  const migrated = new DataSource(dataSources.referenceDataSource.options);
+  const migrated = new DataSource({ ...dataSources.referenceDataSource.options, fileMustExist: false } as DataSourceOptions);
   await migrated.initialize();
   try {
     await migrated.runMigrations();
@@ -142,7 +144,7 @@ test("readiness does not create a missing database or migration ledger", async (
   await expect(migrationHead.text()).resolves.toBe("");
   await expect(stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
 
-  const unmigrated = new DataSource(dataSources.referenceDataSource.options);
+  const unmigrated = new DataSource({ ...dataSources.referenceDataSource.options, fileMustExist: false } as DataSourceOptions);
   await unmigrated.initialize();
   try {
     const response = await routes.GET(probeRequest(readiness));
@@ -155,12 +157,16 @@ test("readiness does not create a missing database or migration ledger", async (
       }],
     });
     expect(await unmigrated.query("SELECT name FROM sqlite_master")).toEqual([]);
+    await expect(dataSources.initializeReferenceDataSource()).rejects.toThrow("Apply reference database migrations");
+    expect(dataSources.referenceDataSource.isInitialized).toBe(false);
+    expect(await unmigrated.query("SELECT name FROM sqlite_master")).toEqual([]);
   } finally {
     await unmigrated.destroy();
   }
 });
 
 test("readiness detects a pending migration until its ledger entry is restored", async () => {
+  await prepareReferenceDatabase(databasePath);
   const dataSource = await dataSources.initializeReferenceDataSource();
   const migrations = new MigrationExecutor(dataSource);
   const [lastMigration] = await migrations.getExecutedMigrations();
@@ -183,6 +189,7 @@ test("readiness detects a pending migration until its ledger entry is restored",
 });
 
 test("readiness recovers when the initialized database can answer queries again", async () => {
+  await prepareReferenceDatabase(databasePath);
   const dataSource = await dataSources.initializeReferenceDataSource();
   await dataSource.driver.disconnect();
   try {

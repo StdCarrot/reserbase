@@ -5,14 +5,14 @@ import {
   type ScopeNodeState,
   type ScopeRepository,
 } from "@reserbase/core";
-import type { DataSource } from "typeorm";
+import type { DataSource, EntityManager } from "typeorm";
 
 import { scopeNodeEntityName } from "../entities/scope-node.js";
 import {
   tenantIdentity,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runDatabaseOperation, runInTransaction } from "./transaction.js";
+import { repositoryTransactionAccess } from "./transaction.js";
 
 export function scopeFromRow(row: unknown): ScopeNode {
   return createScopeNode(row as ScopeNode);
@@ -25,14 +25,17 @@ function requireState(value: unknown): ScopeNodeState {
   return value;
 }
 
-export function createScopeRepository(dataSource: DataSource): ScopeRepository {
-  const repository = dataSource.getRepository(scopeNodeEntityName);
+export function createScopeRepository(
+  dataSource: DataSource,
+  suppliedManager?: EntityManager,
+): ScopeRepository {
+  const access = repositoryTransactionAccess(dataSource, suppliedManager);
 
   return Object.freeze<ScopeRepository>({
     async findById(context, id) {
       const where = tenantIdentity(context, id, "scopeNodeId");
-      return runDatabaseOperation(dataSource, async () => {
-        const row = await repository.findOneBy(where);
+      return access.read(async (manager) => {
+        const row = await manager.getRepository(scopeNodeEntityName).findOneBy(where);
         return row === null ? null : scopeFromRow(row);
       });
     },
@@ -46,15 +49,15 @@ export function createScopeRepository(dataSource: DataSource): ScopeRepository {
         changes.state = requireState(input.state);
       }
       if (Object.keys(changes).length === 0) {
-        return runDatabaseOperation(dataSource, async () => {
-          const row = await repository.findOneBy(where);
+        return access.read(async (manager) => {
+          const row = await manager.getRepository(scopeNodeEntityName).findOneBy(where);
           if (row === null) {
             throw tenantRecordNotFound();
           }
           return scopeFromRow(row);
         });
       }
-      return runInTransaction(dataSource, async (manager) => {
+      return access.write(async (manager) => {
         const transactionRepository = manager.getRepository(
           scopeNodeEntityName,
         );

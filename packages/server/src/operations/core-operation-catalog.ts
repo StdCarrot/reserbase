@@ -473,6 +473,7 @@ export const CORE_OPERATION_IDS = Object.freeze([
   "booking.list",
   "booking.read",
   "booking.create",
+  "booking.confirmHold",
   "booking.approve",
   "booking.reject",
   "booking.assign",
@@ -551,6 +552,7 @@ const REQUIRED_IDEMPOTENCY_OPERATION_IDS = Object.freeze([
   "serviceOffering.create",
   "occurrence.create",
   "booking.create",
+  "booking.confirmHold",
   "booking.approve",
   "booking.reject",
   "booking.reschedule",
@@ -853,6 +855,10 @@ const bookingCreate = authorization(alternative(
   "reserbase.booking.create",
   { kind: "OWNERSHIP", relation: "REQUEST_PRINCIPAL" },
 ));
+const bookingConfirmHold = authorization(alternative(
+  "reserbase.booking.create",
+  { kind: "OWNERSHIP", relation: "BOOKING_CREATOR_OR_PARTICIPANT" },
+));
 const bookingApprove = authorization(alternative(
   "reserbase.booking.approve",
   {
@@ -898,10 +904,6 @@ const bookingSeriesRead = authorization(
   ),
   alternative(
     "reserbase.booking-series.manage",
-    { kind: "SCOPE", roles: MANAGER_ROLES, target: "EVERY_AFFECTED_SCOPE" },
-  ),
-  alternative(
-    "reserbase.booking-series.manage",
     {
       kind: "RESOURCE",
       roles: RESOURCE_MANAGER_ROLES,
@@ -922,7 +924,7 @@ const bookingSeriesCreate = authorization(
     "reserbase.booking-series.manage",
     {
       kind: "RESOURCE",
-      roles: RESOURCE_MANAGER_ROLES,
+      roles: ["EMPLOYEE"],
       target: "EVERY_AFFECTED_RESOURCE",
     },
   ),
@@ -931,10 +933,6 @@ const bookingSeriesManage = authorization(
   alternative(
     "reserbase.booking-series.create",
     { kind: "OWNERSHIP", relation: "BOOKING_SERIES_OWNER" },
-  ),
-  alternative(
-    "reserbase.booking-series.manage",
-    { kind: "SCOPE", roles: MANAGER_ROLES, target: "EVERY_AFFECTED_SCOPE" },
   ),
   alternative(
     "reserbase.booking-series.manage",
@@ -959,23 +957,20 @@ const waitlistLeave = authorization(alternative(
 ));
 const waitlistManage = authorization(alternative(
   "reserbase.waitlist.manage",
-  { kind: "ORGANIZATION", roles: MANAGER_ROLES },
+  { kind: "SCOPE", roles: MANAGER_ROLES, target: "TARGET_SCOPE" },
 ));
-const waitlistPromote = authorization(alternative(
-  "reserbase.waitlist.manage",
-  { kind: "ORGANIZATION", roles: MANAGER_ROLES },
-));
+const waitlistPromote = waitlistManage;
 const paymentCreate = authorization(alternative(
   "reserbase.payment.create",
   { kind: "ORGANIZATION", roles: ALL_ORGANIZATION_ROLES },
 ));
 const paymentManage = authorization(alternative(
   "reserbase.payment.manage",
-  { kind: "ORGANIZATION", roles: MANAGER_ROLES },
+  { kind: "SCOPE", roles: MANAGER_ROLES, target: "TARGET_SCOPE" },
 ));
 const refundManage = authorization(alternative(
   "reserbase.refund.manage",
-  { kind: "ORGANIZATION", roles: MANAGER_ROLES },
+  { kind: "SCOPE", roles: MANAGER_ROLES, target: "TARGET_SCOPE" },
 ));
 const notificationRead = authorization(alternative(
   "reserbase.notification.read",
@@ -1151,6 +1146,7 @@ const CORE_OPERATION_ERROR_CODES = {
     ...OCCURRENCE_RESERVATION_ERROR,
     "OCCURRENCE_INTERVAL_CONFLICT",
   ],
+  "booking.confirmHold": [...TENANT_TARGET_MUTATION_ERRORS, "BOOKING_HOLD_CONFIRMATION_CONFLICT", "INVENTORY_CONTENTION"],
   "booking.approve": [
     ...TENANT_TARGET_MUTATION_ERRORS,
     "SCHEDULE_NOT_AVAILABLE",
@@ -1490,10 +1486,7 @@ const CORE_OPERATION_DEFINITIONS = [
     authorization: catalogManage, mutation: true, success: "EMPTY",
   }),
   defineCoreOperation("serviceOffering.list", {
-    authorization: authorization(alternative(
-      "reserbase.catalog.read",
-      { kind: "ORGANIZATION", roles: ALL_ORGANIZATION_ROLES },
-    )),
+    authorization: catalogRead,
     anonymous: true,
   }),
   defineCoreOperation("serviceOffering.read", {
@@ -1555,6 +1548,7 @@ const CORE_OPERATION_DEFINITIONS = [
     mutation: true,
     success: "CREATED",
   }),
+  defineCoreOperation("booking.confirmHold", { authorization: bookingConfirmHold, mutation: true }),
   defineCoreOperation("booking.approve", {
     authorization: bookingApprove, mutation: true,
   }),

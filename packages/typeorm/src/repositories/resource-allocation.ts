@@ -1,16 +1,14 @@
 import {
-  calculateScheduleAvailability,
-  createSchedule,
   createInventoryAllocationInputs,
   createInventoryGuardKeys,
   createOfferingAssignmentPolicy,
   createResourceRequirement,
+  createSchedule,
+  findScheduleAvailabilitySlot,
   inventoryCapacityConflict,
-  localDateTimeForInstant,
   maximumInventoryGuardKeysPerRequest,
   planResourceAllocations,
   resourceAssignmentConflict,
-  schedulePermitsDuration,
   type AvailabilitySlot,
   type AssignmentPolicy,
   type BookingStatus,
@@ -159,42 +157,6 @@ function storedSchedule(
   });
 }
 
-function scheduleAvailabilitySlot(
-  schedule: Schedule,
-  visibleStartInstant: string,
-  visibleEndInstant: string,
-  databaseTime: Date,
-  slotsByDay: Map<string, ReadonlyMap<string, AvailabilitySlot>>,
-  scheduleKey: string,
-): AvailabilitySlot | null {
-  const visibleStart = new Date(visibleStartInstant).getTime();
-  const visibleEnd = new Date(visibleEndInstant).getTime();
-  const durationMinutes = (visibleEnd - visibleStart) / 60_000;
-  if (
-    !Number.isSafeInteger(durationMinutes)
-    || !schedulePermitsDuration(schedule, durationMinutes)
-  ) {
-    return null;
-  }
-  const startLocalDate = localDateTimeForInstant({
-    instant: visibleStartInstant,
-    timeZone: schedule.timeZone,
-  }).localDate;
-  const key = `${scheduleKey}\u0000${startLocalDate}\u0000${durationMinutes}`;
-  let slots = slotsByDay.get(key);
-  if (slots === undefined) {
-    slots = new Map<string, AvailabilitySlot>(calculateScheduleAvailability({
-      schedule,
-      startLocalDate,
-      endLocalDate: startLocalDate,
-      durationMinutes,
-      nowInstant: databaseTime.toISOString(),
-    }).map((slot) => [slot.startInstant, slot]));
-    slotsByDay.set(key, slots);
-  }
-  return slots.get(visibleStartInstant) ?? null;
-}
-
 type EffectiveAllocationRange = Pick<AvailabilitySlot, "allocationStartInstant" | "allocationEndInstant">;
 
 type ScheduleEvaluation = Readonly<{
@@ -228,7 +190,7 @@ function createScheduleEvaluation(
     ]),
   );
   const slots = new Map<string, AvailabilitySlot | null>();
-  const slotsByDay = new Map<string, ReadonlyMap<string, AvailabilitySlot>>();
+  const nowInstant = databaseTime.toISOString();
   return Object.freeze({
     scheduleFor(ownerId: string) {
       return schedules.get(ownerId);
@@ -249,14 +211,12 @@ function createScheduleEvaluation(
           key,
           schedule === undefined
             ? null
-            : scheduleAvailabilitySlot(
+            : findScheduleAvailabilitySlot({
                 schedule,
-                visibleStartInstant,
-                visibleEndInstant,
-                databaseTime,
-                slotsByDay,
-                scheduleFacts.get(ownerId) ?? ownerId,
-              ),
+                startInstant: visibleStartInstant,
+                endInstant: visibleEndInstant,
+                nowInstant,
+              }),
         );
       }
       return slots.get(key) ?? null;
@@ -528,6 +488,7 @@ function configuredGuardKeys(
   templates: readonly InventoryAllocationInput[],
   scheduleEvaluation: ScheduleEvaluation,
   selectConcrete = false,
+  deriveResourceTimeZones = false,
 ): readonly InventoryGuardKey[] {
   if (
     configuration === null
@@ -572,7 +533,7 @@ function configuredGuardKeys(
           }
           continue;
         }
-        if (template.timeZone !== schedule.timeZone) {
+        if (!deriveResourceTimeZones && template.timeZone !== schedule.timeZone) {
           throw new TypeError(
             "Inventory allocation timezone must match the resource schedule timezone.",
           );
@@ -622,7 +583,7 @@ function configuredGuardKeys(
         continue;
       }
       for (const template of requirementTemplates) {
-        if (template.timeZone !== schedule.timeZone) {
+        if (!deriveResourceTimeZones && template.timeZone !== schedule.timeZone) {
           mismatchedTimezone = true;
           continue;
         }
@@ -675,12 +636,10 @@ function configuredGuardKeys(
       }
       return false;
     }
-    if (!canAssignAllSlots(0)) {
-      if (mismatchedTimezone) {
-        throw new TypeError(
-          "Inventory allocation timezone must match the resource schedule timezone.",
-        );
-      }
+    if (mismatchedTimezone && !canAssignAllSlots(0)) {
+      throw new TypeError(
+        "Inventory allocation timezone must match the resource schedule timezone.",
+      );
     }
   }
   return inventoryGuardKeyUnion(organizationId, guardAllocations);
@@ -804,6 +763,7 @@ export async function preflightConfiguredResourceAllocations(
   visibleEndInstant: string,
   visibleTimeZone: string,
   exactVisibleRange = false,
+  deriveResourceTimeZones = false,
 ): Promise<ConfiguredAllocationPreflight> {
   const manager = "manager" in source ? source.manager : source;
   const configuration = await lockedConfiguration(
@@ -849,6 +809,8 @@ export async function preflightConfiguredResourceAllocations(
     scopeNodeId,
     templates,
     scheduleEvaluation,
+    false,
+    deriveResourceTimeZones,
   );
   return Object.freeze({
     baseFingerprint,
@@ -869,8 +831,12 @@ async function allocationCandidates(
   scheduleEvaluation: ScheduleEvaluation,
   prepareCapacity: () => Promise<void>,
   readCapacity: AllocationCapacityReader,
-  priorProposedAllocations: readonly InventoryAllocationInput[] = [],
+  options: Readonly<{
+    deriveResourceTimeZones?: boolean;
+    priorProposedAllocations?: readonly InventoryAllocationInput[];
+  }> = {},
 ): Promise<readonly ResourceAllocationCandidate[]> {
+  const priorProposedAllocations = options.priorProposedAllocations ?? [];
   const targetPoolIds = new Set(requirements.flatMap((requirement) => (
     requirement.targetKind === "RESOURCE_POOL" ? [requirement.targetId] : []
   )));
@@ -962,7 +928,7 @@ async function allocationCandidates(
         ) {
           continue;
         }
-        if (template.timeZone !== schedule.timeZone) {
+        if (!options.deriveResourceTimeZones && template.timeZone !== schedule.timeZone) {
           continue;
         }
         const slot = scheduleEvaluation.slotFor(
@@ -1160,7 +1126,6 @@ export async function filterConfiguredAvailability(
   scopeNodeId: string,
   slots: readonly AvailabilitySlot[],
   databaseTime: Date,
-  bookingTimeZoneForSlot?: (slot: AvailabilitySlot) => string,
 ): Promise<readonly AvailabilitySlot[]> {
   if (slots.length === 0) {
     return slots;
@@ -1218,9 +1183,6 @@ export async function filterConfiguredAvailability(
     assignsConcrete ? "RESOURCE" : "RESOURCE_POOL",
     assignsConcrete ? resourceIds : deferredPoolIds,
   );
-  const bookingTimeZones = assignsConcrete
-    ? [...new Set(catalog.schedules.map(({ timeZone }) => timeZone))]
-    : ["UTC"];
   const requests: ResourceAllocationRequest[] = requirements.map((requirement, index) => ({
     resourceRequirementId: requirement.resourceRequirementId,
     bookingAllocationIds: Array.from(
@@ -1231,68 +1193,65 @@ export async function filterConfiguredAvailability(
   }));
   const available: AvailabilitySlot[] = [];
   for (const slot of slots) {
-    const bookingTimeZone = bookingTimeZoneForSlot?.(slot);
-    for (const timeZone of bookingTimeZone === undefined ? bookingTimeZones : [bookingTimeZone]) {
-      const templates = requests.flatMap((request, index) => {
-        const requirement = requirements[index]!;
-        return request.bookingAllocationIds.map((bookingAllocationId): InventoryAllocationInput => ({
-          bookingAllocationId,
-          resourceRequirementId: requirement.resourceRequirementId,
-          targetKind: requirement.targetKind,
-          targetId: requirement.targetId,
-          quantity: requirement.capacityUnitsPerResource,
-          allocationStartInstant: slot.startInstant,
-          allocationEndInstant: slot.endInstant,
-          timeZone,
-        }));
-      });
-      const candidates = assignsConcrete
-        ? await allocationCandidates(
-            organizationId,
-            scopeNodeId,
-            catalog,
-            requirements,
-            requests,
-            templates,
-            scheduleEvaluation,
-            async () => {},
-            async (target) => availabilityIntervals(committed, target),
-          )
-        : [];
-      try {
-        const plan = planResourceAllocations({
+    const templates = requests.flatMap((request, index) => {
+      const requirement = requirements[index]!;
+      return request.bookingAllocationIds.map((bookingAllocationId): InventoryAllocationInput => ({
+        bookingAllocationId,
+        resourceRequirementId: requirement.resourceRequirementId,
+        targetKind: requirement.targetKind,
+        targetId: requirement.targetId,
+        quantity: requirement.capacityUnitsPerResource,
+        allocationStartInstant: slot.startInstant,
+        allocationEndInstant: slot.endInstant,
+        timeZone: slot.displayTimeZone,
+      }));
+    });
+    const candidates = assignsConcrete
+      ? await allocationCandidates(
           organizationId,
-          serviceOfferingId,
           scopeNodeId,
-          assignmentPolicy,
+          catalog,
           requirements,
-          candidates,
           requests,
-        });
-        if (!assignsConcrete && plan.allocations.some((allocation) => {
-          const start = Date.parse(slot.startInstant);
-          const end = Date.parse(slot.endInstant);
-          const key = availabilityCapacityKey(allocation.targetId, allocation.resourceRequirementId);
-          const intervals = committed.get(key) ?? [];
-          return !fitsCapacity(
-            allocation.quantity,
-            [{ start, end, quantity: allocation.quantity }],
-            intervals.filter((interval) => interval.start < end && interval.end > start),
-          );
-        })) {
-          continue;
-        }
-        available.push(slot);
-        break;
-      } catch (error) {
-        if (
-          typeof error !== "object"
-          || error === null
-          || !("code" in error)
-          || error.code !== "RESOURCE_ASSIGNMENT_CONFLICT"
-        ) {
-          throw error;
-        }
+          templates,
+          scheduleEvaluation,
+          async () => {},
+          async (target) => availabilityIntervals(committed, target),
+          { deriveResourceTimeZones: true },
+        )
+      : [];
+    try {
+      const plan = planResourceAllocations({
+        organizationId,
+        serviceOfferingId,
+        scopeNodeId,
+        assignmentPolicy,
+        requirements,
+        candidates,
+        requests,
+      });
+      if (!assignsConcrete && plan.allocations.some((allocation) => {
+        const start = Date.parse(slot.startInstant);
+        const end = Date.parse(slot.endInstant);
+        const key = availabilityCapacityKey(allocation.targetId, allocation.resourceRequirementId);
+        const intervals = committed.get(key) ?? [];
+        return !fitsCapacity(
+          allocation.quantity,
+          [{ start, end, quantity: allocation.quantity }],
+          intervals.filter((interval) => interval.start < end && interval.end > start),
+        );
+      })) {
+        continue;
+      }
+      available.push(slot);
+    } catch (error) {
+      if (
+        typeof error !== "object"
+        || error === null
+        || !("code" in error)
+        || error.code !== "RESOURCE_ASSIGNMENT_CONFLICT"
+      ) {
+        throw error;
       }
     }
   }
@@ -1312,6 +1271,7 @@ export async function planConfiguredResourceAllocations(
   databaseTime: Date,
   preflight: ConfiguredAllocationPreflight,
   options: Readonly<{
+    deriveResourceTimeZones?: boolean;
     partySize?: number;
     priorProposedAllocations?: readonly InventoryAllocationInput[];
   }> = {},
@@ -1373,6 +1333,8 @@ export async function planConfiguredResourceAllocations(
     scopeNodeId,
     templates,
     scheduleEvaluation,
+    false,
+    options.deriveResourceTimeZones,
   );
   if (
     allocationSnapshotFingerprint(baseFingerprint, guardKeys)
@@ -1402,7 +1364,7 @@ export async function planConfiguredResourceAllocations(
         scheduleEvaluation,
         () => ensureAndLockGuardKeys(manager, preflight.guardKeys),
         (target) => committedIntervals(manager, organizationId, target, databaseTime),
-        priorProposedAllocations,
+        { deriveResourceTimeZones: options.deriveResourceTimeZones, priorProposedAllocations },
       )
     : Object.freeze([]);
   let proposal;
@@ -1444,7 +1406,10 @@ export async function planConfiguredResourceAllocations(
       }
       if (allocation.targetKind === "RESOURCE") {
         const schedule = scheduleEvaluation.scheduleFor(allocation.targetId);
-        if (schedule === undefined || template.timeZone !== schedule.timeZone) {
+        if (
+          schedule === undefined
+          || (!options.deriveResourceTimeZones && template.timeZone !== schedule.timeZone)
+        ) {
           throw inventoryCapacityConflict();
         }
         const slot = scheduleEvaluation.slotFor(
@@ -1491,6 +1456,7 @@ export async function planConfiguredTransitionResourceAllocations(
   databaseTime: Date,
   options: Readonly<{
     allowOperationalSelection: boolean;
+    deriveResourceTimeZones?: boolean;
     excludedBookingIds?: readonly string[];
     partySize?: number;
     phase: "CREATE" | "CONCRETE";
@@ -1559,6 +1525,7 @@ export async function planConfiguredTransitionResourceAllocations(
     templates,
     scheduleEvaluation,
     selectsConcrete,
+    options.deriveResourceTimeZones,
   );
   const requirements = requirementsForParty(configuration.requirements, options.partySize ?? 1);
   const requests = allocationRequests(requirements, templates);
@@ -1595,7 +1562,7 @@ export async function planConfiguredTransitionResourceAllocations(
           databaseTime,
           options.excludedBookingIds,
         ),
-        options.priorProposedAllocations,
+        options,
       )
     : Object.freeze([]);
   let proposal;
@@ -1643,7 +1610,7 @@ export async function planConfiguredTransitionResourceAllocations(
         );
         if (
           resourceSchedule === undefined
-          || template.timeZone !== resourceSchedule.timeZone
+          || (!options.deriveResourceTimeZones && template.timeZone !== resourceSchedule.timeZone)
         ) {
           throw inventoryCapacityConflict();
         }

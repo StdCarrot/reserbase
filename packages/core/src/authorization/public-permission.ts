@@ -282,6 +282,15 @@ export function createPublicPermission(input: string): PublicPermission {
   });
 }
 
+export function isPublicPermissionId(input: string): input is PublicPermissionId {
+  try {
+    createPermissionIdForRegistry(input);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function createPublicPermissionSet(
   groups: readonly (readonly string[])[],
 ): readonly PublicPermission[] {

@@ -7,23 +7,36 @@ import {
   type BookingAvailabilitySlot,
   type ReserbaseClientConfig,
 } from "@reserbase/sdk";
-import { useRef, useState } from "react";
+import {
+  createBrowserSessionObserver, customerBrowserFetch, customerRequestHeaders, submitCustomerIntent,
+} from "@reserbase/example-shared/browser-session";
+import { useRef, useState, useSyncExternalStore } from "react";
 
 import { admissionProducts, museumOrganizationId } from "./admission.js";
 
-function clientConfig(): ReserbaseClientConfig {
-  const csrf = document.cookie.split("; ").find((cookie) => (
-    cookie.startsWith("__Host-reserbase.csrf=")
-  ))?.slice("__Host-reserbase.csrf=".length);
+const API_PATH = "/api/reserbase/v1";
+
+function clientConfig(sessionGeneration: string): ReserbaseClientConfig {
   return {
-    baseUrl: window.location.origin + "/api/reserbase/v1",
-    headers: csrf === undefined ? {} : { "x-csrf-token": decodeURIComponent(csrf) },
+    baseUrl: window.location.origin + API_PATH,
+    credentials: "same-origin",
+    headers: customerRequestHeaders(sessionGeneration),
+    fetch: customerBrowserFetch,
   };
 }
 
-type CreatedAdmission = Readonly<{ bookingId: string; status: string }>;
-
 export function MuseumBrowserApp() {
+  const [observer] = useState(() => createBrowserSessionObserver(API_PATH));
+  const { generation, checking } = useSyncExternalStore(observer.subscribe, observer.getSnapshot, observer.getServerSnapshot);
+  return <>
+    {checking && <main aria-busy="true"><h1>Museum admission host</h1><p role="status">Checking session</p></main>}
+    {generation !== undefined && <div hidden={checking}>
+      <MuseumBookingView key={generation} sessionGeneration={generation} />
+    </div>}
+  </>;
+}
+
+function MuseumBookingView({ sessionGeneration }: { readonly sessionGeneration: string }) {
   const [serviceOfferingId, setServiceOfferingId] = useState<string>(admissionProducts[0].id);
   const dateInput = useRef<HTMLInputElement>(null);
   const availabilityGeneration = useRef(0);
@@ -32,7 +45,7 @@ export function MuseumBrowserApp() {
   const [selection, setSelection] = useState(0);
   const partyInput = useRef<HTMLInputElement>(null);
   const newPartyInput = useRef<HTMLInputElement>(null);
-  const [booking, setBooking] = useState<CreatedAdmission>();
+  const [bookingId, setBookingId] = useState<string>();
   const [newPartySize, setNewPartySize] = useState(1);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
@@ -63,7 +76,7 @@ export function MuseumBrowserApp() {
       setStatus("Choose a visit date");
       return;
     }
-    const found = await createReserbaseBookingClient(clientConfig()).availabilityRead({
+    const found = await createReserbaseBookingClient(clientConfig(sessionGeneration)).availabilityRead({
       organizationId: museumOrganizationId,
       query: {
         serviceOfferingId,
@@ -85,12 +98,8 @@ export function MuseumBrowserApp() {
       setStatus("Enter a valid party size");
       return;
     }
-    const intent = JSON.stringify([serviceOfferingId, slot.occurrenceId, slot.startInstant, slot.endInstant, partySize]);
-    const idempotencyKey = bookingAttempts.current.get(intent) ?? crypto.randomUUID();
-    bookingAttempts.current.set(intent, idempotencyKey);
-    const reserved = await createReserbaseBookingClient(clientConfig()).bookingCreate({
+    const input = {
       organizationId: museumOrganizationId,
-      idempotencyKey,
       body: {
         serviceOfferingId,
         requestedTime: slot.occurrenceId === undefined
@@ -105,26 +114,38 @@ export function MuseumBrowserApp() {
         participantIds: [],
         resourceSelections: [],
       },
-    }) as CreatedAdmission;
-    bookingAttempts.current.delete(intent);
-    setBooking(reserved);
+    };
+    const reserved = await submitCustomerIntent(bookingAttempts.current, ["reserve", input], async (idempotencyKey) => {
+      const receipt = await createReserbaseBookingClient(clientConfig(sessionGeneration)).bookingCreate({
+        ...input, idempotencyKey,
+      });
+      if (typeof receipt !== "object" || receipt === null
+        || !("bookingId" in receipt) || typeof receipt.bookingId !== "string"
+        || !("status" in receipt) || typeof receipt.status !== "string") {
+        throw new TypeError("The admission receipt is invalid.");
+      }
+      return { bookingId: receipt.bookingId, status: receipt.status };
+    });
+    setBookingId(reserved.bookingId);
     setNewPartySize(partySize);
     setStatus(reserved.status);
   }
 
   async function changeParty() {
-    if (booking === undefined) return;
+    if (bookingId === undefined) return;
     const partySize = newPartyInput.current?.valueAsNumber;
     if (partySize === undefined || !Number.isSafeInteger(partySize) || !newPartyInput.current?.validity.valid) {
       setStatus("Enter a valid party size");
       return;
     }
-    await createReserbaseClient(clientConfig()).bookingChangePartySize({
+    const input = {
       organizationId: museumOrganizationId,
-      idempotencyKey: crypto.randomUUID(),
-      path: { bookingId: booking.bookingId },
+      path: { bookingId },
       body: { partySize, resourceSelections: [] },
-    });
+    };
+    await submitCustomerIntent(bookingAttempts.current, ["party-size", input], (idempotencyKey) => (
+      createReserbaseClient(clientConfig(sessionGeneration)).bookingChangePartySize({ ...input, idempotencyKey })
+    ));
     setStatus("Party size updated to " + partySize);
   }
 
@@ -177,9 +198,9 @@ export function MuseumBrowserApp() {
         </>}
       </section>
       <p role="status" aria-live="polite">{status}</p>
-      {booking === undefined ? null : <section key={booking.bookingId} aria-label="Change admission" data-booking-id={booking.bookingId}>
+      {bookingId === undefined ? null : <section key={bookingId} aria-label="Change admission" data-booking-id={bookingId}>
         <h2>Reservation</h2>
-        <p>{booking.bookingId}</p>
+        <p>{bookingId}</p>
         <p>
           <label>
             New party size{" "}

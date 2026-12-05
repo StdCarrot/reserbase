@@ -83,7 +83,7 @@ export async function readFixedOccurrenceAvailability(
       .createQueryBuilder("booking")
       .select("booking.occurrenceId", "occurrenceId")
       .distinct()
-      .where({ organizationId, serviceOfferingId, scopeNodeId, status: "HOLD" })
+      .where({ organizationId, status: "HOLD" })
       .andWhere("booking.holdExpiresAt <= :databaseTime", { databaseTime })
       .andWhere("booking.occurrenceId IN (:...occurrenceIds)", {
         occurrenceIds: fullOccurrenceIds.slice(start, start + 100),
@@ -92,7 +92,6 @@ export async function readFixedOccurrenceAvailability(
     for (const { occurrenceId } of holds) expiredHolds.add(occurrenceId);
   }
   const slots: AvailabilitySlot[] = [];
-  const timeZonesBySlot = new Map<AvailabilitySlot, TimeZone>();
   for (const occurrence of occurrences) {
     const start = occurrence.startAt.getTime();
     const end = occurrence.endAt.getTime();
@@ -121,7 +120,6 @@ export async function readFixedOccurrenceAvailability(
       displayTimeZone,
     });
     slots.push(slot);
-    timeZonesBySlot.set(slot, timeZone);
   }
   return filterConfiguredAvailability(
     manager,
@@ -130,6 +128,5 @@ export async function readFixedOccurrenceAvailability(
     scopeNodeId,
     Object.freeze(slots),
     databaseTime,
-    (slot) => timeZonesBySlot.get(slot)!,
   );
 }

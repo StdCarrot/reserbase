@@ -334,6 +334,7 @@ describe("authentication interaction routes", () => {
       authenticatedPrincipalId: "principal-1",
       interactiveSession: { sessionId: "session-1", source: "PASSWORD" },
       password: "replacement-password",
+      requestId: expect.stringMatching(/^[a-f0-9-]{36}$/u),
     });
     expect(reset?.status).toBe(303);
     expect(reset?.headers.get("set-cookie")).toContain(
@@ -386,6 +387,7 @@ describe("authentication interaction routes", () => {
       authenticatedPrincipalId: "principal-1",
       interactiveSession: { sessionId: "recovery-session-1", source: "RECOVERY" },
       password: "replacement-password",
+      requestId: expect.stringMatching(/^[a-f0-9-]{36}$/u),
     });
   });
 

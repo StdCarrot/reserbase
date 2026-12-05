@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   createWebhookFailureMetadata,
   findWebhookFailureMetadata,
+  normalizeWebhookResponseContentType,
   requireCreatedWebhookFailureMetadata,
   WebhookDeliveryFailureError,
   type OutboxClaimedRecord,
@@ -16,6 +17,11 @@ import {
   type WebhookSubscriptionStore,
 } from "@reserbase/core";
 
+import {
+  dispatchDestinationBatches,
+  withDestinationDeadline,
+  type DeliveryHandlerOptions,
+} from "../delivery-batches.js";
 import type { WebhookNetworkPolicy } from "./network-policy.js";
 import { createWebhookSignatureHeader } from "./signature.js";
 import { WEBHOOK_PUBLIC_EVENT_TYPES } from "./webhook-subscription.js";
@@ -57,7 +63,7 @@ export interface WebhookHandlerResult {
 export interface WebhookHandler {
   handle(
     event: OutboxClaimedRecord,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: DeliveryHandlerOptions,
   ): Promise<WebhookHandlerResult>;
 }
 
@@ -104,14 +110,6 @@ function responseMetadata(value: WebhookHttpResponse): WebhookResponseMetadata {
     || !Number.isInteger(value.status)
     || value.status < 100
     || value.status > 599
-    || (
-      value.contentType !== null
-      && (
-        typeof value.contentType !== "string"
-        || value.contentType.length > 255
-        || /[\r\n]/u.test(value.contentType)
-      )
-    )
     || !Number.isSafeInteger(value.bodyBytes)
     || value.bodyBytes < 0
     || !Number.isSafeInteger(value.durationMilliseconds)
@@ -122,7 +120,7 @@ function responseMetadata(value: WebhookHttpResponse): WebhookResponseMetadata {
   }
   return Object.freeze({
     responseStatus: value.status,
-    responseContentType: value.contentType,
+    responseContentType: normalizeWebhookResponseContentType(value.contentType),
     responseBytes: value.bodyBytes,
     durationMilliseconds: value.durationMilliseconds,
   });
@@ -209,13 +207,17 @@ async function* activeSubscriptions(
   store: WebhookSubscriptionStore,
   input: Parameters<WebhookSubscriptionStore["findActiveForEvent"]>[0],
   signal?: AbortSignal,
+  unattemptedEventId?: string,
 ) {
   let afterSubscriptionId: string | undefined;
   do {
     throwIfWebhookAborted(signal);
-    const page = store.findActiveForEventPage === undefined
-      ? { items: await store.findActiveForEvent(input), nextAfterSubscriptionId: null }
-      : await store.findActiveForEventPage({ ...input, afterSubscriptionId });
+    const selection = { ...input, afterSubscriptionId };
+    const page = unattemptedEventId !== undefined && store.findUnattemptedForEventPage !== undefined
+      ? await store.findUnattemptedForEventPage({ ...selection, eventId: unattemptedEventId })
+      : store.findActiveForEventPage === undefined
+        ? { items: await store.findActiveForEvent(input), nextAfterSubscriptionId: null }
+        : await store.findActiveForEventPage(selection);
     if (!Array.isArray(page.items) || page.items.length > 100) {
       throw new TypeError("Webhook subscription store returned an invalid selection.");
     }
@@ -223,7 +225,7 @@ async function* activeSubscriptions(
       page.nextAfterSubscriptionId === afterSubscriptionId
       || page.nextAfterSubscriptionId !== page.items.at(-1)?.subscriptionId
     )) throw new TypeError("Webhook subscription store returned an invalid cursor.");
-    yield* page.items;
+    yield page.items;
     afterSubscriptionId = page.nextAfterSubscriptionId ?? undefined;
   } while (afterSubscriptionId !== undefined);
 }
@@ -241,7 +243,7 @@ export function createWebhookHandler(config: Readonly<{
   return Object.freeze<WebhookHandler>({
     async handle(
       event: OutboxClaimedRecord,
-      options?: Readonly<{ signal?: AbortSignal }>,
+      options?: DeliveryHandlerOptions,
     ) {
       if (typeof event !== "object" || event === null) {
         throw new TypeError("Webhook outbox event is invalid.");
@@ -264,18 +266,18 @@ export function createWebhookHandler(config: Readonly<{
         event.jobId !== "delivery.booking-domain-event"
         || event.scope.kind !== "ORGANIZATION"
       ) throw new TypeError("Webhook event requires a trusted organization scope.");
-      const subscriptions = activeSubscriptions(config.subscriptions, {
+      const selection = {
         organizationId: event.scope.organizationId,
         eventType: event.eventType,
         ...(testSubscriptionId === null
           ? {}
           : { subscriptionId: testSubscriptionId }),
-      }, options?.signal);
+      };
       let planned = 0;
       let delivered = 0;
       let skipped = 0;
       let failed: WebhookFailureMetadata | undefined;
-      for await (const subscription of subscriptions) {
+      const deliver = async (subscription: WebhookSubscription, deadlineAt?: number) => {
         planned += 1;
         throwIfWebhookAborted(options?.signal);
         if (
@@ -314,19 +316,39 @@ export function createWebhookHandler(config: Readonly<{
         ) throw new TypeError("Webhook delivery store crossed its event boundary.");
         if (prepared.state === "DELIVERED") {
           skipped += 1;
-          continue;
+          return;
         }
         const previousFailure = findWebhookFailureMetadata(prepared.failureCode);
-        if (event.cycleAttemptCount > 1 && previousFailure?.classification === "PERMANENT") {
+        if (
+          event.cycleAttemptCount > 1
+          && previousFailure?.classification === "PERMANENT"
+          && prepared.endpointUrl === subscription.endpointUrl
+        ) {
           failed ??= previousFailure;
           skipped += 1;
-          continue;
+          return;
         }
-        const begun = await config.deliveries.beginAttempt(identity(prepared));
-        if (begun.state === "DELIVERED") {
+        const admitted = config.deliveries.beginActiveAttempt === undefined
+          ? {
+            delivery: await config.deliveries.beginAttempt(identity(prepared)),
+            subscription,
+          }
+          : await config.deliveries.beginActiveAttempt(identity(prepared));
+        if (admitted === null || admitted.delivery.state === "DELIVERED") {
           skipped += 1;
-          continue;
+          return;
         }
+        const { delivery: begun, subscription: activeSubscription } = admitted;
+        if (
+          begun.deliveryId !== prepared.deliveryId
+          || begun.organizationId !== subscription.organizationId
+          || begun.subscriptionId !== subscription.subscriptionId
+          || begun.eventId !== event.eventId
+          || activeSubscription.organizationId !== subscription.organizationId
+          || activeSubscription.subscriptionId !== subscription.subscriptionId
+          || activeSubscription.state !== "ACTIVE"
+          || (testSubscriptionId === null && !activeSubscription.eventTypes.includes(event.eventType))
+        ) throw new TypeError("Webhook delivery attempt crossed its subscription boundary.");
         const deliveryIdentity = identity(begun);
         let response: WebhookResponseMetadata | undefined;
         try {
@@ -335,41 +357,50 @@ export function createWebhookHandler(config: Readonly<{
           if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
             throw new TypeError("Webhook clock returned an invalid time.");
           }
-          const resolved = await config.networkPolicy.resolve(
-            begun.endpointUrl,
-            { signal: options?.signal },
-          );
-          const secrets = await signingSecrets(
-            config.secrets,
-            subscription,
-            now,
+          response = await withDestinationDeadline(
+            deadlineAt,
             options?.signal,
-          );
-          const body = exactBody(event, begun.attemptCount);
-          const timestamp = String(Math.floor(now.getTime() / 1_000));
-          response = responseMetadata(await config.http.post(Object.freeze({
-            url: resolved.url,
-            hostname: resolved.hostname,
-            address: resolved.address,
-            family: resolved.family,
-            port: resolved.port,
-            method: "POST" as const,
-            followRedirects: false as const,
-            headers: Object.freeze({
-              "content-type": "application/json",
-              "reserbase-webhook-id": event.eventId,
-              "reserbase-webhook-type": event.eventType,
-              "reserbase-webhook-timestamp": timestamp,
-              "reserbase-webhook-attempt": String(begun.attemptCount),
-              "reserbase-webhook-signature": createWebhookSignatureHeader({
-                timestamp,
+            (aborted) => asError(createWebhookFailureMetadata(aborted ? "WEBHOOK_ABORTED" : "WEBHOOK_TIMEOUT")),
+            async (signal) => {
+              const resolved = await config.networkPolicy.resolve(
+                activeSubscription.endpointUrl,
+                { signal },
+              );
+              throwIfWebhookAborted(signal);
+              const secrets = await signingSecrets(
+                config.secrets,
+                activeSubscription,
+                now,
+                signal,
+              );
+              throwIfWebhookAborted(signal);
+              const body = exactBody(event, begun.attemptCount);
+              const timestamp = String(Math.floor(now.getTime() / 1_000));
+              return responseMetadata(await config.http.post(Object.freeze({
+                url: resolved.url,
+                hostname: resolved.hostname,
+                address: resolved.address,
+                family: resolved.family,
+                port: resolved.port,
+                method: "POST" as const,
+                followRedirects: false as const,
+                headers: Object.freeze({
+                  "content-type": "application/json",
+                  "reserbase-webhook-id": event.eventId,
+                  "reserbase-webhook-type": event.eventType,
+                  "reserbase-webhook-timestamp": timestamp,
+                  "reserbase-webhook-attempt": String(begun.attemptCount),
+                  "reserbase-webhook-signature": createWebhookSignatureHeader({
+                    timestamp,
+                    body,
+                    secrets,
+                  }),
+                }),
                 body,
-                secrets,
-              }),
-            }),
-            body,
-            ...(options?.signal === undefined ? {} : { signal: options.signal }),
-          })));
+                ...(signal === undefined ? {} : { signal }),
+              })));
+            },
+          );
           const rejected = responseFailure(response.responseStatus);
           if (rejected !== null) throw asError(rejected);
         } catch (error) {
@@ -377,7 +408,7 @@ export function createWebhookHandler(config: Readonly<{
           await config.deliveries.markFailed(deliveryIdentity, failure, response);
           if (failed === undefined || failure.classification === "TRANSIENT") failed = failure;
           if (failure.code === "WEBHOOK_ABORTED") throw asError(failure);
-          continue;
+          return;
         }
         const completed = await config.deliveries.markDelivered(
           deliveryIdentity,
@@ -387,7 +418,32 @@ export function createWebhookHandler(config: Readonly<{
           throw new TypeError("Webhook delivery store did not complete delivery.");
         }
         delivered += 1;
+      };
+      let selectionError: unknown;
+      let failedSelection = false;
+      const prioritizeUnattempted = event.cycleAttemptCount > 1
+        && config.subscriptions.findUnattemptedForEventPage !== undefined;
+      const seen = new Set<string>();
+      const passes = prioritizeUnattempted ? [event.eventId, undefined] : [undefined];
+      for (const unattemptedEventId of passes) {
+        for await (const page of activeSubscriptions(
+          config.subscriptions, selection, options?.signal, unattemptedEventId,
+        )) {
+          const current = page.filter(({ subscriptionId }) => {
+            if (seen.has(subscriptionId)) return false;
+            seen.add(subscriptionId);
+            return true;
+          });
+          try {
+            await dispatchDestinationBatches(current, options, deliver);
+          } catch (error) {
+            failedSelection = true;
+            selectionError ??= error;
+          }
+        }
       }
+      throwIfWebhookAborted(options?.signal);
+      if (failedSelection) throw selectionError;
       if (failed !== undefined) throw asError(failed);
       return Object.freeze({
         selected: true,

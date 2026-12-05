@@ -120,12 +120,44 @@ function jsonRequest(
 }
 
 describe("versioned REST API", () => {
+  test("enforces the admission quota before resolving authentication", async () => {
+    const coreInstance = core();
+    const resolveRequestContext = vi.fn(coreInstance.resolveRequestContext);
+    const instance = createReserbaseServer({
+      core: { ...coreInstance, resolveRequestContext },
+      dataSource: { isInitialized: true },
+      operations: operationRegistry(),
+      rateLimit: {
+        store: createMemoryRateLimitStore(),
+        admission: { limit: 1 },
+      },
+    });
+    const request = () => new Request("https://example.test/api/reserbase/v1/scopes");
+    expect((await instance.handle(request())).status).toBe(200);
+    const response = await instance.handle(request());
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBeTruthy();
+    expect(resolveRequestContext).toHaveBeenCalledTimes(1);
+  });
+
+  test("enforces the shared principal quota before reading another request body", async () => {
+    const instance = server({ limit: 1 });
+    const path = "/api/reserbase/v1/bookings";
+    const first = jsonRequest(path, {});
+    await instance.handle(first);
+    expect(first.bodyUsed).toBe(true);
+    const second = jsonRequest(path, {});
+    const response = await instance.handle(second);
+    expect(response.status).toBe(429);
+    expect(second.bodyUsed).toBe(false);
+  });
+
   test("maps the complete operation catalog to one unique authorized route", () => {
-    expect(CORE_ROUTES).toHaveLength(116);
+    expect(CORE_ROUTES).toHaveLength(117);
     expect(new Set(CORE_ROUTES.map(({ operationId }) => operationId)))
       .toEqual(new Set(CORE_OPERATION_IDS));
     expect(new Set(CORE_ROUTES.map(({ method, path }) => `${method} ${path}`)).size)
-      .toBe(116);
+      .toBe(117);
     expect(CORE_ROUTES.map(({ operationId }) => operationId))
       .toEqual(CORE_OPERATION_CATALOG.map(({ operationId }) => operationId));
     expect(CORE_ROUTES).toContainEqual(expect.objectContaining({
@@ -225,7 +257,6 @@ describe("versioned REST API", () => {
       context: expect.objectContaining({ organizationId: "organization-one" }),
       target: {
         resourceIds: ["room-one"],
-        visibleServiceOfferingId: "offering-one",
       },
       arguments: [expect.objectContaining({
         idempotencyKey: "booking-key",
@@ -450,7 +481,11 @@ describe("versioned REST API", () => {
       });
       expect(operations[candidate.operationId]).toHaveBeenCalledWith({
         context: expect.objectContaining({ organizationId: "organization-one" }),
-        target: {},
+        target: "paymentIntentId" in candidate.input
+          ? { recordScopeTarget: { kind: "PAYMENT_INTENT", id: candidate.input.paymentIntentId } }
+          : "refundIntentId" in candidate.input
+            ? { recordScopeTarget: { kind: "REFUND_INTENT", id: candidate.input.refundIntentId } }
+            : {},
         arguments: [candidate.input],
       });
     }
@@ -499,11 +534,30 @@ describe("versioned REST API", () => {
     });
     expect(operations["waitlist.promote"]).toHaveBeenCalledWith({
       context: expect.objectContaining({ organizationId: "organization-one" }),
-      target: { waitlistEntryId: "entry-one" },
+      target: { waitlistEntryId: "entry-one", recordScopeTarget: { kind: "WAITLIST_ENTRY", id: "entry-one" } },
       arguments: [{
         waitlistEntryId: "entry-one",
         idempotencyKey: "manual-promotion",
       }],
+    });
+  });
+
+  test("requires an idempotency key to confirm the identified hold", async () => {
+    const operations = operationRegistry(async () => createApplicationResult({
+      category: "VALUE", payload: { bookingId: "held-booking", status: "CONFIRMED" },
+    }));
+    const instance = server({ operations });
+    const path = "/api/reserbase/v1/bookings/held-booking/confirm-hold";
+    expect((await instance.handle(jsonRequest(path, {}))).status).toBe(400);
+    expect(operations["booking.confirmHold"]).not.toHaveBeenCalled();
+
+    const response = await instance.handle(jsonRequest(path, {}, { "idempotency-key": "confirm-hold" }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("idempotency-key")).toBe("confirm-hold");
+    expect(operations["booking.confirmHold"]).toHaveBeenCalledWith({
+      context: expect.objectContaining({ organizationId: "organization-one" }),
+      target: { bookingId: "held-booking" },
+      arguments: [{ bookingId: "held-booking", idempotencyKey: "confirm-hold" }],
     });
   });
 

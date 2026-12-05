@@ -12,6 +12,7 @@ import {
   createTypeOrmOutboxRepository,
   createTypeOrmTenancyRepositories,
   createTypeOrmWebhookRepository,
+  createTypeOrmWebhookSecretRetirementRepository,
 } from "../src/index.js";
 
 const openDataSources = new Set<DataSource>();
@@ -67,6 +68,77 @@ async function fixture(input: Readonly<{
 }
 
 describe("webhook repository", () => {
+  test("retires disabled webhook references durably after transient store failure", async () => {
+    const { dataSource, scope } = await fixture();
+    const repository = createTypeOrmWebhookRepository(dataSource);
+    await repository.create(scope, {
+      subscriptionId: "retired-hook",
+      endpointUrl: "https://hooks.example.test/events",
+      eventTypes: ["booking.created"],
+      currentSecret: { reference: "initial-reference", keyId: "store-key", version: 1 },
+    });
+    await repository.rotateSecret(scope, {
+      subscriptionId: "retired-hook",
+      secret: { reference: "rotated-reference", keyId: "store-key", version: 2 },
+      previousSecretValidUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    await repository.disable(scope, "retired-hook");
+
+    const removed: string[] = [];
+    let available = false;
+    const remove = async (input: Readonly<{ reference: string }>) => {
+      if (!available) throw new Error("External store unavailable");
+      removed.push(input.reference);
+    };
+    await expect(createTypeOrmWebhookSecretRetirementRepository(dataSource).run({
+      batchSize: 20, secrets: { remove },
+    })).resolves.toMatchObject({ affected: 0 });
+    expect(removed).toEqual([]);
+    await dataSource.getRepository("ReserbaseWebhookSecretRetirement").update(
+      { organizationId: "organization-a" },
+      { availableAt: new Date("2000-01-01T00:00:00.000Z") },
+    );
+    available = true;
+    await expect(createTypeOrmWebhookSecretRetirementRepository(dataSource).run({
+      batchSize: 20, secrets: { remove },
+    })).resolves.toMatchObject({ affected: 2 });
+    expect(removed.sort()).toEqual(["initial-reference", "rotated-reference"]);
+    await expect(repository.findById(scope, "retired-hook")).resolves.toMatchObject({
+      state: "DISABLED", currentSecret: { version: 2 }, previousSecret: null,
+    });
+  });
+
+  test("removes an expired webhook key while preserving the active reference", async () => {
+    const { dataSource, scope } = await fixture();
+    const repository = createTypeOrmWebhookRepository(dataSource);
+    await repository.create(scope, {
+      subscriptionId: "rotated-hook",
+      endpointUrl: "https://hooks.example.test/events",
+      eventTypes: ["booking.created"],
+      currentSecret: { reference: "overlap-reference", keyId: "store-key", version: 1 },
+    });
+    await repository.rotateSecret(scope, {
+      subscriptionId: "rotated-hook",
+      secret: { reference: "active-reference", keyId: "store-key", version: 2 },
+      previousSecretValidUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    const removed: string[] = [];
+    const run = () => createTypeOrmWebhookSecretRetirementRepository(dataSource).run({
+      batchSize: 10,
+      secrets: { async remove({ reference }) { removed.push(reference); } },
+    });
+    await expect(run()).resolves.toMatchObject({ affected: 0 });
+    await dataSource.getRepository("ReserbaseWebhookSubscription").update(
+      { subscriptionId: "rotated-hook" },
+      { previousSecretValidUntil: new Date("2000-01-01T00:00:00.000Z") },
+    );
+    await expect(run()).resolves.toMatchObject({ affected: 1 });
+    expect(removed).toEqual(["overlap-reference"]);
+    await expect(repository.findById(scope, "rotated-hook")).resolves.toMatchObject({
+      state: "ACTIVE", currentSecret: { reference: "active-reference", version: 2 }, previousSecret: null,
+    });
+  });
+
   test("migration 20 creates exactly subscription and delivery tables and reverses", async () => {
     const { dataSource, tablePrefix } = await fixture({ migrationCount: 20 });
     const rows = await dataSource.query(
@@ -174,7 +246,7 @@ describe("webhook repository", () => {
     expect(remainder.items).toEqual([expect.objectContaining({ subscriptionId: "subscription-99" })]);
   });
 
-  test("freezes the endpoint per event and persists bounded attempt metadata", async () => {
+  test("retains event identity across a webhook cutover and persists normalized metadata", async () => {
     const { dataSource, scope, outboxEvent } = await fixture();
     if (outboxEvent === null) throw new Error("Expected a migrated outbox fixture.");
     const repository = createTypeOrmWebhookRepository(dataSource);
@@ -214,22 +286,36 @@ describe("webhook repository", () => {
     };
     await expect(repository.beginAttempt(identity)).resolves.toMatchObject({
       attemptCount: 1,
+      endpointUrl: "https://hooks.example.test/changed",
     });
     await expect(repository.markFailed(
       identity,
       createWebhookFailureMetadata("WEBHOOK_RESPONSE_RETRYABLE"),
       {
         responseStatus: 503,
-        responseContentType: "text/plain",
+        responseContentType: "Text/Plain; Charset=UTF-8",
         responseBytes: 8_192,
         durationMilliseconds: 25,
       },
     )).resolves.toMatchObject({
       state: "PENDING",
       responseStatus: 503,
+      responseContentType: "text/plain",
       responseBytes: 8_192,
       failureCode: "WEBHOOK_RESPONSE_RETRYABLE",
     });
+    const stored = dataSource.getRepository("ReserbaseWebhookDelivery");
+    for (const [legacy, expected] of [
+      ["Text/Plain; Charset=UTF-8", "text/plain"],
+      ["opaque-legacy-value", null],
+    ] as const) {
+      await stored.update({ deliveryId: prepared.deliveryId }, { responseContentType: legacy });
+      await dataSource.undoLastMigration();
+      await dataSource.runMigrations();
+      await expect(stored.findOneBy({ deliveryId: prepared.deliveryId })).resolves.toMatchObject({
+        responseContentType: expected,
+      });
+    }
     await expect(repository.markDelivered(identity, {
       responseStatus: 204,
       responseContentType: null,
@@ -242,6 +328,6 @@ describe("webhook repository", () => {
       deliveredAt: expect.any(String),
     });
     await expect(repository.inspect(scope, "subscription-a"))
-      .resolves.toMatchObject([{ endpointUrl: "https://hooks.example.test/original" }]);
+      .resolves.toMatchObject([{ endpointUrl: "https://hooks.example.test/changed" }]);
   });
 });

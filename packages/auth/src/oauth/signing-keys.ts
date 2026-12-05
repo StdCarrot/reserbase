@@ -9,7 +9,7 @@ import type { JWK, JWKS } from "oidc-provider";
 import { IsNull, type DataSource, type EntityManager } from "typeorm";
 import type { PublicCursorQuery } from "@reserbase/core";
 
-import { runDatabaseTransaction } from "../database-operation.js";
+import { runBoundDatabaseTransaction, runDatabaseTransaction } from "../database-operation.js";
 import {
   createCredentialProtectionContext,
   protectCredential,
@@ -101,6 +101,7 @@ function createSigningKeyMaterial() {
 export function createOAuthSigningKeyService(options: Readonly<{
   credentialProtectionKey: Uint8Array;
   dataSource: DataSource;
+  administrativeManager?: EntityManager;
 }>) {
   const protection = createCredentialProtectionContext(
     options.credentialProtectionKey,
@@ -241,7 +242,7 @@ export function createOAuthSigningKeyService(options: Readonly<{
         throw new TypeError("Signing-key overlap is invalid.");
       }
       const material = createSigningKeyMaterial();
-      await runDatabaseTransaction(options.dataSource, async (manager) => {
+      await runBoundDatabaseTransaction(options.dataSource, options.administrativeManager, async (manager) => {
         const now = await readDatabaseTime(manager);
         const retireAfter = new Date(
           now.getTime() + (input.overlapSeconds * 1_000),
@@ -317,7 +318,7 @@ export function createOAuthSigningKeyService(options: Readonly<{
     },
 
     async revoke(keyId: string) {
-      return runDatabaseTransaction(options.dataSource, async (manager) => {
+      return runBoundDatabaseTransaction(options.dataSource, options.administrativeManager, async (manager) => {
         const now = await readDatabaseTime(manager);
         const result = await manager.getRepository<OAuthSigningKeyRow>(
           oauthSigningKeyEntityName,

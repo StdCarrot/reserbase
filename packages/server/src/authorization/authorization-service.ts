@@ -6,6 +6,7 @@ import {
   createOrganizationOperationScope,
   createPublicPermission,
   createSystemOperationScope,
+  isPublicPermissionId,
   requireIdentifier,
   requireOrganizationContext,
   type OperationScope,
@@ -15,6 +16,7 @@ import {
   type PublicAuthorizationAlternative,
   type PublicAuthorityRequirement,
   type PublicCatalogAuthorizationTarget,
+  type PublicRecordScopeTarget,
   type ReserbaseRequestContext,
 } from "@reserbase/core";
 
@@ -38,8 +40,13 @@ export interface PublicAuthorizationTarget {
   readonly bookingId?: string;
   readonly occurrenceId?: string;
   readonly bookingSeriesId?: string;
+  readonly bookingSeriesRecurrenceId?: string;
   readonly waitlistEntryId?: string;
   readonly visibleServiceOfferingId?: string;
+  readonly membershipId?: string;
+  readonly membershipRoles?: readonly string[];
+  readonly membershipPermissionIds?: readonly string[];
+  readonly recordScopeTarget?: PublicRecordScopeTarget;
 }
 
 export interface PublicAuthorizationService {
@@ -260,9 +267,21 @@ function snapshotTarget(value: unknown): PublicAuthorizationTarget {
     "bookingId",
     "occurrenceId",
     "bookingSeriesId",
+    "bookingSeriesRecurrenceId",
     "waitlistEntryId",
     "visibleServiceOfferingId",
+    "membershipId",
+    "membershipRoles",
+    "membershipPermissionIds",
+    "recordScopeTarget",
   ]);
+  const record = target.recordScopeTarget === undefined ? undefined
+    : snapshotRecord(target.recordScopeTarget, "Record scope target", ["kind", "id"]);
+  if (record !== undefined && record.kind !== "RESOURCE_POOL" && record.kind !== "SERVICE"
+    && record.kind !== "WAITLIST_ENTRY" && record.kind !== "PAYMENT_INTENT"
+    && record.kind !== "REFUND_INTENT") {
+    return invalid("Record scope target", "has an invalid kind");
+  }
   return Object.freeze({
     scopeNodeIds: snapshotIdentifiers(
       target.scopeNodeIds,
@@ -279,6 +298,7 @@ function snapshotTarget(value: unknown): PublicAuthorizationTarget {
       target.bookingSeriesId,
       "Booking series identifier",
     ),
+    bookingSeriesRecurrenceId: optionalIdentifier(target.bookingSeriesRecurrenceId, "Booking series recurrence identifier"),
     waitlistEntryId: optionalIdentifier(
       target.waitlistEntryId,
       "Waitlist entry identifier",
@@ -287,6 +307,15 @@ function snapshotTarget(value: unknown): PublicAuthorizationTarget {
       target.visibleServiceOfferingId,
       "Visible service offering identifier",
     ),
+    membershipId: optionalIdentifier(target.membershipId, "Membership identifier"),
+    membershipRoles: target.membershipRoles === undefined ? undefined
+      : snapshotArray(target.membershipRoles, "Membership roles", 4).map(requireIdentifier),
+    membershipPermissionIds: target.membershipPermissionIds === undefined ? undefined
+      : snapshotArray(target.membershipPermissionIds, "Membership permissions", MAX_RESOLVED_PERMISSIONS)
+        .map((permission) => requireContextText(permission, "Membership permission", 255)),
+    recordScopeTarget: record === undefined ? undefined : Object.freeze({
+      kind: record.kind as PublicRecordScopeTarget["kind"], id: requireIdentifier(record.id),
+    }),
   });
 }
 
@@ -373,6 +402,7 @@ async function scopeAuthorityMatches(
   membership: OrganizationMembership,
   authority: Extract<PublicAuthorityRequirement, { kind: "SCOPE" }>,
   target: PublicAuthorizationTarget,
+  organizationWide = false,
 ): Promise<boolean> {
   const scopeNodeIds = [...(target.scopeNodeIds ?? [])];
   if (target.occurrenceId !== undefined) {
@@ -385,12 +415,18 @@ async function scopeAuthorityMatches(
     if (storedScope === null || storedScope === undefined) return false;
     if (!scopeNodeIds.includes(storedScope)) scopeNodeIds.push(storedScope);
   }
-  const resourceId = target.catalogTarget?.kind === "RESOURCE"
-    ? target.catalogTarget.targetId
-    : undefined;
+  if (target.recordScopeTarget !== undefined) {
+    const storedScopes = await state.findRecordScopeIds?.(scope, target.recordScopeTarget);
+    if (storedScopes == null) return false;
+    scopeNodeIds.push(...storedScopes);
+    organizationWide ||= storedScopes.length === 0;
+  }
+  const resourceIds = target.catalogTarget?.kind === "RESOURCE"
+    ? [target.catalogTarget.targetId]
+    : target.resourceIds ?? [];
   if (
-    (resourceId === undefined && scopeNodeIds.length === 0)
-    || (resourceId !== undefined && await state.containsEveryResource(scope, [resourceId]) !== true)
+    (!organizationWide && resourceIds.length === 0 && scopeNodeIds.length === 0)
+    || (resourceIds.length > 0 && await state.containsEveryResource(scope, resourceIds) !== true)
     || (scopeNodeIds.length > 0 && await state.containsEveryScope(scope, scopeNodeIds) !== true)
   ) {
     return false;
@@ -399,13 +435,13 @@ async function scopeAuthorityMatches(
   if (allowedRoles.has("ORG_ADMIN") && membership.roles.includes("ORG_ADMIN")) {
     return true;
   }
-  if (allowedRoles.has("MANAGER") && membership.roles.includes("MANAGER")) {
+  if (!organizationWide && allowedRoles.has("MANAGER") && membership.roles.includes("MANAGER")) {
     const ancestors = membership.assignedScopeNodeIds;
-    return ancestors.length > 0
-      && (resourceId === undefined || await state.isEveryResourceWithin(scope, ancestors, [resourceId]) === true)
-      && (scopeNodeIds.length === 0 || await state.isEveryScopeWithin(scope, ancestors, scopeNodeIds) === true);
+    if (ancestors.length > 0
+      && (resourceIds.length === 0 || await state.isEveryResourceWithin(scope, ancestors, resourceIds) === true)
+      && (scopeNodeIds.length === 0 || await state.isEveryScopeWithin(scope, ancestors, scopeNodeIds) === true)) return true;
   }
-  return membership.roles.some((role) => allowedRoles.has(role));
+  return !organizationWide && membership.roles.some((role) => role !== "MANAGER" && allowedRoles.has(role));
 }
 
 async function resourceAuthorityMatches(
@@ -447,6 +483,81 @@ async function resourceAuthorityMatches(
       resourceIds,
     ) === true;
 }
+
+async function managedBookingMatches(
+  state: PublicAuthorizationStateRepository,
+  scope: OrganizationOperationScope,
+  principalId: string,
+  membership: OrganizationMembership,
+  authority: Extract<PublicAuthorityRequirement, { kind: "RESOURCE" }>,
+  target: PublicAuthorizationTarget,
+): Promise<boolean> {
+  const booking = target.bookingId === undefined ? null
+    : await state.findBookingAuthorityTarget?.(scope, target.bookingId);
+  const series = target.bookingSeriesId === undefined ? null
+    : await state.findBookingSeriesAuthorityTarget?.(scope, target.bookingSeriesId, target.bookingSeriesRecurrenceId);
+  const scopeNodeIds = booking != null ? [booking.scopeNodeId] : series?.scopeNodeIds;
+  if (scopeNodeIds === undefined || scopeNodeIds.length === 0) return false;
+  const resourceIds = [...new Set([
+    ...(booking?.resourceIds ?? series?.resourceIds ?? []),
+    ...(target.resourceIds ?? []),
+  ])];
+  const { roles } = authority;
+  if (await scopeAuthorityMatches(state, scope, membership, {
+    kind: "SCOPE", roles: roles.filter((role) => role === "ORG_ADMIN" || role === "MANAGER"),
+    target: "EVERY_AFFECTED_SCOPE",
+  }, { scopeNodeIds, resourceIds })) return true;
+  return roles.includes("EMPLOYEE") && await resourceAuthorityMatches(
+    state, scope, principalId, membership, { ...authority, roles: ["EMPLOYEE"] }, { resourceIds },
+  );
+}
+
+async function membershipTargetMatches(
+  state: PublicAuthorizationStateRepository,
+  scope: OrganizationOperationScope,
+  actor: OrganizationMembership,
+  operationId: string,
+  target: PublicAuthorizationTarget,
+  requestPermissions: ReadonlySet<string>,
+): Promise<boolean> {
+  if (target.membershipId === undefined) return false;
+  const before = await state.findMembershipById?.(scope, target.membershipId);
+  if (before === undefined || (before === null && operationId !== "membership.create")) return false;
+  if (actor.roles.includes("ORG_ADMIN")) return true;
+  if (!actor.roles.includes("MANAGER")) return false;
+  const scopes = target.scopeNodeIds ?? [];
+  if (operationId === "membership.read") {
+    return before != null && !before.roles.includes("ORG_ADMIN") && before.assignedScopeNodeIds.length > 0
+      && await state.isEveryScopeWithin(scope, actor.assignedScopeNodeIds, before.assignedScopeNodeIds);
+  }
+  const proposedRoles = target.membershipRoles ?? before?.roles ?? [];
+  const proposedPermissions = target.membershipPermissionIds ?? before?.permissionIds ?? [];
+  if (before?.roles.includes("ORG_ADMIN") || proposedRoles.includes("ORG_ADMIN")
+    || (proposedRoles.includes("EMPLOYEE") && !before?.roles.includes("EMPLOYEE"))
+    || ((operationId === "membership.create" || operationId === "membership.update") && scopes.length === 0)
+    || (before !== null && before.assignedScopeNodeIds.length === 0)
+    || [...(before?.permissionIds ?? []), ...proposedPermissions].some((permission) => isPublicPermissionId(permission)
+      && (!requestPermissions.has(permission) || !actor.permissionIds.includes(permission)))) return false;
+  const affected = [...new Set([...(before?.assignedScopeNodeIds ?? []), ...scopes])];
+  return affected.length > 0 && await state.isEveryScopeWithin(scope, actor.assignedScopeNodeIds, affected);
+}
+
+const queryAuthorizedProjections = new Set([
+  "scope.list", "membership.list", "membership.read", "resource.list", "resourcePool.list",
+  "service.list", "serviceOffering.list", "occurrence.list", "waitlist.listManaged", "audit.list", "audit.read",
+]);
+const managerReadProjections = new Set([
+  ...queryAuthorizedProjections,
+  "scope.read", "resource.read", "resourcePool.read", "service.read", "serviceOffering.read", "occurrence.read",
+]);
+
+const requiredRecordScopes = new Map<string, PublicRecordScopeTarget["kind"]>([
+  ["waitlist.promote", "WAITLIST_ENTRY"],
+  ["paymentIntent.reconcile", "PAYMENT_INTENT"],
+  ["refundIntent.createFull", "PAYMENT_INTENT"],
+  ["refundIntent.createPartial", "PAYMENT_INTENT"],
+  ["refundIntent.reconcile", "REFUND_INTENT"],
+]);
 
 async function ownershipAuthorityMatches(
   state: PublicAuthorizationStateRepository,
@@ -505,7 +616,11 @@ async function organizationAlternativeMatches(
   operationId: string,
   alternative: PublicAuthorizationAlternative,
   target: PublicAuthorizationTarget,
+  requestPermissions: ReadonlySet<string>,
 ): Promise<boolean> {
+  if (operationId.startsWith("membership.") && operationId !== "membership.list") {
+    return membershipTargetMatches(state, scope, membership, operationId, target, requestPermissions);
+  }
   switch (alternative.authority.kind) {
     case "SYSTEM":
       return false;
@@ -515,27 +630,28 @@ async function organizationAlternativeMatches(
         && alternative.authority.roles.includes(role)
       ));
     case "SCOPE":
+      if (requiredRecordScopes.has(operationId) && requiredRecordScopes.get(operationId) !== target.recordScopeTarget?.kind) {
+        return false;
+      }
+      if (queryAuthorizedProjections.has(operationId)) {
+        return membership.roles.some((role) => alternative.authority.kind === "SCOPE"
+          && alternative.authority.roles.includes(role)
+          && (role !== "MANAGER" || membership.assignedScopeNodeIds.length > 0));
+      }
       return scopeAuthorityMatches(
         state,
         scope,
         membership,
         alternative.authority,
         target,
+        (operationId === "scope.create" || operationId === "policy.readResolved" || operationId === "service.create"
+          || operationId === "resourcePool.create")
+          && (target.scopeNodeIds ?? []).length === 0 && (target.resourceIds ?? []).length === 0
+          && target.catalogTarget === undefined,
       );
     case "RESOURCE":
-      if (operationId === "booking.reject" && state.findBookingAuthorityTarget !== undefined) {
-        if (target.bookingId === undefined) return false;
-        const booking = await state.findBookingAuthorityTarget(scope, target.bookingId);
-        if (booking === null) return false;
-        const inScope = await scopeAuthorityMatches(state, scope, membership, {
-          kind: "SCOPE",
-          roles: alternative.authority.roles,
-          target: "TARGET_SCOPE",
-        }, { scopeNodeIds: [booking.scopeNodeId] });
-        return inScope && (booking.resourceIds.length === 0 || await resourceAuthorityMatches(
-          state, scope, principalId, membership, alternative.authority,
-          { resourceIds: booking.resourceIds },
-        ));
+      if (operationId.startsWith("booking.") || operationId.startsWith("bookingSeries.") && operationId !== "bookingSeries.create") {
+        return managedBookingMatches(state, scope, principalId, membership, alternative.authority, target);
       }
       return resourceAuthorityMatches(
         state,
@@ -621,11 +737,12 @@ export function createPublicAuthorizationService(config: Readonly<{
       }
 
       let organizationScope: OrganizationOperationScope | null = null;
+      let organizationContext: ReturnType<typeof requireOrganizationContext> | undefined;
       if (
         definition.organizationContextRequired
         || request.context.organizationId !== undefined
       ) {
-        const organizationContext = requireOrganizationContext(request.context);
+        organizationContext = requireOrganizationContext(request.context);
         organizationScope = createOrganizationOperationScope(organizationContext);
       }
 
@@ -642,7 +759,9 @@ export function createPublicAuthorizationService(config: Readonly<{
           target.visibleServiceOfferingId,
         ) === true
       ) {
-        return organizationScope;
+        return createOrganizationOperationScope(organizationContext!, {
+          kind: "OFFERING_AUDIENCE", serviceOfferingId: target.visibleServiceOfferingId,
+        });
       }
       if (
         principal.kind === "anonymous"
@@ -695,8 +814,16 @@ export function createPublicAuthorizationService(config: Readonly<{
             definition.operationId,
             alternative,
             target,
+            request.permissions,
           )
         ) {
+          if (managerReadProjections.has(definition.operationId) && alternative.authority.kind === "SCOPE"
+            && !membership.roles.some((role) => role !== "MANAGER" && alternative.authority.kind === "SCOPE"
+              && alternative.authority.roles.includes(role))) {
+            return createOrganizationOperationScope(organizationContext!, {
+              kind: "MANAGER_SUBTREE", permissionId: alternative.permissionIds[0]!,
+            });
+          }
           return organizationScope;
         }
       }

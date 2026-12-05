@@ -373,6 +373,7 @@ describe("instance construction", () => {
     expect(originalCalls).toBe(1);
     expect(replacementCalls).toBe(0);
     expect(Object.keys(instance).sort()).toEqual([
+      "authManagementCapabilities",
       "compatibility",
       "health",
       "readiness",

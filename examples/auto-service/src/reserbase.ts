@@ -5,6 +5,7 @@ import {
   createIdempotencyService,
   createPublicAuthorizationService,
   createPublicMutationExecutor,
+  type ExtensionRouteRuntime,
 } from "@reserbase/server";
 import {
   createDatabaseNamespace,
@@ -34,8 +35,8 @@ export function autoServiceRegistry(dataSource: DataSource): Registry {
   const registry = createExtensionRegistry({
     registrations: [{
       extension: autoServiceExtension,
-      routes: [{
-        name: "vehicle.read",
+      routes: ["vehicle.read", "vehicle.summary"].map<ExtensionRouteRuntime>((name) => ({
+        name,
         organizationContextRequired: true,
         authorities: [{ kind: "ORGANIZATION", roles: ["ORG_ADMIN"] }],
         idempotencyRequired: false,
@@ -50,14 +51,14 @@ export function autoServiceRegistry(dataSource: DataSource): Registry {
             category: "VALUE",
             payload: {
               vehicleId: row.vehicleId,
-              bookingId: row.bookingId,
+              ...(name === "vehicle.read" ? { bookingId: row.bookingId } : {}),
               category: row.category,
               manufacturer: row.manufacturer,
               model: row.model,
             },
           });
         },
-      }],
+      })),
       administrationPages: [{ name: "vehicles", render: VehiclePage }],
       healthChecks: [{
         name: "vehicle-store",

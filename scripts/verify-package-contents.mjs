@@ -181,6 +181,7 @@ async function runConsumer(scratch, tarballs) {
   assert.equal(JSON.parse(cli("check")).ok, true);
   assert.equal(JSON.parse(cli("compatibility")).ok, true);
   const migration = JSON.parse(cli("migrate", "--dry-run"));
+  assert.equal(migration.packageMigrationCount, 26, "Packed SQLite migration catalog is incomplete");
   await assert.rejects(stat(env.RESERBASE_DATABASE_PATH), { code: "ENOENT" });
   assert.equal(JSON.parse(cli("migrate", "--apply")).appliedMigrationCount, migration.packageMigrationCount);
   assert.equal(JSON.parse(cli("migrate", "--apply")).appliedMigrationCount, 0);

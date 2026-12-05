@@ -17,18 +17,27 @@ async function runValidator(
   validator: ExtensionPreCommitValidator,
   value: unknown,
 ) {
+  const controller = new AbortController();
+  const deadline = performance.now() + validator.timeoutMilliseconds;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_resolve, reject) => {
-    timeoutId = setTimeout(() => reject(timeout(validator.name)), (
-      validator.timeoutMilliseconds
-    ));
+    timeoutId = setTimeout(() => {
+      const error = timeout(validator.name);
+      reject(error);
+      controller.abort(error);
+    }, validator.timeoutMilliseconds);
     timeoutId.unref?.();
   });
   try {
     await Promise.race([
-      Promise.resolve().then(() => validator.validate(value)),
+      Promise.resolve().then(() => validator.validate(value, controller.signal)),
       expired,
     ]);
+    if (performance.now() >= deadline) {
+      const error = timeout(validator.name);
+      controller.abort(error);
+      throw error;
+    }
   } finally {
     clearTimeout(timeoutId);
   }

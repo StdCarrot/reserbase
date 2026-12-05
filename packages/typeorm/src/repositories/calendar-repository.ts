@@ -584,9 +584,10 @@ export function createTypeOrmCalendarRepository(
         if (!initial && since < (state?.retentionFloor ?? 0)) {
           throw new StableError("DAV_SYNC_TOKEN_INVALID", "CalDAV sync token has expired.");
         }
+        const start = input.initial === true ? 0 : since;
         const repository = manager.getRepository<CalendarSyncChangeRecord>(calendarSyncChangeEntityName);
-        const rows = since === current ? [] : await repository.find({
-          where: { ...context, sequence: Between(since + 1, current) },
+        const rows = start === current ? [] : await repository.find({
+          where: { ...context, sequence: Between(start + 1, current) },
           order: { sequence: "ASC" },
         });
         const changes = new Map<string, CalendarRepositorySyncChange>();

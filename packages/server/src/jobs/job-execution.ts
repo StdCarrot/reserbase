@@ -320,9 +320,13 @@ async function runMaintenanceOnce(
   deadlineAtMilliseconds: number,
 ): Promise<MaintenanceJobRunResult> {
   const configured = maintenanceHandler(store, input);
+  const controller = new AbortController();
   const value = await raceWithAbsoluteJobDeadline(
-    () => configured.handler.run(),
+    () => configured.handler.jobId === AUDIT_RETENTION_MAINTENANCE_JOB_ID
+      ? configured.handler.run(controller.signal)
+      : configured.handler.run(),
     deadlineAtMilliseconds,
+    () => controller.abort(),
   );
   return Object.freeze({
     kind: "MAINTENANCE",

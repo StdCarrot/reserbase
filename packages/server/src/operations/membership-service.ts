@@ -36,6 +36,22 @@ export interface MembershipService {
   deactivate(context: TrustedOrganizationContext, input: MembershipDeactivateCommand): Promise<ReturnType<typeof operationResult>>;
 }
 
+function membershipAudit(membership: Readonly<{
+  roles: readonly string[];
+  assignedScopeNodeIds: readonly string[];
+  permissionIds: readonly string[];
+  state: string;
+}>) {
+  return {
+    roles: membership.roles,
+    assignedScopeNodeIds: membership.assignedScopeNodeIds.slice(0, 16),
+    assignedScopeCount: membership.assignedScopeNodeIds.length,
+    permissionIds: membership.permissionIds.slice(0, 16),
+    permissionCount: membership.permissionIds.length,
+    state: membership.state,
+  };
+}
+
 export function createMembershipService(config: Readonly<{
   queries: PublicMembershipRepository;
   mutations: OrganizationMembershipRepository;
@@ -63,6 +79,7 @@ export function createMembershipService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         requestValue: createInput,
         action: "membership.created",
+        auditChange: membershipAudit,
         target: { type: "membership", id: input.membershipId },
         category: "CREATED",
         run: () => config.mutations.insert(context, createInput, true),
@@ -79,6 +96,7 @@ export function createMembershipService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         requestValue: { membershipId: input.membershipId, ...updateInput },
         action: "membership.updated",
+        auditChange: membershipAudit,
         target: { type: "membership", id: input.membershipId },
         category: "VALUE",
         run: () => config.mutations.update(
@@ -95,6 +113,7 @@ export function createMembershipService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         requestValue: input,
         action: "membership.deactivated",
+        auditChange: membershipAudit,
         target: { type: "membership", id: input.membershipId },
         category: "EMPTY",
         run: () => config.mutations.deactivate(context, input.membershipId, true),

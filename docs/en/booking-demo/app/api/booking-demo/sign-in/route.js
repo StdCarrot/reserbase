@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { readBoundedRequestBody, RequestBodyError } from "@reserbase/core";
 import { createTypeOrmRateLimitRepository } from "@reserbase/typeorm";
 import {
   createIdentity, demoOrigin, initializeDataSource, organizationId, principalId, sessionCookieName,
@@ -12,10 +13,14 @@ export async function POST(request) {
   const origin = demoOrigin();
   if (request.headers.get("host") !== new URL(origin).host
     || request.headers.get("origin") !== origin) return respond(403);
-  const length = Number(request.headers.get("content-length"));
-  if (request.headers.get("content-type") !== "application/json"
-    || !Number.isSafeInteger(length) || length < 1 || length > 4096) return respond(400);
-  const input = await request.json().catch(() => undefined);
+  if (request.headers.get("content-type") !== "application/json") return respond(400);
+  let input;
+  try {
+    const body = await readBoundedRequestBody(request, 4096);
+    input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+  } catch (error) {
+    return respond(error instanceof RequestBodyError ? error.status : 400);
+  }
   if (input?.principalId !== principalId || typeof input.password !== "string") return respond(401);
 
   const dataSource = await initializeDataSource();

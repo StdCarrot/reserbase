@@ -1,5 +1,6 @@
 import {
   createReserbase,
+  type AuthManagementCapability,
   type ProbeResult,
   type ReserbaseConfig,
 } from "../../core/src/index.js";
@@ -13,13 +14,16 @@ import {
   type ReserbaseServerInstance,
 } from "../src/index.js";
 
-function createCoreInstance(readinessProbe?: ReserbaseConfig["readinessProbe"]) {
+function createCoreInstance(
+  readinessProbe?: ReserbaseConfig["readinessProbe"],
+  managementCapabilities: readonly AuthManagementCapability[] = [],
+) {
   const available: ProbeResult = {
     components: [{ name: "reference-database", status: "available" }],
   };
   const config: ReserbaseConfig = {
     authAdapter: {
-      managementCapabilities: [],
+      managementCapabilities,
       async resolve() {
         return {
           principal: { kind: "anonymous" },
@@ -45,6 +49,37 @@ function createCoreInstance(readinessProbe?: ReserbaseConfig["readinessProbe"]) 
 }
 
 describe("framework-neutral server construction", () => {
+  test("publishes administration actions supported by the identity adapter", () => {
+    const createServer = (operations?: never) => createReserbaseServer({
+      core: createCoreInstance(undefined, ["manage-users"]),
+      dataSource: { isInitialized: false },
+      ...(operations === undefined ? {} : { operations }),
+    });
+    const operations = Object.freeze(Object.fromEntries(
+      CORE_OPERATION_IDS.map((operationId) => [operationId, vi.fn()]),
+    )) as never;
+    expect(createServer(operations).administrationOperationIds).toContain("user.list");
+    expect(createServer(operations).administrationOperationIds).toContain("booking.list");
+    expect(createServer(operations).administrationOperationIds).not.toContain("authSession.revoke");
+    expect(createServer(operations).administrationOperationIds).not.toContain("oauthClient.list");
+    expect(createServer().administrationOperationIds).toEqual([]);
+  });
+
+  test("returns a correlated uncached response for an unmatched HEAD request", async () => {
+    const server = createReserbaseServer({
+      core: createCoreInstance(),
+      dataSource: { isInitialized: false },
+    });
+    const response = await server.handle(new Request("https://example.test/unmatched", {
+      method: "HEAD",
+      headers: { "x-request-id": "missing-endpoint" },
+    }));
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("x-request-id")).toBe("missing-endpoint");
+    expect(await response.text()).toBe("");
+  });
+
   test("retains one immutable default public mount contract", () => {
     const server = createReserbaseServer({
       core: createCoreInstance(),

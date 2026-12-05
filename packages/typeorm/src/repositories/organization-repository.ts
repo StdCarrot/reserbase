@@ -9,14 +9,14 @@ import {
   type SystemOrganizationRepository,
   type UpdateOrganizationInput,
 } from "@reserbase/core";
-import type { DataSource } from "typeorm";
+import type { DataSource, EntityManager } from "typeorm";
 
 import { organizationEntityName } from "../entities/organization.js";
 import {
   organizationRecordNotFound,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runDatabaseOperation, runInTransaction } from "./transaction.js";
+import { repositoryTransactionAccess } from "./transaction.js";
 
 function validateCreateInput(input: CreateOrganizationInput): Organization {
   return createOrganization({
@@ -32,28 +32,29 @@ function organizationFromRow(row: unknown): Organization {
 
 export function createSystemOrganizationRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): SystemOrganizationRepository {
-  const repository = dataSource.getRepository(organizationEntityName);
+  const access = repositoryTransactionAccess(dataSource, suppliedManager);
 
   return Object.freeze<SystemOrganizationRepository>({
     async findById(organizationId) {
       const id = requireIdentifier(organizationId);
-      return runDatabaseOperation(dataSource, async () => {
-        const row = await repository.findOneBy({ organizationId: id });
+      return access.read(async (manager) => {
+        const row = await manager.getRepository(organizationEntityName).findOneBy({ organizationId: id });
         return row === null ? null : organizationFromRow(row);
       });
     },
     async insert(input) {
       const organization = validateCreateInput(input);
-      return runDatabaseOperation(dataSource, async () => {
-        await repository.insert(organization);
+      return access.read(async (manager) => {
+        await manager.getRepository(organizationEntityName).insert(organization);
         return organization;
       });
     },
     async update(organizationId, input) {
       const id = requireIdentifier(organizationId);
       const displayName = requireDisplayName(input.displayName);
-      return runInTransaction(dataSource, async (manager) => {
+      return access.write(async (manager) => {
         const transactionRepository = manager.getRepository(
           organizationEntityName,
         );
@@ -75,7 +76,7 @@ export function createSystemOrganizationRepository(
     },
     async deactivate(organizationId) {
       const id = requireIdentifier(organizationId);
-      return runInTransaction(dataSource, async (manager) => {
+      return access.write(async (manager) => {
         const transactionRepository = manager.getRepository(
           organizationEntityName,
         );
@@ -100,21 +101,22 @@ export function createSystemOrganizationRepository(
 
 export function createCurrentOrganizationRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): CurrentOrganizationRepository {
-  const repository = dataSource.getRepository(organizationEntityName);
+  const access = repositoryTransactionAccess(dataSource, suppliedManager);
 
   return Object.freeze<CurrentOrganizationRepository>({
     async findCurrent(context) {
       const organizationId = requireTrustedOrganizationId(context);
-      return runDatabaseOperation(dataSource, async () => {
-        const row = await repository.findOneBy({ organizationId });
+      return access.read(async (manager) => {
+        const row = await manager.getRepository(organizationEntityName).findOneBy({ organizationId });
         return row === null ? null : organizationFromRow(row);
       });
     },
     async updateCurrent(context, input: UpdateOrganizationInput) {
       const organizationId = requireTrustedOrganizationId(context);
       const displayName = requireDisplayName(input.displayName);
-      return runInTransaction(dataSource, async (manager) => {
+      return access.write(async (manager) => {
         const transactionRepository = manager.getRepository(
           organizationEntityName,
         );

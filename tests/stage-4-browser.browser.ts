@@ -5,6 +5,7 @@ import {
 import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { prepareReferenceDatabase } from "../apps/reference-next/test/support/prepare-reference-database.ts";
 
 const packageDirectory = fileURLToPath(
   new URL("../apps/reference-next", import.meta.url),
@@ -33,6 +34,7 @@ const referenceRequire = createRequire(
 
 function fixtureEnvironment(renderer: "default" | "host") {
   return Object.freeze({
+    RESERBASE_REFERENCE_FIXTURE_BUILD: "1",
     RESERBASE_STAGE_4_1_BROWSER_FIXTURE: "1",
     RESERBASE_STAGE_4_1_ORGANIZATION_ID: organizationId,
     RESERBASE_STAGE_4_1_PASSWORD: password,
@@ -535,6 +537,7 @@ async function runDefaultRenderer() {
   await withProductionHost({
     environment: fixtureEnvironment("default"),
     packageDirectory,
+    prepare: ({ databasePath }) => prepareReferenceDatabase(databasePath),
     scenario: "stage-4-identity",
   }, async (host) => {
     const resetTransaction = await preparePasswordResetTransaction(host.origin);
@@ -665,6 +668,7 @@ async function runHostRenderer() {
     buildCommand: { command: process.execPath, args: ["--eval", "process.exit(0)"] },
     environment: fixtureEnvironment("host"),
     packageDirectory,
+    prepare: ({ databasePath }) => prepareReferenceDatabase(databasePath),
     scenario: "stage-4-identity-host-renderer",
   }, async (host) => {
     const prepared = prepareAuthorizationRequest(

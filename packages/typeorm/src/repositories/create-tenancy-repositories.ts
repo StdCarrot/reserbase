@@ -10,7 +10,7 @@ import type {
   ServiceRepository,
   SystemOrganizationRepository,
 } from "@reserbase/core";
-import type { DataSource } from "typeorm";
+import type { DataSource, EntityManager } from "typeorm";
 
 import { createMembershipRepository } from "./membership-repository.js";
 import {
@@ -49,34 +49,35 @@ function lazyRepository<T>(initialize: () => T): () => T {
 
 export function createTypeOrmTenancyRepositories(
   dataSource: DataSource,
+  manager?: EntityManager,
 ): TypeOrmTenancyRepositories {
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
   }
 
   const systemOrganizations = lazyRepository(() => (
-    createSystemOrganizationRepository(dataSource)
+    createSystemOrganizationRepository(dataSource, manager)
   ));
   const currentOrganization = lazyRepository(() => (
-    createCurrentOrganizationRepository(dataSource)
+    createCurrentOrganizationRepository(dataSource, manager)
   ));
-  const scopes = lazyRepository(() => createScopeRepository(dataSource));
+  const scopes = lazyRepository(() => createScopeRepository(dataSource, manager));
   const scopeHierarchy = lazyRepository(() => (
-    createScopeHierarchyRepository(dataSource)
+    createScopeHierarchyRepository(dataSource, manager)
   ));
   const memberships = lazyRepository(() => (
-    createMembershipRepository(dataSource)
+    createMembershipRepository(dataSource, manager)
   ));
-  const resources = lazyRepository(() => createResourceRepository(dataSource));
+  const resources = lazyRepository(() => createResourceRepository(dataSource, manager));
   const resourcePools = lazyRepository(() => (
-    createResourcePoolRepository(dataSource)
+    createResourcePoolRepository(dataSource, manager)
   ));
-  const services = lazyRepository(() => createServiceRepository(dataSource));
+  const services = lazyRepository(() => createServiceRepository(dataSource, manager));
   const serviceOfferings = lazyRepository(() => (
-    createServiceOfferingRepository(dataSource)
+    createServiceOfferingRepository(dataSource, manager)
   ));
   const policyAssignments = lazyRepository(() => (
-    createPolicyAssignmentRepository(dataSource)
+    createPolicyAssignmentRepository(dataSource, manager)
   ));
 
   return Object.freeze<TypeOrmTenancyRepositories>({

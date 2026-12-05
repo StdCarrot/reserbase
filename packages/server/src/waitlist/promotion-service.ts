@@ -29,8 +29,11 @@ import {
   createTypeOrmWaitlistRepository,
   expireFixedOccurrenceHoldsInTransaction,
   readDatabaseTime,
+  requireLiveBookingParticipant,
+  requireScopedOperationPermission,
   retryInventoryTransaction,
   runTypeOrmBookingTransitionTransaction,
+  waitlistOfferBookingId,
 } from "@reserbase/typeorm";
 import type { DataSource, EntityManager } from "typeorm";
 
@@ -65,6 +68,7 @@ export interface WaitlistPromotionService {
     context: TrustedOrganizationContext,
     input: WaitlistPromoteInput,
     releasedSeats?: number,
+    releasedResources?: number,
   ): Promise<ApplicationResult>;
 }
 
@@ -214,10 +218,12 @@ async function reserveCandidate(
 ) {
   const target = entry.target;
   const customerContext = entryContext(context, entry);
+  const customerScope = createOrganizationOperationScope(customerContext);
+  await requireLiveBookingParticipant(manager, customerScope);
   const source = await createTypeOrmBookingCommandSourceRepository(
     dataSource,
     manager,
-  ).load(createOrganizationOperationScope(customerContext), {
+  ).load(customerScope, {
     serviceOfferingId: target.serviceOfferingId,
     occurrenceId: target.kind === "FIXED_OCCURRENCE"
       ? target.occurrenceId
@@ -240,11 +246,7 @@ async function reserveCandidate(
     resourceSelections: selections,
     idempotencyKey: requestKey,
   });
-  const bookingId = stableId(
-    "waitlist-promotion-booking",
-    context.organizationId,
-    entry.waitlistEntryId,
-  );
+  const bookingId = waitlistOfferBookingId(context.organizationId, entry.waitlistEntryId);
   const extension = await preparePublicBookingExtension({
     prepare,
     context: customerContext,
@@ -277,7 +279,7 @@ async function reserveCandidate(
     metadata: {
       waitlistEntryId: entry.waitlistEntryId,
     },
-  }));
+  }), { deriveResourceTimeZones: true });
   await extension?.persist(booking.bookingId);
   return { booking, bookingId, completedAt, offerExpiresAt };
 }
@@ -320,11 +322,7 @@ export function createWaitlistPromotionService(config: Readonly<{
                 || entry.createdByPrincipalId !== scope.principal.principalId) {
                 throw new StableError("TENANT_RECORD_NOT_FOUND", "The requested record was not found.");
               }
-              const bookingId = stableId(
-                "waitlist-promotion-booking",
-                context.organizationId,
-                entry.waitlistEntryId,
-              );
+              const bookingId = waitlistOfferBookingId(context.organizationId, entry.waitlistEntryId);
               const bookings = createTypeOrmBookingTransitionRepository(dataSource, manager);
               const booking = await bookings.findById(context, bookingId);
               const now = (await readDatabaseTime(manager)).toISOString();
@@ -365,8 +363,12 @@ export function createWaitlistPromotionService(config: Readonly<{
         },
       ));
     },
-    promote(context, supplied, releasedSeats) {
+    promote(context, supplied, releasedSeats, releasedResources) {
       const input = promotionInput(supplied);
+      if (releasedResources !== undefined && (!("target" in input) || input.target?.kind !== "ON_DEMAND"
+        || releasedSeats !== undefined || !Number.isSafeInteger(releasedResources) || releasedResources < 1)) {
+        throw new TypeError("On-demand resource release is invalid.");
+      }
       if (releasedSeats !== undefined && (!("target" in input)
         || input.target?.kind !== "FIXED_OCCURRENCE"
         || input.target.bookingSeriesId === null
@@ -401,6 +403,9 @@ export function createWaitlistPromotionService(config: Readonly<{
               const requestedTarget = "target" in input
                 ? input.target
                 : (selected as WaitlistEntry).target;
+              if (selected !== null) {
+                await requireScopedOperationPermission(manager, operationScope, "reserbase.waitlist.manage", [requestedTarget.scopeNodeId]);
+              }
               if (requestedTarget.kind === "FIXED_OCCURRENCE" && operationScope.principal.kind === "principal") {
                 // Reclaim before claiming a waitlist row. Expiry can itself
                 // update the row that owns the previous offer.
@@ -441,7 +446,9 @@ export function createWaitlistPromotionService(config: Readonly<{
                       availableQuantity: capacity,
                       claimId,
                     }))
-                  : releasedSeats === undefined
+                  : releasedResources !== undefined
+                    ? await waitlist.claimNextAfterResourceRelease(context, claimInput, previousCandidate)
+                    : releasedSeats === undefined
                     ? await waitlist.claimNext(context, claimInput, previousCandidate)
                     : await waitlist.claimNextAfterSeriesRelease(context, claimInput, releasedSeats, previousCandidate);
                 if (claim === null) {
@@ -526,7 +533,15 @@ export function createWaitlistPromotionService(config: Readonly<{
                   jobId: "delivery.booking-domain-event",
                   attemptLimit: 8,
                 });
-                if (target.kind === "FIXED_OCCURRENCE") {
+                if (releasedResources !== undefined) {
+                  await appendWaitlistPromotionTargetRequest(dataSource, manager, {
+                    aggregateId: bookingId,
+                    organizationId: context.organizationId,
+                    releasedQuantity: releasedResources,
+                    sourceEventId: eventId,
+                    target: requestedTarget,
+                  });
+                } else if (target.kind === "FIXED_OCCURRENCE") {
                   const available = await availableQuantity(
                     manager,
                     context.organizationId,

@@ -5,6 +5,7 @@ import type {
 
 export const BOOKING_NOTIFICATION_EVENT_TYPES = Object.freeze([
   "booking.created",
+  "booking.hold.confirmed",
   "booking.approved",
   "booking.rejected",
   "booking.assigned",

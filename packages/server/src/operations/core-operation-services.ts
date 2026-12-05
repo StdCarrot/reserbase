@@ -78,6 +78,7 @@ export interface CoreOperationServiceFamilies {
     | "list"
     | "read"
     | "create"
+    | "confirmHold"
     | "approve"
     | "reject"
     | "assign"
@@ -159,7 +160,7 @@ const FAMILY_METHODS = Object.freeze({
   availability: ["read"],
   occurrence: ["list", "read", "create", "update", "deactivate"],
   booking: [
-    "list", "read", "create", "approve", "reject", "assign", "reassign",
+    "list", "read", "create", "confirmHold", "approve", "reject", "assign", "reassign",
     "reschedule", "changePartySize", "cancel", "complete", "markNoShow",
   ],
   bookingSeries: [
@@ -274,6 +275,7 @@ export function createCoreOperationServices(
     "booking.list": f.booking.list,
     "booking.read": f.booking.read,
     "booking.create": f.booking.create,
+    "booking.confirmHold": f.booking.confirmHold,
     "booking.approve": f.booking.approve,
     "booking.reject": f.booking.reject,
     "booking.assign": f.booking.assign,

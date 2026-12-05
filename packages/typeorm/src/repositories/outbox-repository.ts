@@ -528,22 +528,21 @@ export function createTypeOrmOutboxRepository(
       const identifier = requireIdentifier(eventId);
       const operation = async (activeManager: EntityManager) => {
         const repository = activeManager.getRepository<OutboxRecordRow>(outboxRecordEntityName);
-        const row = await repository.findOneBy({ eventId: identifier });
-        if (row === null || row.state !== "DEAD_LETTER") throw new StableError("OUTBOX_DEAD_LETTER_NOT_FOUND", "The dead-letter outbox event was not found.");
+        const where = {
+          eventId: identifier,
+          state: "DEAD_LETTER" as const,
+          ...(scope.kind === "ORGANIZATION"
+            ? { scopeKind: "ORGANIZATION" as const, organizationId: scope.organizationId }
+            : {}),
+        };
+        const row = await repository.findOneBy(where);
+        if (row === null) throw new StableError("OUTBOX_DEAD_LETTER_NOT_FOUND", "The dead-letter outbox event was not found.");
         const record = recordFromRow(row);
-        if (
-          scope.kind === "ORGANIZATION"
-          && (
-            record.scope.kind !== "ORGANIZATION"
-            || record.scope.organizationId !== scope.organizationId
-          )
-        ) {
-          throw new StableError("OUTBOX_REPLAY_FORBIDDEN", "Outbox dead-letter replay is not authorized.");
-        }
         if (!await authorize(scope, record)) throw new StableError("OUTBOX_REPLAY_FORBIDDEN", "Outbox dead-letter replay is not authorized.");
         const now = await readDatabaseTime(activeManager);
         const updated: OutboxRecordRow = { ...row, state: "AVAILABLE", availableAt: now, cycleAttemptCount: 0, leaseOwner: null, leaseToken: null, leaseExpiresAt: null, completedAt: null };
-        await repository.update({ eventId: identifier }, updated);
+        const result = await repository.update(where, updated);
+        if ((result.affected ?? 0) !== 1) throw new StableError("OUTBOX_DEAD_LETTER_NOT_FOUND", "The dead-letter outbox event was not found.");
         return recordFromRow(updated);
       };
       return manager === undefined ? writeTransaction(dataSource, operation) : operation(requireActiveTransactionManager(dataSource, manager));

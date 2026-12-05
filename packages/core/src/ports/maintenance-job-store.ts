@@ -17,5 +17,6 @@ export interface MaintenanceJobStore {
     auditRetentionSeconds: number;
     batchSize: number;
     idempotencyRetentionSeconds: number;
+    signal?: AbortSignal;
   }>): Promise<MaintenanceBatchResult>;
 }

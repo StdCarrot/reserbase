@@ -13,25 +13,35 @@ export const VehiclePage: ExtensionAdminPageRegistration["render"] = ({ apiBaseU
         const vehicleId = String(form.get("vehicleId") ?? "");
         setResult("");
         try {
+          if (vehicleId === "" || vehicleId === "." || vehicleId === ".." || /[/\\]/u.test(vehicleId)) {
+            throw new TypeError("Vehicle identifier is invalid.");
+          }
           const response = await fetch(
-            `${apiBaseUrl}/extensions/auto-service/vehicles/${encodeURIComponent(vehicleId)}`,
+            `${apiBaseUrl}/extensions/auto-service/vehicle-summaries/${encodeURIComponent(vehicleId)}`,
             {
+              credentials: "same-origin",
+              redirect: "error",
               headers: session.organizationId === undefined
                 ? {}
                 : { "x-organization-id": session.organizationId },
             },
           );
-          if (!response.ok) {
+          if (!response.ok || response.redirected) {
             setResult(response.status === 404 ? "Vehicle unavailable" : "Vehicle lookup failed");
             return;
           }
-          const vehicle = await response.json() as {
-            readonly vehicleId: string;
-            readonly category: string | null;
-            readonly manufacturer: string | null;
-            readonly model: string | null;
-          };
-          setResult([vehicle.vehicleId, vehicle.category, vehicle.manufacturer, vehicle.model]
+          const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+          if (mediaType !== "application/json") throw new TypeError("Vehicle facts are invalid.");
+          const vehicle: unknown = await response.json();
+          if (typeof vehicle !== "object" || vehicle === null || Array.isArray(vehicle)) {
+            throw new TypeError("Vehicle facts are invalid.");
+          }
+          const fields = vehicle as Record<string, unknown>;
+          const facts = [fields.category, fields.manufacturer, fields.model];
+          if (typeof fields.vehicleId !== "string" || !facts.every((fact) => fact === null || typeof fact === "string")) {
+            throw new TypeError("Vehicle facts are invalid.");
+          }
+          setResult([fields.vehicleId, ...facts]
             .filter((value) => value !== null).join(" · "));
         } catch {
           setResult("Vehicle lookup failed");

@@ -77,6 +77,30 @@ describe("shared production example host", () => {
       expect(authenticatedViaNextCookie.status).toBe(200);
       expect(await authenticatedViaNextCookie.json()).toMatchObject({ organizationId });
 
+      const sessionProbe = origin + host.publicMountPaths.apiPath + "/browser-session";
+      const initialProbe = await host.next.GET(new Request(sessionProbe, { headers: { cookie } }));
+      expect(initialProbe.headers.get("cache-control")).toBe("no-store");
+      const generation: string = (await initialProbe.json()).generation;
+      expect(generation).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+      const generationHeader = { "x-reserbase-example-session": generation };
+      const currentBrowser = await host.next.GET(new Request(authorizationPath, {
+        headers: { ...generationHeader, cookie },
+      }));
+      expect(currentBrowser.status).toBe(200);
+      const replacement = await host.authAdapter.identity.issueSession({
+        principalId, organizationId, permissionVersion: 0, expiresInSeconds: 600, source: "PASSWORD",
+      });
+      const replacementCookie = `__Host-reserbase_session=${replacement.token}`;
+      const changed = await host.next.GET(new Request(authorizationPath, {
+        headers: { ...generationHeader, cookie: replacementCookie },
+      }));
+      expect(changed.status).toBe(409);
+      expect(await changed.json()).toMatchObject({ code: "BROWSER_SESSION_CHANGED" });
+      const replacementProbe = await host.next.GET(new Request(sessionProbe, { headers: { cookie: replacementCookie } }));
+      const replacementGeneration = (await replacementProbe.json()).generation;
+      expect(replacementGeneration).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+      expect(replacementGeneration).not.toBe(generation);
+
       const password = "Academy-Session-Test-Password-1";
       await host.authAdapter.identity.setPassword({ principalId, password });
       const auth = host.next.authRouteHandlers!;

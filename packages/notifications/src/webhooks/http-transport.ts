@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 
 import {
   createWebhookFailureMetadata,
+  normalizeWebhookResponseContentType,
   WebhookDeliveryFailureError,
 } from "@reserbase/core";
 
@@ -23,17 +24,6 @@ function integer(value: unknown, label: string, maximum: number) {
     throw new TypeError(`${label} is invalid.`);
   }
   return value as number;
-}
-
-function contentType(value: string | string[] | undefined) {
-  const selected = Array.isArray(value) ? value[0] : value;
-  if (
-    typeof selected !== "string"
-    || selected.trim().length === 0
-    || selected.length > 255
-    || /[\r\n]/u.test(selected)
-  ) return null;
-  return selected;
 }
 
 function validateRequest(request: WebhookHttpRequest) {
@@ -130,8 +120,13 @@ export function createNodeWebhookHttpTransport(config: Readonly<{
           headers: input.headers,
           ...(isIP(input.hostname) === 0 ? { servername: input.hostname } : {}),
           agent: false,
-          lookup(_hostname, _options, callback) {
-            callback(null, input.address, input.family);
+          rejectUnauthorized: true,
+          lookup(_hostname, options, callback) {
+            if (options.all === true) {
+              callback(null, [{ address: input.address, family: input.family }]);
+            } else {
+              callback(null, input.address, input.family);
+            }
           },
         };
         outgoing = request(options, (incoming) => {
@@ -143,7 +138,7 @@ export function createNodeWebhookHttpTransport(config: Readonly<{
           }
           const metadata = () => Object.freeze({
             status,
-            contentType: contentType(incoming.headers["content-type"]),
+            contentType: normalizeWebhookResponseContentType(incoming.headers["content-type"]),
             bodyBytes: responseBytes,
             durationMilliseconds: Math.min(
               Math.max(0, Date.now() - startedAt),

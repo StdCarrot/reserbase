@@ -53,10 +53,8 @@ type LambdaProofResult = {
 
 const execFileAsync = promisify(execFile);
 const appRoot = resolve(import.meta.dirname, "..");
-const generatedFunctionRoot = resolve(
-  appRoot,
-  ".open-next/server-functions/default",
-);
+const artifactRoot = process.env.RESERBASE_LAMBDA_ARTIFACT;
+const generatedFunctionRoot = resolve(artifactRoot ?? appRoot, "server-functions/default");
 const generatedHandlerPath = resolve(
   generatedFunctionRoot,
   "index.mjs",
@@ -188,6 +186,7 @@ describe("OpenNext AWS Lambda artifact", () => {
   });
 
   test("invokes a self-contained function bundle outside the workspace", async () => {
+    expect(artifactRoot, "Set RESERBASE_LAMBDA_ARTIFACT to the audited build output").toBeTruthy();
     expect(existsSync(generatedHandlerPath)).toBe(true);
     expect(existsSync(generatedConfigPath)).toBe(true);
 
@@ -205,10 +204,6 @@ describe("OpenNext AWS Lambda artifact", () => {
       isolatedFunctionRoot,
       "apps/reference-next/open-next.config.mjs",
     );
-    const isolatedEnvironment: NodeJS.ProcessEnv = { ...process.env };
-    delete isolatedEnvironment.NODE_OPTIONS;
-    delete isolatedEnvironment.NODE_PATH;
-
     try {
       const isolatedArtifacts = (await readdir(isolatedFunctionRoot, {
         recursive: true,
@@ -226,7 +221,9 @@ describe("OpenNext AWS Lambda artifact", () => {
           cwd: isolatedFunctionRoot,
           encoding: "utf8",
           env: {
-            ...isolatedEnvironment,
+            HOME: temporaryRoot,
+            TMPDIR: temporaryRoot,
+            NODE_ENV: "production",
             AWS_EC2_METADATA_DISABLED: "true",
             NEXT_TELEMETRY_DISABLED: "1",
             RESERBASE_DATABASE_PATH: ":memory:",

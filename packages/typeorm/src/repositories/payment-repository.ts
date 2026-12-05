@@ -253,14 +253,14 @@ export function createTypeOrmPaymentRepository(dataSource: DataSource, suppliedM
       if (!["PENDING", "CAPTURED", "DECLINED", "CANCELLED", "FAILED"].includes(input.result)) throw new TypeError("Payment provider result is invalid.");
       return writeTransaction(dataSource, suppliedManager, async (manager) => {
         const row = await lockPayment(manager, orgId, input.paymentIntentId);
-        if (input.providerSequence < Number(row.lastProviderSequence)) return paymentFromRow(row);
-        if (input.providerSequence === Number(row.lastProviderSequence)) {
-          if (row.lastProviderEventId === input.providerEventId) return paymentFromRow(row);
-          throw new StableError("PAYMENT_PROVIDER_SEQUENCE_CONFLICT", "The provider sequence conflicts with an existing event.");
-        }
         if (row.providerReference !== null && row.providerReference !== input.providerReference) throw new StableError("PAYMENT_PROVIDER_REFERENCE_CONFLICT", "The provider reference conflicts with the payment intent.");
         const pendingState = row.state === "CANCEL_PENDING" ? "CANCEL_PENDING" : "RECONCILING";
         const nextState: PaymentIntentState = input.result === "CAPTURED" ? "CAPTURED" : input.result === "CANCELLED" ? "CANCELLED" : input.result === "PENDING" ? pendingState : "FAILED";
+        if (input.providerSequence < Number(row.lastProviderSequence)) return paymentFromRow(row);
+        if (input.providerSequence === Number(row.lastProviderSequence)) {
+          if (row.state === nextState) return paymentFromRow(row);
+          throw new StableError("PAYMENT_PROVIDER_SEQUENCE_CONFLICT", "The provider sequence conflicts with an existing event.");
+        }
         if (terminalPaymentState(row.state) && row.state !== nextState) throw new StableError("PAYMENT_STATE_CONFLICT", "The provider result cannot change terminal payment state.");
         const now = await readDatabaseTime(manager);
         row.state = nextState; row.providerReference = input.providerReference; row.lastProviderSequence = input.providerSequence;
@@ -332,13 +332,13 @@ export function createTypeOrmPaymentRepository(dataSource: DataSource, suppliedM
       if (!["PENDING", "SUCCEEDED", "FAILED"].includes(input.result)) throw new TypeError("Refund provider result is invalid.");
       return writeTransaction(dataSource, suppliedManager, async (manager) => {
         const row = await lockRefund(manager, orgId, input.refundIntentId);
-        if (input.providerSequence < Number(row.lastProviderSequence)) return refundFromRow(row);
-        if (input.providerSequence === Number(row.lastProviderSequence)) {
-          if (row.lastProviderEventId === input.providerEventId) return refundFromRow(row);
-          throw new StableError("PAYMENT_PROVIDER_SEQUENCE_CONFLICT", "The provider sequence conflicts with an existing event.");
-        }
         if (row.providerReference !== null && row.providerReference !== input.providerReference) throw new StableError("PAYMENT_PROVIDER_REFERENCE_CONFLICT", "The provider reference conflicts with the refund intent.");
         const nextState: RefundIntentState = input.result === "SUCCEEDED" ? "SUCCEEDED" : input.result === "PENDING" ? "RECONCILING" : "FAILED";
+        if (input.providerSequence < Number(row.lastProviderSequence)) return refundFromRow(row);
+        if (input.providerSequence === Number(row.lastProviderSequence)) {
+          if (row.state === nextState) return refundFromRow(row);
+          throw new StableError("PAYMENT_PROVIDER_SEQUENCE_CONFLICT", "The provider sequence conflicts with an existing event.");
+        }
         if (terminalRefundState(row.state) && row.state !== nextState) throw new StableError("PAYMENT_STATE_CONFLICT", "The provider result cannot change terminal refund state.");
         const now = await readDatabaseTime(manager);
         row.state = nextState; row.providerReference = input.providerReference; row.lastProviderSequence = input.providerSequence;

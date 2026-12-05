@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
 import { loadConfig, type InstallationConfig } from "../config/load-config.js";
@@ -58,19 +58,15 @@ function meetsMinimum(
     ));
 }
 
-async function packageVersion(root: string, name: string): Promise<unknown> {
+const executingCliManifest = new URL("../../package.json", import.meta.url);
+
+async function packageManifest(root: string, name: string) {
   // Check packages visible from the host, including dependencies hoisted in its
   // workspace. The CLI's NODE_PATH can contain packages absent from the host.
   let directory = resolve(root);
   for (;;) {
     try {
-      const manifest: unknown = JSON.parse(await readFile(
-        resolve(directory, "node_modules", name, "package.json"), "utf8",
-      ));
-      if (typeof manifest === "object" && manifest !== null && "version" in manifest) {
-        return manifest.version;
-      }
-      return null;
+      return await realpath(resolve(directory, "node_modules", name, "package.json"));
     } catch (error) {
       if (typeof error !== "object" || error === null || !("code" in error) || error.code !== "ENOENT") {
         return null;
@@ -79,6 +75,24 @@ async function packageVersion(root: string, name: string): Promise<unknown> {
     const parent = dirname(directory);
     if (parent === directory) return undefined;
     directory = parent;
+  }
+}
+
+async function packageVersion(path: string | URL | null | undefined): Promise<unknown> {
+  if (path == null) return path;
+  try {
+    const manifest: unknown = JSON.parse(await readFile(path, "utf8"));
+    if (typeof manifest === "object" && manifest !== null && "version" in manifest) return manifest.version;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function requireHostCli(root: string) {
+  const host = await packageManifest(root, "@reserbase/cli");
+  if (host !== await realpath(executingCliManifest)) {
+    throw new Error("Run the CLI installed in the selected host to apply changes.");
   }
 }
 
@@ -96,9 +110,9 @@ export async function checkCompatibility(
     && process.release.lts === undefined;
   const checkedDependencies: VersionRequirement[] = [...dependencies, drivers[config.database.namespace.dialect]];
   const versions = new Map(await Promise.all(checkedDependencies.map(async ({ packageName }) => [
-    packageName, await packageVersion(root, packageName),
+    packageName, await packageVersion(await packageManifest(root, packageName)),
   ] as const)));
-  const cliVersion = versions.get("@reserbase/cli");
+  const cliVersion = await packageVersion(executingCliManifest);
   const expectedVersion = typeof cliVersion === "string" ? cliVersion.replace(/^v/u, "") : undefined;
   const packages = checkedDependencies.map((dependency) => {
     const metadata = versions.get(dependency.packageName);
@@ -106,7 +120,7 @@ export async function checkCompatibility(
     const distributionVersion = typeof metadata === "string" ? metadata.replace(/^v/u, "") : undefined;
     const compatible = installed !== undefined
       && (dependency.version === undefined
-        ? expectedVersion === undefined || distributionVersion === expectedVersion
+        ? distributionVersion === expectedVersion
         : installed[0] === dependency.version[0] && meetsMinimum(installed, dependency.version));
     return Object.freeze({
       name: dependency.packageName,

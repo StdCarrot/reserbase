@@ -10,6 +10,7 @@ import {
   createConfiguredOpenApiDocument,
   defineReserbaseExtension,
   findOpenApiBreakingChanges,
+  findRetainedOpenApiBreakingChanges,
 } from "../src/index.js";
 
 function snapshot() {
@@ -41,6 +42,37 @@ const ONE_TIME_SECRET_OPERATION_IDS = [
 ] as const;
 
 describe("core OpenAPI 3.1 contract", () => {
+  test("publishes the runtime limits and permits partial scope and credential bodies", () => {
+    const document = CORE_OPENAPI_DOCUMENT as Record<string, any>;
+    const requiredFor = (id: string) => (
+      operation(document, id).requestBody.content["application/json"].schema.required
+    );
+    expect(requiredFor("scope.update")).toEqual([]);
+    expect(requiredFor("apiCredential.create")).toEqual(["label", "scopes", "subjectKind"]);
+    expect(requiredFor("applicationPassword.create")).toEqual(["label"]);
+    expect(operation(document, "user.list").parameters.find(({ name }: { name: string }) => (
+      name === "limit"
+    )).schema.maximum).toBe(100);
+  });
+
+  test("describes organization selection for the configured host", () => {
+    const configured = (organizationContext: "CREDENTIAL_BOUND" | "HOST_RESOLVED") => (
+      operation(createConfiguredOpenApiDocument([], {
+        organizationContext, apiPath: "/reservations", operations: ["availability.read"],
+      }), "availability.read")
+    );
+    const credentialBound = configured("CREDENTIAL_BOUND");
+    const hostResolved = configured("HOST_RESOLVED");
+    expect(credentialBound.security).toEqual([{ bearerAuth: [] }]);
+    expect(credentialBound.parameters).not.toContainEqual(
+      expect.objectContaining({ name: "X-Organization-Id" }),
+    );
+    expect(hostResolved.security).toEqual([{}, { bearerAuth: [] }]);
+    expect(hostResolved.parameters).toContainEqual(
+      expect.objectContaining({ name: "X-Organization-Id", required: false }),
+    );
+  });
+
   test("derives every stable operation from the route and operation catalogs", () => {
     const document = CORE_OPENAPI_DOCUMENT as unknown as Record<string, any>;
     const productPaths = Object.entries(document.paths).filter(([, path]: [string, any]) => (
@@ -52,7 +84,7 @@ describe("core OpenAPI 3.1 contract", () => {
 
     expect(document.openapi).toBe("3.1.0");
     expect(new Set(operations)).toEqual(new Set(CORE_OPERATION_IDS));
-    expect(operations).toHaveLength(116);
+    expect(operations).toHaveLength(117);
     expect(productPaths).toHaveLength(new Set(
       CORE_ROUTES.map(({ path }) => path),
     ).size);
@@ -95,7 +127,7 @@ describe("core OpenAPI 3.1 contract", () => {
     const document = CORE_OPENAPI_DOCUMENT as unknown as Record<string, any>;
     const create = operation(document, "booking.create");
     expect(create.parameters).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "X-Organization-Id", required: true }),
+      expect.objectContaining({ name: "X-Organization-Id", required: false }),
       expect.objectContaining({ name: "Idempotency-Key", required: true }),
     ]));
     expect(create.responses).toHaveProperty("201");
@@ -282,7 +314,9 @@ describe("OpenAPI compatibility classification", () => {
       new URL("./fixtures/openapi-v1-baseline.json", import.meta.url),
       "utf8",
     ));
-    expect(findOpenApiBreakingChanges(baseline, CORE_OPENAPI_DOCUMENT)).toEqual([]);
+    expect(findRetainedOpenApiBreakingChanges(baseline, CORE_OPENAPI_DOCUMENT)).toEqual([]);
+    expect(findOpenApiBreakingChanges(baseline, CORE_OPENAPI_DOCUMENT))
+      .toContain("parameter narrowed: user.list query limit");
   });
 
   test("rejects removed operations, narrowed inputs, error changes, and responses", () => {

@@ -26,25 +26,31 @@ export interface NotificationDelivery {
   readonly state: NotificationDeliveryState;
   readonly attemptCount: number;
   readonly deliveredAt: string | null;
+  readonly redactedAt?: string;
   readonly failureCode: string | null;
   readonly failureMessage: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
 
+export const EMPTY_NOTIFICATION_SNAPSHOT: NotificationRenderedSnapshot = Object.freeze({
+  subject: "", text: "", html: null,
+});
+
 export interface NotificationDeliveryPlanInput {
   readonly organizationId: string;
   readonly eventId: string;
-  readonly deliveries: readonly Omit<
+  readonly deliveries: readonly (Omit<
     NotificationDelivery,
     | "state"
     | "attemptCount"
     | "deliveredAt"
+    | "redactedAt"
     | "failureCode"
     | "failureMessage"
     | "createdAt"
     | "updatedAt"
-  >[];
+  > & Readonly<{ renderFailure?: true }>)[];
 }
 
 export interface NotificationDeliveryStore {

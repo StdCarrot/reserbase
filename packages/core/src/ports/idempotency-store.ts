@@ -78,6 +78,7 @@ export interface IdempotencyStoreClaimInput {
   readonly operationId: string;
   readonly keyDigest: string;
   readonly requestFingerprint: string;
+  readonly legacyRequestFingerprints?: readonly string[];
   readonly retentionSeconds: number;
 }
 
@@ -108,6 +109,7 @@ export interface IdempotencyStore {
     scope: OperationScope,
     input: IdempotencyFailureCompletionInput,
   ): Promise<StoredIdempotencyFailure>;
+  abandon?(scope: OperationScope, claimId: string): Promise<void>;
 }
 
 function requireExactKeys(

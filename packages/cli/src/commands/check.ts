@@ -21,7 +21,8 @@ export async function check(
 ): Promise<InstallationCheckReport> {
   const config = await loadConfig(root);
   const { dialect, strategy } = config.database.namespace;
-  const missingEnvironment = [...new Set([config.database.connectionEnv, ...config.requiredEnv])]
+  const caEnv = config.database.mysqlTls?.caEnv;
+  const missingEnvironment = [...new Set([config.database.connectionEnv, ...(caEnv ? [caEnv] : []), ...config.requiredEnv])]
     .filter((name) => !env[name]?.trim());
   const compatibility = await checkCompatibility(root, config, nodeVersion);
   return Object.freeze({

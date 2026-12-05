@@ -188,6 +188,9 @@ export async function seedSalon(env: Readonly<NodeJS.ProcessEnv>) {
       if (mode === "deferred" || mode === "payment") await tenancy.policyAssignments.put(context, {
         owner, policyKey: "approval", value: { state: "VALUE", value: true },
       });
+      if (mode === "hold") await tenancy.policyAssignments.put(context, {
+        owner, policyKey: "holdMinutes", value: { state: "VALUE", value: 10 },
+      });
       if (mode === "payment") {
         await tenancy.policyAssignments.put(context, {
           owner, policyKey: "refundPolicy", value: { state: "VALUE", value: { mode: "FULL_OR_PARTIAL" } },

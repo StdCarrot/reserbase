@@ -23,6 +23,13 @@ export interface RateLimitConfig {
   readonly limit?: number;
   readonly windowSeconds?: number;
   readonly store?: RateLimitStore;
+  /** The store and key must be usable before authentication or database initialization. */
+  readonly admission?: Readonly<{
+    limit?: number;
+    windowSeconds?: number;
+    store?: RateLimitStore;
+    key?: (request: Request) => string | Promise<string>;
+  }>;
   readonly key?: (
     request: Request,
     context: ReserbaseRequestContext,
@@ -33,6 +40,12 @@ export interface ResolvedRateLimitConfig {
   readonly limit: number;
   readonly windowSeconds: number;
   readonly store?: RateLimitStore;
+  readonly admission?: Readonly<{
+    limit: number;
+    windowSeconds: number;
+    store: RateLimitStore;
+    key: (request: Request) => string | Promise<string>;
+  }>;
   readonly key: (
     request: Request,
     context: ReserbaseRequestContext,
@@ -62,7 +75,7 @@ function defaultKey(_request: Request, context: ReserbaseRequestContext) {
 
 export function resolveRateLimitConfig(
   input: RateLimitConfig | undefined,
-): ResolvedRateLimitConfig {
+): ResolvedRateLimitConfig & Required<Pick<ResolvedRateLimitConfig, "admission">> {
   if (
     input !== undefined
     && (
@@ -74,10 +87,25 @@ export function resolveRateLimitConfig(
   ) {
     throw new TypeError("Rate limit configuration is invalid.");
   }
+  const admission = input?.admission;
+  if (admission !== undefined && (
+    typeof admission !== "object"
+    || admission === null
+    || (admission.store !== undefined && typeof admission.store.consume !== "function")
+    || (admission.key !== undefined && typeof admission.key !== "function")
+  )) {
+    throw new TypeError("REST admission limit configuration is invalid.");
+  }
   return Object.freeze({
     limit: positiveInteger(input?.limit, 100, 1_000_000),
     windowSeconds: positiveInteger(input?.windowSeconds, 60, 86_400),
     ...(input?.store === undefined ? {} : { store: input.store }),
+    admission: Object.freeze({
+      limit: positiveInteger(admission?.limit, 1_000, 1_000_000),
+      windowSeconds: positiveInteger(admission?.windowSeconds, 60, 86_400),
+      store: admission?.store ?? createMemoryRateLimitStore(),
+      key: admission?.key ?? (() => "rest"),
+    }),
     key: input?.key ?? defaultKey,
   });
 }

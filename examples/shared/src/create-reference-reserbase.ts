@@ -1,6 +1,8 @@
+import { createHmac } from "node:crypto";
 import {
   createAuthAdapter,
   createAuthInteractionService,
+  createDefaultIdentityService,
   createExchangeCredentialService,
   createOAuthManagementStore,
   hasActiveOrganizationMembership,
@@ -13,6 +15,8 @@ import {
 } from "@reserbase/caldav";
 import {
   createReserbase,
+  createSystemOperationScope,
+  type OrganizationMembership,
   type ProbeResult,
   type ReserbaseConfig,
   type ReserbaseInstance,
@@ -20,14 +24,17 @@ import {
 import {
   createNextAuthInteractionRenderer,
   createNextReserbase,
+  prepareNextRequest,
   type NextRequestContextConfig,
   type NextProxy,
   type NextReserbaseInstance,
 } from "@reserbase/next";
 import {
   createOperationalProbeBearerAccess,
+  REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
   createPublicMountPaths,
   createReserbaseServer,
+  createSystemAuditService,
   type AuthInteractionRenderer,
   type AuthorizedCoreOperationServices,
   type ExtensionRegistry,
@@ -45,11 +52,14 @@ import type { resolveReferenceIdentityConfiguration } from "./public-origin.js";
 import {
   createTypeOrmCalendarRepository,
   createTypeOrmExchangeCredentialRepository,
+  createTypeOrmMaintenanceJobRepository,
   createTypeOrmOutboxRepository,
   createTypeOrmPublicOccurrenceRepository,
+  createTypeOrmSystemAuditRepository,
 } from "@reserbase/typeorm";
 import { createReferenceDeliveryComposition } from "./delivery-runtime.js";
-import type { DataSource } from "typeorm";
+import { CUSTOMER_SESSION_HEADER, CUSTOMER_SESSION_PATH } from "./browser-session.js";
+import { In, type DataSource, type EntityManager } from "typeorm";
 
 function available(componentName: string): ProbeResult {
   return Object.freeze({
@@ -104,6 +114,8 @@ export interface ReferenceReserbaseConfig {
   readonly credentialProtectionKey: Uint8Array;
   readonly extensionRegistry?: ExtensionRegistry;
   readonly preparePublicCreation?: PublicBookingCreationPreparation;
+  readonly schedulingCancellationReasons?: ReadonlySet<string>;
+  readonly browserSession?: boolean;
   readonly expiredHoldActorPrincipalId?: string;
   readonly maintenanceStore?: NonNullable<ReserbaseServerConfig<DataSource>["jobExecution"]>["maintenanceStore"];
   readonly renderer?: AuthInteractionRenderer;
@@ -134,10 +146,27 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
   const publicMountPaths = createPublicMountPaths();
   const authIssuer = identityConfiguration.issuer;
   const authInteractionBasePath = identityConfiguration.interactionBasePath;
+  const mfaRequiredOrganizationIds = identityConfiguration.mfaRequiredOrganizationIds;
   const webhookSecrets = createReferenceWebhookSecretStore(credentialProtectionKey);
   const createdAuthAdapter = createAuthAdapter({
     credentialProtectionKey,
     dataSource,
+    interactiveAudit: {
+      async append(event, manager, requestId) {
+        const scope = createSystemOperationScope({
+          principal: { kind: "principal", principalId: event.principalId },
+          requestId,
+        });
+        const audit = createSystemAuditService({ store: createTypeOrmSystemAuditRepository(dataSource, manager) });
+        await audit.append(scope, {
+          action: event.action,
+          target: event.sessionId === undefined
+            ? { type: "principal", id: event.principalId }
+            : { type: "auth-session", id: event.sessionId },
+          changeSummary: event.credentialId === undefined ? {} : { credentialId: event.credentialId },
+        });
+      },
+    },
     issuer: authIssuer,
     publicOrigin: identityConfiguration.publicOrigin,
     publicClients: [{
@@ -146,9 +175,26 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     }],
     resourceAudience: identityConfiguration.resourceAudience,
     resourceScopes: ["api:read", "api:write", "calendar:read", "calendar:write"],
+    ...(mfaRequiredOrganizationIds === undefined ? {} : {
+      async requiresTotp(principalId, manager) {
+        if (await manager.getRepository("ReserbasePrincipalSystemRole").existsBy({ principalId, role: "SYSTEM_ADMIN" })) {
+          return true;
+        }
+        const memberships = await manager.getRepository<OrganizationMembership>("ReserbaseMembership")
+          .createQueryBuilder("membership")
+          .innerJoin("ReserbaseOrganization", "organization", "organization.organizationId = membership.organizationId")
+          .where({ principalId, state: "ACTIVE", organizationId: In(mfaRequiredOrganizationIds) })
+          .andWhere("organization.state = :active", { active: "ACTIVE" })
+          .getMany();
+        return memberships.some(({ roles }) => roles.includes("ORG_ADMIN"));
+      },
+    }),
   });
   const authAdapter = Object.freeze({
     ...createdAuthAdapter,
+    managementCapabilities: Object.freeze([
+      ...createdAuthAdapter.managementCapabilities, "manage-clients", "manage-signing-keys",
+    ] as const),
     oauth: Object.freeze({
       ...createdAuthAdapter.oauth,
       async handle(request: Request) {
@@ -178,16 +224,19 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
       dataSource,
     });
   });
-  const resolveExchangeCredentials = retryableSingleFlight(async () => {
-    await initializeReferenceCompositionDataSource();
-    return createExchangeCredentialService({
+  const bindExchangeCredentials = (manager?: EntityManager) => (
+    createExchangeCredentialService({
       audience: identityConfiguration.resourceAudience,
       credentialProtectionKey,
       dataSource,
       issuer: authIssuer,
       permissionVersion: async () => 0,
-      repository: createTypeOrmExchangeCredentialRepository(dataSource),
-    });
+      repository: createTypeOrmExchangeCredentialRepository(dataSource, manager),
+    })
+  );
+  const resolveExchangeCredentials = retryableSingleFlight(async () => {
+    await initializeReferenceCompositionDataSource();
+    return bindExchangeCredentials();
   });
   const delivery = createReferenceDeliveryComposition({
     credentialProtectionKey,
@@ -201,10 +250,18 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     credentialProtectionKey,
     dataSource,
     preparePublicCreation: config.preparePublicCreation,
+    schedulingCancellationReasons: config.schedulingCancellationReasons,
     expiredHoldActorPrincipalId: config.expiredHoldActorPrincipalId,
     identity: authAdapter.identity,
     initializeDataSource: initializeReferenceCompositionDataSource,
     resolveExchangeCredentials,
+    resolveTransactionalCredentials: bindExchangeCredentials,
+    resolveTransactionalIdentity(administrativeManager) {
+      return createDefaultIdentityService({ credentialProtectionKey, dataSource, administrativeManager });
+    },
+    resolveTransactionalOAuthManagement(administrativeManager) {
+      return createOAuthManagementStore({ credentialProtectionKey, dataSource, administrativeManager });
+    },
     resolveOAuthManagement,
     async resolveProviderStates() {
       return (await delivery.resolveRuntime()).providerStates;
@@ -381,7 +438,12 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     ...(config.migrationDiagnostics === undefined ? {} : { migrationDiagnostics: config.migrationDiagnostics }),
     ...(config.extensionRegistry === undefined ? {} : { extensionRegistry: config.extensionRegistry }),
     jobExecution: {
-      maintenanceStore: config.maintenanceStore,
+      maintenanceStore: config.maintenanceStore ?? ((initializedDataSource) => (
+        createTypeOrmMaintenanceJobRepository(initializedDataSource, {
+          actorPrincipalId: config.expiredHoldActorPrincipalId ?? REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
+          webhookSecrets,
+        })
+      )),
       delivery: {
         outboxStore: (initializedDataSource) => (
           createTypeOrmOutboxRepository(initializedDataSource)
@@ -391,6 +453,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     },
   });
   const initialNext = createNextReserbase({ server, requestContext: config.requestContext });
+  const browserSessionPath = `${publicMountPaths.apiPath}${CUSTOMER_SESSION_PATH}`;
   const next = Object.freeze({
     ...initialNext,
     GET: normalizeOrigin(initialNext.GET),
@@ -409,9 +472,30 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
   };
 
   function normalizeOrigin(method: (request: Request) => Promise<Response>) {
-    return (request: Request) => method(withReferencePublicOrigin(
-      request, identityConfiguration.publicOrigin,
-    ));
+    return async (request: Request) => {
+      const normalized = withReferencePublicOrigin(request, identityConfiguration.publicOrigin);
+      const sessionProbe = normalized.method === "GET" && new URL(normalized.url).pathname === browserSessionPath;
+      const supplied = normalized.headers.get(CUSTOMER_SESSION_HEADER);
+      if (config.browserSession && (sessionProbe || supplied !== null)) {
+        const read = new Request(normalized.url, { headers: normalized.headers });
+        const context = await core.resolveRequestContext(prepareNextRequest(read, initialNext.requestContext).request);
+        const generation = context.principal.kind === "principal" && context.sessionId !== undefined
+          ? createHmac("sha256", credentialProtectionKey).update(JSON.stringify([
+              "example-browser-session", context.sessionId, context.principal.principalId, context.organizationId,
+            ])).digest("base64url")
+          : "anonymous";
+        const headers = { "cache-control": "no-store", "x-request-id": context.requestId };
+        if (sessionProbe) return Response.json({ generation }, { headers });
+        if (supplied !== generation) {
+          return Response.json({
+            code: "BROWSER_SESSION_CHANGED",
+            message: "The browser session changed.",
+            requestId: context.requestId,
+          }, { status: 409, headers: { ...headers, [CUSTOMER_SESSION_HEADER]: "changed" } });
+        }
+      }
+      return method(normalized);
+    };
   }
 
   return Object.freeze({

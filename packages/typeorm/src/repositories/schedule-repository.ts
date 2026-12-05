@@ -23,7 +23,7 @@ import {
   normalizeForeignKeyFailure,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runInTransaction } from "./transaction.js";
+import { repositoryTransactionAccess, runInTransaction } from "./transaction.js";
 
 async function lockOwnerAndSchedule(
   manager: EntityManager,
@@ -103,7 +103,7 @@ function parseArray(value: string, label: string): unknown[] {
   return parsed;
 }
 
-async function findSchedule(
+export async function findSchedule(
   manager: EntityManager,
   organizationId: string,
   owner: ScheduleOwnerReference,
@@ -149,9 +149,22 @@ async function findSchedule(
   });
 }
 
+export function runScheduleReadInTransaction<T>(
+  dataSource: DataSource,
+  read: (manager: EntityManager) => Promise<T>,
+): Promise<T> {
+  const isolation = dataSource.options.type === "postgres"
+    || dataSource.options.type === "mysql"
+    ? "REPEATABLE READ"
+    : undefined;
+  return runInTransaction(dataSource, read, isolation);
+}
+
 export function createTypeOrmScheduleRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): ScheduleRepository {
+  const access = repositoryTransactionAccess(dataSource, suppliedManager);
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
   }
@@ -159,22 +172,17 @@ export function createTypeOrmScheduleRepository(
     async find(context, suppliedOwner) {
       const organizationId = requireTrustedOrganizationId(context);
       const owner = requireCreatedScheduleOwnerReference(suppliedOwner);
-      const isolation = dataSource.options.type === "postgres"
-        || dataSource.options.type === "mysql"
-        ? "REPEATABLE READ"
-        : undefined;
-      return runInTransaction(
-        dataSource,
-        (manager) => findSchedule(manager, organizationId, owner),
-        isolation,
-      );
+      const read = (manager: EntityManager) => findSchedule(manager, organizationId, owner);
+      return suppliedManager === undefined
+        ? runScheduleReadInTransaction(dataSource, read)
+        : access.read(read);
     },
     async replace(context, suppliedOwner, suppliedSchedule) {
       const organizationId = requireTrustedOrganizationId(context);
       const owner = requireCreatedScheduleOwnerReference(suppliedOwner);
       const schedule = requireCreatedSchedule(suppliedSchedule);
       try {
-        return await runInTransaction(dataSource, async (manager) => {
+        return await access.write(async (manager) => {
           await lockOwnerAndSchedule(manager, organizationId, owner);
           const where = {
             organizationId,

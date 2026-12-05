@@ -6,10 +6,13 @@ import {
 } from "@reserbase/auth";
 import {
   resolveInheritedPolicy,
+  type Booking,
+  type PublicBookingQueryRepository,
   type TrustedOrganizationContext,
   type WebhookSecretStore,
 } from "@reserbase/core";
 import {
+  CORE_OPERATION_CATALOG,
   CORE_OPERATION_IDS,
   createAuditQueryService,
   createAuthorizedCoreOperationServices,
@@ -26,6 +29,7 @@ import {
   createOAuthManagementOperationServices,
   createOccurrenceService,
   createOrganizationMutationSupport,
+  organizationScope,
   createPaymentSagaService,
   createPolicyService,
   createPublicAuthorizationService,
@@ -39,11 +43,13 @@ import {
   createWebhookSubscriptionOperationServices,
   createWebhookTestEnqueuer,
   operationResult,
+  runPublicMutationTransaction,
   type AuthorizedCoreOperationServices,
   type CoreOperationServiceFamilies,
   type CoreOperationServices,
   type ProviderStateView,
   type PublicAuthorizationService,
+  type PublicBookingCancelCommand,
   type PublicBookingCreationPreparation,
 } from "@reserbase/server";
 import {
@@ -66,8 +72,10 @@ import {
   createTypeOrmWebhookRepository,
   createTypeOrmOutboxRepository,
   readDatabaseTime,
+  runInTransaction,
+  runTypeOrmBookingTransitionTransaction,
 } from "@reserbase/typeorm";
-import type { DataSource } from "typeorm";
+import type { DataSource, EntityManager } from "typeorm";
 
 import {
   findReferenceDeliveryOnboardingRecovery,
@@ -81,9 +89,13 @@ export interface ReferenceOperationCompositionConfig {
   readonly webhookSecrets: WebhookSecretStore;
   readonly calendarBasePath?: string;
   readonly preparePublicCreation?: PublicBookingCreationPreparation;
+  readonly schedulingCancellationReasons?: ReadonlySet<string>;
   readonly expiredHoldActorPrincipalId?: string;
   initializeDataSource(): Promise<DataSource>;
   resolveExchangeCredentials(): Promise<ExchangeCredentialService>;
+  resolveTransactionalCredentials?(manager: EntityManager): ExchangeCredentialService;
+  resolveTransactionalIdentity?(manager: EntityManager): DefaultIdentityService;
+  resolveTransactionalOAuthManagement?(manager: EntityManager): OAuthManagementStore;
   resolveOAuthManagement(): Promise<OAuthManagementStore>;
   resolveProviderStates(): Promise<readonly ProviderStateView[]>;
 }
@@ -212,10 +224,12 @@ export function createLazyAuthorizedOperationServices(config: Readonly<{
 function createExternalIdentityManagement(
   dataSource: DataSource,
   credentialProtectionKey: Uint8Array,
+  administrativeManager?: EntityManager,
 ) {
   return createExternalIdentityService({
     credentialProtectionKey,
     dataSource,
+    administrativeManager,
   });
 }
 
@@ -238,32 +252,65 @@ function asFamilyService(service: object): ReferenceOperationFamilyService {
   return service as ReferenceOperationFamilyService;
 }
 
+const transactionBoundFamilies = new Set<ReferenceOperationFamily>([
+  "systemOrganization",
+  "organization",
+  "scope",
+  "membership",
+  "resource",
+  "resourcePool",
+  "service",
+  "serviceOffering",
+  "policy",
+  "schedule",
+  "occurrence",
+  "waitlist",
+  "webhookSubscription",
+  "notificationTemplate",
+  "deadLetter",
+]);
+
+function runReferenceMutationTransaction<T>(
+  dataSource: DataSource,
+  family: ReferenceOperationFamily,
+  run: (manager: EntityManager) => Promise<T>,
+) {
+  if (dataSource.options.type !== "better-sqlite3" && (
+    family === "notificationTemplate" || family === "webhookSubscription"
+    || family === "oauthClient" || family === "signingKey"
+  )) {
+    return runInTransaction(dataSource, run, "SERIALIZABLE");
+  }
+  return runTypeOrmBookingTransitionTransaction(dataSource, run);
+}
+
 function createReferenceOperationFamilyComposer(
   config: ReferenceOperationCompositionConfig,
 ) {
-  const resolveSystemFoundation = retryableSingleFlight(async () => {
-    const dataSource = await requireInitializedDataSource(config);
+  const systemFoundation = (dataSource: DataSource, manager?: EntityManager) => {
     const mutationExecutor = createPublicMutationExecutor({
       idempotency: createIdempotencyService({
-        store: createTypeOrmSystemIdempotencyRepository(dataSource),
+        store: createTypeOrmSystemIdempotencyRepository(dataSource, manager),
       }),
     });
     const audit = createSystemAuditService({
-      store: createTypeOrmSystemAuditRepository(dataSource),
+      store: createTypeOrmSystemAuditRepository(dataSource, manager),
     });
     return Object.freeze({ audit, mutationExecutor });
-  });
-  const resolveOrganizationMutations = retryableSingleFlight(async () => {
-    const dataSource = await requireInitializedDataSource(config);
-    return createOrganizationMutationSupport({
-      audit: createTypeOrmAuditRepository(dataSource),
+  };
+  const resolveSystemFoundation = retryableSingleFlight(async () => (
+    systemFoundation(await requireInitializedDataSource(config))
+  ));
+  const organizationMutations = (dataSource: DataSource, manager?: EntityManager) => (
+    createOrganizationMutationSupport({
+      audit: createTypeOrmAuditRepository(dataSource, manager),
       executor: createPublicMutationExecutor({
         idempotency: createIdempotencyService({
-          store: createTypeOrmIdempotencyRepository(dataSource),
+          store: createTypeOrmIdempotencyRepository(dataSource, manager),
         }),
       }),
-    });
-  });
+    })
+  );
   const resolveIdentity = retryableSingleFlight(async () => {
     const system = await resolveSystemFoundation();
     return createIdentityOperationServices({
@@ -292,7 +339,7 @@ function createReferenceOperationFamilyComposer(
     return createCredentialOperationServices({
       audit: createTypeOrmAuditRepository(dataSource),
       credentials: lazyResolvedService(config.resolveExchangeCredentials),
-      mutations: await resolveOrganizationMutations(),
+      mutations: organizationMutations(dataSource),
     });
   });
   const resolvePayments = retryableSingleFlight(async () => (
@@ -300,31 +347,25 @@ function createReferenceOperationFamilyComposer(
       dataSource: await requireInitializedDataSource(config),
     })
   ));
-  const resolveDeliveryAdministration = retryableSingleFlight(async () => {
-    const dataSource = await requireInitializedDataSource(config);
-    return createDeliveryAdministrationOperationServices({
-      mutations: await resolveOrganizationMutations(),
-      notifications: createTypeOrmNotificationRepository(dataSource),
-      outbox: createTypeOrmOutboxRepository(dataSource),
-      providerStates: await config.resolveProviderStates(),
-    });
-  });
+  const resolveProviderStates = retryableSingleFlight(config.resolveProviderStates);
 
-  return async (
+  const compose = async (
+    dataSource: DataSource,
     family: ReferenceOperationFamily,
+    manager?: EntityManager,
   ): Promise<ReferenceOperationFamilyService> => {
-    const dataSource = await requireInitializedDataSource(config);
-    const tenancy = createTypeOrmTenancyRepositories(dataSource);
+    const tenancy = createTypeOrmTenancyRepositories(dataSource, manager);
     const publicTenancy = createTypeOrmPublicTenancyRepositories(dataSource);
     switch (family) {
       case "systemOrganization": {
-        const system = await resolveSystemFoundation();
+        const system = systemFoundation(dataSource, manager);
         const service = createSystemOrganizationService({
           audit: system.audit,
           mutationExecutor: system.mutationExecutor,
           mutations: tenancy.systemOrganizations,
           queries: publicTenancy.systemOrganizations,
         });
+        if (manager !== undefined) return asFamilyService(service);
         return asFamilyService(Object.freeze({
           ...service,
           async create(...arguments_: Parameters<typeof service.create>) {
@@ -334,16 +375,28 @@ function createReferenceOperationFamilyComposer(
               dataSource,
               createInput,
             );
-            const result = recovery === null
-              ? await service.create(...arguments_)
-              : await system.mutationExecutor.execute(scope, {
-                  operationId: "systemOrganization.create",
-                  idempotencyKey: input.idempotencyKey,
-                  requestValue: createInput,
-                  async run() {
-                    return { category: "CREATED", payload: recovery };
-                  },
-                });
+            const result = await runTypeOrmBookingTransitionTransaction(
+              dataSource,
+              async (activeManager) => {
+                const activeSystem = systemFoundation(dataSource, activeManager);
+                if (recovery !== null) {
+                  return activeSystem.mutationExecutor.execute(scope, {
+                    operationId: "systemOrganization.create",
+                    idempotencyKey: input.idempotencyKey,
+                    requestValue: createInput,
+                    async run() {
+                      return { category: "CREATED", payload: recovery };
+                    },
+                  });
+                }
+                return createSystemOrganizationService({
+                  ...activeSystem,
+                  mutations: createTypeOrmTenancyRepositories(dataSource, activeManager)
+                    .systemOrganizations,
+                  queries: publicTenancy.systemOrganizations,
+                }).create(...arguments_);
+              },
+            );
             const payload = result.payload;
             const organizationId = (
               typeof payload !== "object"
@@ -368,20 +421,20 @@ function createReferenceOperationFamilyComposer(
       }
       case "organization":
         return asFamilyService(createCurrentOrganizationService({
-          mutationSupport: await resolveOrganizationMutations(),
+          mutationSupport: organizationMutations(dataSource, manager),
           mutations: tenancy.currentOrganization,
           queries: publicTenancy.currentOrganization,
         }));
       case "scope":
         return asFamilyService(createScopeService({
           hierarchy: tenancy.scopeHierarchy,
-          mutationSupport: await resolveOrganizationMutations(),
+          mutationSupport: organizationMutations(dataSource, manager),
           queries: publicTenancy.scopes,
           records: tenancy.scopes,
         }));
       case "membership":
         return asFamilyService(createMembershipService({
-          mutationSupport: await resolveOrganizationMutations(),
+          mutationSupport: organizationMutations(dataSource, manager),
           mutations: tenancy.memberships,
           queries: publicTenancy.memberships,
         }));
@@ -390,7 +443,7 @@ function createReferenceOperationFamilyComposer(
       case "service":
       case "serviceOffering": {
         const catalog = createCatalogService({
-          mutationSupport: await resolveOrganizationMutations(),
+          mutationSupport: organizationMutations(dataSource, manager),
           queries: createTypeOrmPublicCatalogRepository(dataSource),
           resources: lazyResolvedService(async () => tenancy.resources),
           resourcePools: lazyResolvedService(async () => tenancy.resourcePools),
@@ -404,7 +457,7 @@ function createReferenceOperationFamilyComposer(
       case "policy": {
         const assignments = tenancy.policyAssignments;
         const mutations = createPolicyService({
-          mutationSupport: await resolveOrganizationMutations(),
+          mutationSupport: organizationMutations(dataSource, manager),
           mutations: assignments,
           queries: {
             async readResolved() {
@@ -419,10 +472,12 @@ function createReferenceOperationFamilyComposer(
             context: TrustedOrganizationContext,
             input: Parameters<typeof assignments.loadResolutionInput>[1],
           ) {
+            const access = organizationScope(context).readAccess;
             return operationResult(
               "VALUE",
               resolveInheritedPolicy(
-                await assignments.loadResolutionInput(context, input),
+                await assignments.loadResolutionInput(context, input,
+                  access?.kind === "OFFERING_AUDIENCE" ? access.serviceOfferingId : undefined),
               ),
             );
           },
@@ -433,20 +488,38 @@ function createReferenceOperationFamilyComposer(
       case "schedule":
       case "availability": {
         const scheduleAvailability = createScheduleAvailabilityService({
-          mutationSupport: await resolveOrganizationMutations(),
-          mutations: createTypeOrmScheduleRepository(dataSource),
+          mutationSupport: organizationMutations(dataSource, manager),
+          mutations: createTypeOrmScheduleRepository(dataSource, manager),
           queries: createTypeOrmPublicScheduleAvailabilityRepository(dataSource),
         });
         return asFamilyService(scheduleAvailability[family]);
       }
       case "occurrence":
         return asFamilyService(createOccurrenceService({
-          mutationSupport: await resolveOrganizationMutations(),
-          repository: createTypeOrmPublicOccurrenceRepository(dataSource),
+          mutationSupport: organizationMutations(dataSource, manager),
+          repository: createTypeOrmPublicOccurrenceRepository(dataSource, manager),
         }));
       case "booking": {
+        const reasons = config.schedulingCancellationReasons;
+        const repository = createTypeOrmPublicBookingQueryRepository(dataSource);
+        const safeBooking = (booking: Booking): Booking => (
+          booking.cancellationReason !== null && reasons !== undefined && !reasons.has(booking.cancellationReason)
+            ? Object.freeze({ ...booking, cancellationReason: null })
+            : booking
+        );
+        const bookingReads: PublicBookingQueryRepository = {
+          async list(...args) {
+            const page = await repository.list(...args);
+            return Object.freeze({ ...page, items: Object.freeze(page.items.map(safeBooking)) });
+          },
+          async findById(...args) {
+            const booking = await repository.findById(...args);
+            return booking === null ? null : safeBooking(booking);
+          },
+          findSeriesById: repository.findSeriesById,
+        };
         const queries = createBookingQueryService({
-          repository: createTypeOrmPublicBookingQueryRepository(dataSource),
+          repository: reasons === undefined ? repository : bookingReads,
         });
         const mutations = createBookingService({
           dataSource,
@@ -464,7 +537,13 @@ function createReferenceOperationFamilyComposer(
           reassign: mutations.reassignPublic,
           reschedule: mutations.reschedulePublic,
           changePartySize: mutations.changePartySizePublic,
-          cancel: mutations.cancelPublic,
+          confirmHold: mutations.confirmHoldPublic,
+          cancel(context: TrustedOrganizationContext, input: PublicBookingCancelCommand) {
+            if (input.reason !== null && reasons !== undefined && !reasons.has(input.reason)) {
+              throw new TypeError("Cancellation reason must be a scheduling code.");
+            }
+            return mutations.cancelPublic(context, input);
+          },
           complete: mutations.completePublic,
           markNoShow: mutations.markNoShowPublic,
         }));
@@ -490,24 +569,31 @@ function createReferenceOperationFamilyComposer(
       case "waitlist":
         return asFamilyService(createWaitlistService({
           async databaseTime() {
-            return (await readDatabaseTime(dataSource.manager)).toISOString();
+            return (await readDatabaseTime(manager ?? dataSource.manager)).toISOString();
           },
-          mutationSupport: await resolveOrganizationMutations(),
-          mutations: createTypeOrmWaitlistRepository(dataSource),
+          mutationSupport: organizationMutations(dataSource, manager),
+          mutations: createTypeOrmWaitlistRepository(dataSource, manager),
           promotion: createWaitlistPromotionService({
             dataSource,
             preparePublicCreation: config.preparePublicCreation,
           }),
-          queries: createTypeOrmPublicWaitlistQueryRepository(dataSource),
+          queries: createTypeOrmPublicWaitlistQueryRepository(dataSource, manager),
         }));
       case "webhookSubscription":
         return asFamilyService(createWebhookSubscriptionOperationServices({
-          audit: createTypeOrmAuditRepository(dataSource),
-          mutations: await resolveOrganizationMutations(),
-          repository: createTypeOrmWebhookRepository(dataSource),
+          issuanceTransaction: (run) => runReferenceMutationTransaction(
+            dataSource,
+            family,
+            (activeManager) => run({
+              repository: createTypeOrmWebhookRepository(dataSource, activeManager),
+              audit: createTypeOrmAuditRepository(dataSource, activeManager),
+            }),
+          ),
+          mutations: organizationMutations(dataSource, manager),
+          repository: createTypeOrmWebhookRepository(dataSource, manager),
           secrets: config.webhookSecrets,
           tests: createWebhookTestEnqueuer({
-            outbox: createTypeOrmOutboxRepository(dataSource),
+            outbox: createTypeOrmOutboxRepository(dataSource, manager),
           }),
         }).webhookSubscription);
       case "paymentIntent":
@@ -516,7 +602,12 @@ function createReferenceOperationFamilyComposer(
       case "notificationTemplate":
       case "providerState":
       case "deadLetter":
-        return asFamilyService((await resolveDeliveryAdministration())[family]);
+        return asFamilyService(createDeliveryAdministrationOperationServices({
+          mutations: organizationMutations(dataSource, manager),
+          notifications: createTypeOrmNotificationRepository(dataSource, manager),
+          outbox: createTypeOrmOutboxRepository(dataSource, manager),
+          providerStates: await resolveProviderStates(),
+        })[family]);
       case "audit":
         return asFamilyService(createAuditQueryService({
           repository: createTypeOrmPublicAuditQueryRepository(dataSource),
@@ -524,14 +615,31 @@ function createReferenceOperationFamilyComposer(
       case "user":
       case "authSession":
       case "multiFactor":
-        return asFamilyService((await resolveIdentity())[family]);
+        return asFamilyService((manager !== undefined && config.resolveTransactionalIdentity !== undefined
+          ? createIdentityOperationServices({
+            ...systemFoundation(dataSource, manager),
+            identity: config.resolveTransactionalIdentity(manager),
+          })
+          : await resolveIdentity())[family]);
       case "oauthClient":
       case "signingKey":
       case "externalIdentity":
-        return asFamilyService((await resolveOAuth())[family]);
+        return asFamilyService((manager !== undefined && config.resolveTransactionalOAuthManagement !== undefined
+          ? createOAuthManagementOperationServices({
+            ...systemFoundation(dataSource, manager),
+            ...config.resolveTransactionalOAuthManagement(manager),
+            externalIdentities: createExternalIdentityManagement(dataSource, config.credentialProtectionKey, manager),
+          })
+          : await resolveOAuth())[family]);
       case "apiCredential":
       case "applicationPassword":
-        return asFamilyService((await resolveCredentials())[family]);
+        return asFamilyService((manager !== undefined && config.resolveTransactionalCredentials !== undefined
+          ? createCredentialOperationServices({
+            audit: createTypeOrmAuditRepository(dataSource, manager),
+            credentials: config.resolveTransactionalCredentials(manager),
+            mutations: organizationMutations(dataSource, manager),
+          })
+          : await resolveCredentials())[family]);
       default: {
         const unsupportedFamily: never = family;
         throw new TypeError(
@@ -539,6 +647,42 @@ function createReferenceOperationFamilyComposer(
         );
       }
     }
+  };
+
+  return async (family: ReferenceOperationFamily) => {
+    const dataSource = await requireInitializedDataSource(config);
+    const service = await compose(dataSource, family);
+    const bindCredentials = (family === "apiCredential" || family === "applicationPassword")
+      && config.resolveTransactionalCredentials !== undefined;
+    const bindIdentity = (family === "user" || family === "authSession" || family === "multiFactor")
+      && config.resolveTransactionalIdentity !== undefined;
+    const bindOAuth = (family === "oauthClient" || family === "signingKey" || family === "externalIdentity")
+      && config.resolveTransactionalOAuthManagement !== undefined;
+    if (!transactionBoundFamilies.has(family) && !bindCredentials && !bindIdentity && !bindOAuth) return service;
+
+    const methods = { ...service };
+    for (const definition of CORE_OPERATION_CATALOG) {
+      const [operationFamily, method] = definition.operationId.split(".");
+      if (
+        operationFamily !== family
+        || method === undefined
+        || !definition.mutation
+        || (definition.resultPolicy !== "APPLICATION" && !bindCredentials && !bindOAuth)
+        || definition.operationId === "systemOrganization.create"
+        || definition.operationId === "waitlist.promote"
+        || definition.operationId === "waitlist.accept"
+      ) continue;
+      methods[method] = (...arguments_: never[]) => (
+        runPublicMutationTransaction(
+          (run) => runReferenceMutationTransaction(dataSource, family, run),
+          async (manager: EntityManager) => {
+            const bound = await compose(dataSource, family, manager);
+            return bound[method]!(...arguments_);
+          },
+        )
+      );
+    }
+    return Object.freeze(methods);
   };
 }
 
@@ -558,6 +702,12 @@ export function createReferenceOperationServices(
     || typeof config.webhookSecrets?.remove !== "function"
     || typeof config.initializeDataSource !== "function"
     || typeof config.resolveExchangeCredentials !== "function"
+    || (config.resolveTransactionalCredentials !== undefined
+      && typeof config.resolveTransactionalCredentials !== "function")
+    || (config.resolveTransactionalIdentity !== undefined
+      && typeof config.resolveTransactionalIdentity !== "function")
+    || (config.resolveTransactionalOAuthManagement !== undefined
+      && typeof config.resolveTransactionalOAuthManagement !== "function")
     || typeof config.resolveOAuthManagement !== "function"
     || typeof config.resolveProviderStates !== "function"
   ) {

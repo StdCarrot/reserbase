@@ -36,6 +36,7 @@ import {
   type RateLimitConfig,
   type ResolvedRateLimitConfig,
 } from "./http/rate-limit.js";
+import type { OpenApiOrganizationContext } from "./http/openapi.js";
 import type { AuthProtocolRouteConfig } from "./auth/auth-routes.js";
 import type { CredentialExchangeRouteConfig } from "./auth/exchange-routes.js";
 import type { AuthInteractionRouteConfig } from "./auth/interaction-routes.js";
@@ -79,6 +80,7 @@ export interface ReserbaseServerConfig<
   readonly core: ReserbaseInstance;
   readonly dataSource: TDataSource;
   readonly operations?: AuthorizedCoreOperationServices;
+  readonly openApiOrganizationContext?: OpenApiOrganizationContext;
   readonly extensionRegistry?: ExtensionRegistry;
   readonly publicMountPaths?: Partial<PublicMountPaths>;
   readonly cors?: CorsConfig;
@@ -101,6 +103,7 @@ export interface ResolvedReserbaseServerConfig<
   readonly core: ReserbaseInstance;
   readonly dataSource: TDataSource;
   readonly operations?: AuthorizedCoreOperationServices;
+  readonly openApiOrganizationContext: OpenApiOrganizationContext;
   readonly extensionRegistry?: ExtensionRegistry;
   readonly publicMountPaths: PublicMountPaths;
   readonly cors: ResolvedCorsConfig;
@@ -236,6 +239,11 @@ export function resolveReserbaseServerConfig<
       && !hasCompleteOperations(config.operations)
     )
     || (
+      config.openApiOrganizationContext !== undefined
+      && config.openApiOrganizationContext !== "CREDENTIAL_BOUND"
+      && config.openApiOrganizationContext !== "HOST_RESOLVED"
+    )
+    || (
       config.extensionRegistry !== undefined
       && !isExtensionRegistry(config.extensionRegistry)
     )
@@ -260,6 +268,7 @@ export function resolveReserbaseServerConfig<
   return Object.freeze({
     core: config.core,
     dataSource: config.dataSource,
+    openApiOrganizationContext: config.openApiOrganizationContext ?? "CREDENTIAL_BOUND",
     ...(config.operations === undefined
       ? {}
       : { operations: config.operations }),

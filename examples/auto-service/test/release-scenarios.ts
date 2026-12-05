@@ -459,6 +459,10 @@ async function namespaces(context: Context) {
   const result = await createAppointment(context, appointment(context, { vehicleId: "namespace-proof" }));
   const publicVehicle = await readVehicle(context, "namespace-proof");
   assert.equal(publicVehicle.payload.bookingId, result.payload.bookingId);
+  const summary = await request(context, `${extensionPath}/vehicle-summaries/namespace-proof`, { actor: "administrator" });
+  assert.equal(summary.status, 200);
+  assert.deepEqual(Object.keys(summary.payload).sort(), ["category", "manufacturer", "model", "vehicleId"]);
+  assert.equal(summary.payload.vehicleId, publicVehicle.payload.vehicleId);
   const host = createAutoServiceProductionHost(context.env);
   try {
     const dataSource = await host.initializeDataSource();

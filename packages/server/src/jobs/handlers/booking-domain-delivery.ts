@@ -1,5 +1,6 @@
 import {
   WebhookDeliveryFailureError,
+  type BookingDeliveryProgressStore,
   type OutboxClaimedRecord,
 } from "@reserbase/core";
 
@@ -21,14 +22,14 @@ export interface BookingDomainDeliveryEffect {
 export interface BookingNotificationHandler {
   handle(
     event: OutboxClaimedRecord,
-    options: Readonly<{ signal: AbortSignal }>,
+    options: JobExecutionContext,
   ): Promise<unknown>;
 }
 
 export interface BookingWebhookHandler {
   handle(
     event: OutboxClaimedRecord,
-    options: Readonly<{ signal: AbortSignal }>,
+    options: JobExecutionContext,
   ): Promise<unknown>;
 }
 
@@ -46,7 +47,7 @@ export function createSmtpNotificationDeliveryEffect(
     effectId: "notifications.smtp",
     async deliver(event: OutboxClaimedRecord, context: JobExecutionContext) {
       try {
-        await handler.handle(event, { signal: context.signal });
+        await handler.handle(event, context);
       } catch (error) {
         recordMetric({
           name: "notification.failure", value: 1, unit: "count",
@@ -72,7 +73,7 @@ export function createWebhookDeliveryEffect(
     effectId: "notifications.webhook",
     async deliver(event: OutboxClaimedRecord, context: JobExecutionContext) {
       try {
-        await handler.handle(event, { signal: context.signal });
+        await handler.handle(event, context);
       } catch (error) {
         recordMetric({
           name: "notification.failure", value: 1, unit: "count",
@@ -102,12 +103,15 @@ function effectId(value: unknown) {
 
 export function createBookingDomainDeliveryHandler(config: Readonly<{
   effects: readonly BookingDomainDeliveryEffect[];
+  progress?: BookingDeliveryProgressStore;
 }>): RegisteredJob {
   if (
     typeof config !== "object"
     || config === null
     || !Array.isArray(config.effects)
     || config.effects.length > 16
+    || (config.progress !== undefined
+      && (typeof config.progress.listCompleted !== "function" || typeof config.progress.complete !== "function"))
   ) {
     throw new TypeError("Booking domain delivery configuration is invalid.");
   }
@@ -137,14 +141,22 @@ export function createBookingDomainDeliveryHandler(config: Readonly<{
       if (event.jobId !== BOOKING_DOMAIN_DELIVERY_JOB_ID) {
         throw new TypeError("Booking domain delivery received a different job.");
       }
-      for (const effect of effects) {
-        if (context.signal.aborted) {
-          throw new JobTransientError(
-            "JOB_DEADLINE_EXCEEDED",
-            "The total job execution deadline was exceeded.",
-          );
-        }
+      if (context.signal.aborted) {
+        throw new JobTransientError(
+          "JOB_DEADLINE_EXCEEDED",
+          "The total job execution deadline was exceeded.",
+        );
+      }
+      const completed = new Set(await config.progress?.listCompleted(event));
+      const unfinished = effects.filter(({ effectId }) => !completed.has(effectId));
+      const settled = await Promise.allSettled(unfinished.map(async (effect) => {
         await effect.deliver(event, context);
+        if (!context.signal.aborted) await config.progress?.complete(event, effect.effectId);
+      }));
+      const failures = settled.filter((entry) => entry.status === "rejected");
+      if (failures.length > 0) {
+        const failure = failures.find(({ reason }) => !(reason instanceof JobPermanentError)) ?? failures[0]!;
+        throw failure.reason;
       }
     },
   });

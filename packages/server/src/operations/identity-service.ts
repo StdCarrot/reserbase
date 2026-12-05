@@ -1,8 +1,11 @@
 import {
+  createPublicCursorQuery,
+  createPublicPage,
   requireCreatedOperationScope,
   requireIdentifier,
   type ApplicationResult,
   type PublicCursorQuery,
+  type PublicPage,
   type SystemOperationScope,
 } from "@reserbase/core";
 
@@ -13,13 +16,47 @@ import {
 import type { PublicMutationExecutor } from "./public-mutation-executor.js";
 
 export type IdentityManagement = Readonly<{
-  listUsers(): Promise<unknown>;
+  listUserPage?(query: PublicCursorQuery): Promise<PublicPage<unknown>>;
+  /** Legacy adapters may supply an array. Prefer bounded database paging. */
+  listUsers?(): Promise<unknown>;
   createUser(input: Readonly<{ principalId: string }>): Promise<unknown>;
-  listSessions(): Promise<unknown>;
+  listSessionPage?(query: PublicCursorQuery): Promise<PublicPage<unknown>>;
+  /** Legacy adapters may supply an array. Prefer bounded database paging. */
+  listSessions?(): Promise<unknown>;
   revokeSession(input: Readonly<{ sessionId: string }>): Promise<void>;
   readMultiFactor(input: Readonly<{ principalId: string }>): Promise<unknown>;
   resetMultiFactor(input: Readonly<{ principalId: string }>): Promise<void>;
 }>;
+
+const legacyCursorPrefix = "identity:";
+
+function legacyPage(value: unknown, query: PublicCursorQuery, field: "principalId" | "sessionId") {
+  if (!Array.isArray(value)) throw new TypeError("Identity adapter must return a list.");
+  const prefix = `${legacyCursorPrefix}${field}:`;
+  let position: string | undefined;
+  if (query.cursor !== null) {
+    const decoded = Buffer.from(query.cursor, "base64url").toString("utf8");
+    if (!decoded.startsWith(prefix) || Buffer.from(decoded, "utf8").toString("base64url") !== query.cursor) {
+      throw new TypeError("Identity page cursor is invalid.");
+    }
+    position = requireIdentifier(decoded.slice(prefix.length));
+  }
+  const rows = value.map((item: unknown) => {
+    const descriptor = typeof item === "object" && item !== null
+      ? Object.getOwnPropertyDescriptor(item, field)
+      : undefined;
+    const id = requireIdentifier(descriptor !== undefined && "value" in descriptor ? descriptor.value : undefined);
+    return { id, item };
+  }).filter(({ id }) => position === undefined || id > position);
+  rows.sort((left, right) => left.id === right.id ? 0 : left.id < right.id ? -1 : 1);
+  const items = rows.slice(0, query.limit);
+  return createPublicPage({
+    items: items.map(({ item }) => item),
+    nextCursor: rows.length > query.limit
+      ? Buffer.from(`${prefix}${items.at(-1)!.id}`, "utf8").toString("base64url")
+      : null,
+  });
+}
 
 function systemScope(value: SystemOperationScope) {
   const scope = requireCreatedOperationScope(value);
@@ -59,9 +96,9 @@ export function createIdentityOperationServices(config: Readonly<{
     typeof config !== "object"
     || config === null
     || typeof config.audit?.append !== "function"
-    || typeof config.identity?.listUsers !== "function"
+    || (typeof config.identity?.listUserPage !== "function" && typeof config.identity?.listUsers !== "function")
     || typeof config.identity?.createUser !== "function"
-    || typeof config.identity?.listSessions !== "function"
+    || (typeof config.identity?.listSessionPage !== "function" && typeof config.identity?.listSessions !== "function")
     || typeof config.identity?.revokeSession !== "function"
     || typeof config.identity?.readMultiFactor !== "function"
     || typeof config.identity?.resetMultiFactor !== "function"
@@ -74,13 +111,15 @@ export function createIdentityOperationServices(config: Readonly<{
     user: Object.freeze({
       async list(
         suppliedScope: SystemOperationScope,
-        _query: PublicCursorQuery,
+        query: PublicCursorQuery,
       ): Promise<ApplicationResult> {
         systemScope(suppliedScope);
-        return operationResult("VALUE", Object.freeze({
-          items: await config.identity.listUsers(),
-          nextCursor: null,
-        }));
+        const paging = createPublicCursorQuery(query);
+        const result = typeof config.identity.listUserPage === "function"
+          ? createPublicPage(await config.identity.listUserPage(paging))
+          : legacyPage(await config.identity.listUsers!(), paging, "principalId");
+        if (result.items.length > paging.limit) throw new TypeError("Identity adapter exceeded the page limit.");
+        return operationResult("VALUE", result);
       },
 
       async create(
@@ -111,13 +150,15 @@ export function createIdentityOperationServices(config: Readonly<{
     authSession: Object.freeze({
       async list(
         suppliedScope: SystemOperationScope,
-        _query: PublicCursorQuery,
+        query: PublicCursorQuery,
       ): Promise<ApplicationResult> {
         systemScope(suppliedScope);
-        return operationResult("VALUE", Object.freeze({
-          items: await config.identity.listSessions(),
-          nextCursor: null,
-        }));
+        const paging = createPublicCursorQuery(query);
+        const result = typeof config.identity.listSessionPage === "function"
+          ? createPublicPage(await config.identity.listSessionPage(paging))
+          : legacyPage(await config.identity.listSessions!(), paging, "sessionId");
+        if (result.items.length > paging.limit) throw new TypeError("Identity adapter exceeded the page limit.");
+        return operationResult("VALUE", result);
       },
 
       async revoke(

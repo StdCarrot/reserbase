@@ -98,6 +98,14 @@ async function fixture(input: Readonly<{
     permissionIds: ["reserbase.waitlist.manage"],
     state: "ACTIVE",
   });
+  await tenancy.memberships.insert(manager, {
+    membershipId: "customer-membership",
+    principalId: "customer",
+    roles: ["CUSTOMER"],
+    assignedScopeNodeIds: [],
+    permissionIds: ["reserbase.booking.create"],
+    state: "ACTIVE",
+  });
   await tenancy.services.insert(customer, {
     serviceId: "service-a",
     displayName: "Service",
@@ -373,7 +381,7 @@ describe("waitlist promotion", () => {
     });
   });
 
-  test.each(["cancel", "reschedule", "reject", "cancel-buffered"] as const)("promotes an overlapping on-demand waitlist target after %s", async (release) => {
+  test.each(["cancel", "reschedule", "reject", "cancel-buffered", "cancel-without-preference", "cancel-shared-resource", "cancel-fixed-shared-resource"] as const)("promotes an overlapping on-demand waitlist target after %s", async (release) => {
     const current = await fixture({ policies: [] });
     const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(
       current.dataSource,
@@ -407,6 +415,16 @@ describe("waitlist promotion", () => {
       priceDefinition: null,
       state: "ACTIVE",
     });
+    const fixed = release === "cancel-fixed-shared-resource";
+    const bookingOffering = fixed ? "offering-fixed" : "offering-on-demand";
+    const waitlistedOffering = release === "cancel-shared-resource" || fixed ? "offering-shared-resource" : "offering-on-demand";
+    if (waitlistedOffering === "offering-shared-resource") {
+      await tenancy.serviceOfferings.insert(current.customer, {
+        serviceOfferingId: waitlistedOffering, serviceId: "service-a", scopeNodeId: "location",
+        displayName: "Second offering with shared resource", inventoryMode: "ON_DEMAND",
+        ownership: { kind: "ORGANIZATION" }, visibility: "ORGANIZATION", priceDefinition: null, state: "ACTIVE",
+      });
+    }
     const schedules = typeormAdapter.createTypeOrmScheduleRepository(
       current.dataSource,
     );
@@ -414,6 +432,11 @@ describe("waitlist promotion", () => {
       kind: "OFFERING",
       ownerId: "offering-on-demand",
     }), schedule());
+    if (waitlistedOffering === "offering-shared-resource") {
+      await schedules.replace(current.customer, core.createScheduleOwnerReference({
+        kind: "OFFERING", ownerId: waitlistedOffering,
+      }), schedule());
+    }
     await schedules.replace(current.customer, core.createScheduleOwnerReference({
       kind: "RESOURCE",
       ownerId: "resource-on-demand",
@@ -424,19 +447,28 @@ describe("waitlist promotion", () => {
       kind: "RESOURCE",
       ownerId: "resource-alternate",
     }), schedule());
+    if (fixed) {
+      await typeormAdapter.createTypeOrmPublicOccurrenceRepository(current.dataSource).update(
+        core.createOrganizationOperationScope(current.manager), "occurrence-one", {
+          serviceOfferingId: bookingOffering, scopeNodeId: "location", timeZone: "UTC",
+          startInstant: "2027-07-20T11:00:00.000Z", endInstant: "2027-07-20T12:00:00.000Z",
+          capacityState: "FINITE", capacity: 1,
+        },
+      );
+    }
     await typeormAdapter.createTypeOrmResourceRequirementRepository(
       current.dataSource,
     ).replace(
       current.customer,
       core.createOfferingAssignmentPolicy({
         organizationId: "organization-a",
-        serviceOfferingId: "offering-on-demand",
+        serviceOfferingId: bookingOffering,
         assignmentPolicy: "ASSIGN_AT_HOLD",
       }),
       [core.createResourceRequirement({
         organizationId: "organization-a",
         resourceRequirementId: "on-demand-requirement",
-        serviceOfferingId: "offering-on-demand",
+        serviceOfferingId: bookingOffering,
         targetKind: "RESOURCE",
         targetId: "resource-on-demand",
         resourceCount: 1,
@@ -447,14 +479,28 @@ describe("waitlist promotion", () => {
         eligibleResourceIds: [],
       })],
     );
+    if (waitlistedOffering === "offering-shared-resource") {
+      await typeormAdapter.createTypeOrmResourceRequirementRepository(current.dataSource).replace(
+        current.customer,
+        core.createOfferingAssignmentPolicy({
+          organizationId: "organization-a", serviceOfferingId: waitlistedOffering, assignmentPolicy: "ASSIGN_AT_HOLD",
+        }),
+        [core.createResourceRequirement({
+          organizationId: "organization-a", resourceRequirementId: "shared-requirement", serviceOfferingId: waitlistedOffering,
+          targetKind: "RESOURCE", targetId: "resource-on-demand", resourceCount: 1, capacityUnitsPerResource: 1,
+          capacityUnitBasis: "PER_PARTICIPANT", customerSelectionAllowed: true,
+          deferredPoolCapacity: null, eligibleResourceIds: [],
+        })],
+      );
+    }
     const target = core.createOnDemandWaitlistTarget({
       kind: "ON_DEMAND",
-      serviceOfferingId: "offering-on-demand",
+      serviceOfferingId: waitlistedOffering,
       scopeNodeId: "location",
       startInstant: release === "cancel-buffered" ? "2027-07-20T12:00:00.000Z" : "2027-07-20T11:30:00.000Z",
       endInstant: release === "cancel-buffered" ? "2027-07-20T13:00:00.000Z" : "2027-07-20T12:30:00.000Z",
       timeZone: "UTC",
-      resourcePreferences: [{
+      resourcePreferences: release === "cancel-without-preference" ? [] : [{
         targetKind: "RESOURCE",
         targetId: "resource-on-demand",
       }, {
@@ -499,8 +545,8 @@ describe("waitlist promotion", () => {
       });
     }
     const created = await bookingService.createPublic(current.customer, {
-      serviceOfferingId: "offering-on-demand",
-      requestedTime: {
+      serviceOfferingId: bookingOffering,
+      requestedTime: fixed ? { kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-one" } : {
         kind: "ON_DEMAND",
         startInstant: "2027-07-20T11:00:00.000Z",
         endInstant: "2027-07-20T12:00:00.000Z",
@@ -531,11 +577,17 @@ describe("waitlist promotion", () => {
     } else if (release === "reject") {
       await bookingService.rejectPublic(current.manager, { bookingId, reason: null, idempotencyKey: "on-demand-release" });
     } else {
-      await bookingService.cancelPublic(current.customer, {
+      const cancel = {
         bookingId,
         reason: "release on-demand resource",
         idempotencyKey: "on-demand-release",
-      });
+      };
+      const cancelled = await bookingService.cancelPublic(current.customer, cancel);
+      if (fixed) {
+        await expect(bookingService.cancelPublic(current.customer, cancel)).resolves.toEqual(cancelled);
+        await expect(current.dataSource.getRepository("ReserbaseOutboxRecord").countBy({ jobId: WAITLIST_PROMOTION_JOB_ID }))
+          .resolves.toBe(2);
+      }
     }
 
     const runner = createJobRunner({
@@ -554,7 +606,7 @@ describe("waitlist promotion", () => {
       leaseDurationSeconds: 10,
       leaseOwner: "on-demand-worker",
       jobId: WAITLIST_PROMOTION_JOB_ID,
-    })).resolves.toMatchObject({ succeeded: 1 });
+    })).resolves.toMatchObject({ succeeded: fixed ? 2 : 1 });
     await expect(current.repository.findById(
       current.customer,
       "entry-on-demand",
@@ -854,6 +906,50 @@ describe("waitlist promotion", () => {
     })).resolves.toMatchObject({ reservedQuantity: 1 });
   });
 
+  test("keeps confirmation of a held waitlist offer on the waitlist acceptance operation", async () => {
+    const current = await fixture();
+    const offered = await current.service.promote(current.manager, { target: current.target, idempotencyKey: "offer-not-ordinary" });
+    const { bookingId } = offered.payload as { bookingId: string };
+    const actor = core.requireOrganizationContext({
+      ...current.customer, permissions: [{ permissionId: "reserbase.booking.create" }],
+      locale: "en", timeZone: "UTC",
+    });
+    await expect(createBookingService({ dataSource: current.dataSource }).confirmHoldPublic(actor, {
+      bookingId, idempotencyKey: "confirm-not-ordinary",
+    })).rejects.toMatchObject({ code: "BOOKING_HOLD_CONFIRMATION_CONFLICT" });
+    await expect(current.service.accept(current.customer, { waitlistEntryId: "entry-1", idempotencyKey: "accept-after-conflict" }))
+      .resolves.toMatchObject({ payload: { bookingStatus: "CONFIRMED", state: "PROMOTED" } });
+  });
+
+  test.each(["leave", "cancel"] as const)("closes the held booking and offer together on %s", async (operation) => {
+    const current = await fixture();
+    const offered = await current.service.promote(current.manager, {
+      target: current.target, idempotencyKey: "offer-to-close",
+    });
+    const { bookingId } = offered.payload as { bookingId: string };
+    if (operation === "leave") {
+      const entry = (await current.repository.findById(current.customer, "entry-1"))!;
+      const removedAt = (await typeormAdapter.readDatabaseTime(current.dataSource.manager)).toISOString();
+      await current.repository.compareAndSetRemoved(current.customer, core.createWaitlistLeaveCompareAndSetInput({
+        expectedState: "OFFERED", expectedUpdatedAt: entry.updatedAt,
+        removedEntry: core.leaveWaitlistEntry(entry, { removedAt }),
+      }));
+    } else {
+      await createBookingService({ dataSource: current.dataSource }).cancelPublic(current.customer, {
+        bookingId, idempotencyKey: "cancel-unaccepted-offer", reason: null,
+      });
+    }
+    await expect(current.repository.findById(current.customer, "entry-1")).resolves.toMatchObject({
+      state: "REMOVED", offerExpiresAt: null,
+    });
+    await expect(current.dataSource.getRepository("ReserbaseBooking").findOneByOrFail({ bookingId }))
+      .resolves.toMatchObject({ status: "CANCELLED" });
+    await expect(current.dataSource.getRepository("ReserbaseOccurrence").findOneByOrFail({ occurrenceId: "occurrence-one" }))
+      .resolves.toMatchObject({ reservedQuantity: 0 });
+    await expect(current.dataSource.getRepository("ReserbaseOutboxRecord").countBy({ jobId: WAITLIST_PROMOTION_JOB_ID }))
+      .resolves.toBe(1);
+  });
+
   test("rejects an expired offer and hides an offer from a different principal", async () => {
     const current = await fixture();
     await current.service.promote(current.manager, {
@@ -965,5 +1061,30 @@ describe("waitlist promotion", () => {
           reason: "PARTY_SIZE_EXCEEDS_AVAILABLE_CAPACITY",
         },
       });
+  });
+
+  test("skips a participant who lost booking permission after admission", async () => {
+    const current = await fixture();
+    const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(current.dataSource);
+    await current.dataSource.getRepository("ReserbasePrincipal").insert({ principalId: "next", kind: "principal" });
+    await tenancy.memberships.insert(current.manager, {
+      membershipId: "next-membership", principalId: "next", roles: ["CUSTOMER"],
+      assignedScopeNodeIds: [], permissionIds: ["reserbase.booking.create"], state: "ACTIVE",
+    });
+    await current.repository.insert(context("next"), core.createWaitlistEntry({
+      organizationId: "organization-a", waitlistEntryId: "entry-next", createdByPrincipalId: "next",
+      target: current.target, quantity: 1, promotionPolicy: "FIFO_HOLD", state: "WAITING",
+      eligibility: { status: "ELIGIBLE" }, offerExpiresAt: null, promotionClaim: null,
+      createdAt: "2026-07-30T00:00:00.000Z", updatedAt: "2026-07-30T00:00:00.000Z",
+    }));
+    await current.dataSource.getRepository("ReserbaseMembership").update({
+      organizationId: "organization-a", membershipId: "customer-membership",
+    }, { permissionIds: [] });
+    await expect(current.service.promote(current.manager, {
+      target: current.target, idempotencyKey: "promotion-after-permission-change",
+    })).resolves.toMatchObject({ payload: { waitlistEntryId: "entry-next" } });
+    await expect(current.repository.findById(current.customer, "entry-1")).resolves.toMatchObject({
+      eligibility: { status: "INELIGIBLE", reason: "WAITLIST_PARTICIPANT_INELIGIBLE" },
+    });
   });
 });

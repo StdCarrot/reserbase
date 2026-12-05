@@ -24,7 +24,9 @@ import {
   createTypeOrmIdempotencyRepository,
   createTypeOrmOutboxRepository,
   createTypeOrmPaymentRepository,
+  hasLiveOperationPermission,
   readDatabaseTime,
+  requireScopedOperationPermission,
   runTypeOrmBookingTransitionTransaction,
   type TypeOrmPaymentRepository,
 } from "@reserbase/typeorm";
@@ -214,17 +216,45 @@ function actorPrincipalId(context: TrustedOrganizationContext) {
   return context.principal.principalId;
 }
 
-function requireBookingParticipant(context: TrustedOrganizationContext, booking: Readonly<{
-  createdByPrincipalId: string;
-  participantIds: readonly string[];
-}>) {
-  const principalId = actorPrincipalId(context);
-  if (
-    booking.createdByPrincipalId !== principalId
-    && !booking.participantIds.includes(principalId)
-  ) {
-    throw new StableError("AUTHORIZATION_DENIED", "The payment booking is not owned by the requester.");
+type FinancialTarget = Readonly<{
+  kind: "BOOKING" | "PAYMENT" | "REFUND";
+  id: string;
+  permission: "reserbase.payment.manage" | "reserbase.refund.manage";
+  allowParticipant?: true;
+}>;
+
+async function requireFinancialAuthority(
+  dataSource: DataSource,
+  manager: EntityManager,
+  context: TrustedOrganizationContext,
+  repository: TypeOrmPaymentRepository,
+  target: FinancialTarget,
+) {
+  const scope = createOrganizationOperationScope(context);
+  let bookingId = target.id;
+  if (target.kind === "PAYMENT") {
+    const intent = await repository.findPayment(scope, target.id);
+    if (intent === null) throw new StableError("PAYMENT_INTENT_NOT_FOUND", "The payment intent was not found.");
+    bookingId = intent.bookingId;
+  } else if (target.kind === "REFUND") {
+    const intent = await repository.findRefund(scope, target.id);
+    if (intent === null) throw new StableError("REFUND_INTENT_NOT_FOUND", "The refund intent was not found.");
+    bookingId = intent.bookingId;
   }
+  const booking = await createTypeOrmBookingTransitionRepository(dataSource, manager)
+    .findById(context, bookingId, { deferInventoryLocks: true });
+  if (booking === null) {
+    throw new StableError("TENANT_RECORD_NOT_FOUND", "The requested record was not found.");
+  }
+  const principalId = actorPrincipalId(context);
+  if (target.allowParticipant
+    && (booking.createdByPrincipalId === principalId || booking.participantIds.includes(principalId))
+    && context.permissions.some(({ permissionId }) => permissionId === "reserbase.payment.create")
+    && await hasLiveOperationPermission(manager, scope, "reserbase.payment.create")) return;
+  if (!context.permissions.some(({ permissionId }) => permissionId === target.permission)) {
+    throw new StableError("AUTHORIZATION_DENIED", "The requested financial action is not authorized.");
+  }
+  await requireScopedOperationPermission(manager, scope, target.permission, [booking.scopeNodeId]);
 }
 
 function appendDispatch(
@@ -383,7 +413,7 @@ async function applyPaymentProviderTransition(
       }));
     }
   }
-  if (updated.state !== "RECONCILING" && updated.state !== "CANCEL_PENDING") {
+  if (updated.state !== before.state && updated.state !== "RECONCILING" && updated.state !== "CANCEL_PENDING") {
     const eventType = updated.state === "CAPTURED"
       ? "payment.captured"
       : updated.state === "CANCELLED" ? "payment.cancelled" : "payment.failed";
@@ -424,13 +454,20 @@ async function applyRefundProviderTransition(
 ) {
   const scope = createOrganizationOperationScope(context);
   const repository = createTypeOrmPaymentRepository(dataSource, manager);
-  const before = await repository.findRefund(scope, intentId);
-  if (before === null) {
+  const intent = await repository.findRefund(scope, intentId);
+  if (intent === null) {
     throw new StableError(
       "REFUND_INTENT_NOT_FOUND",
       "The refund intent was not found.",
     );
   }
+  const booking = await createTypeOrmBookingTransitionRepository(dataSource, manager)
+    .findById(context, intent.bookingId, { deferInventoryLocks: true });
+  if (booking === null) {
+    throw new StableError("TENANT_RECORD_NOT_FOUND", "The requested record was not found.");
+  }
+  const before = await repository.findRefund(scope, intentId);
+  if (before === null) throw new Error("The refund intent disappeared during reconciliation.");
   if (result.providerSequence < before.lastProviderSequence) return before;
   const updated = await repository.applyRefundResult(scope, {
     refundIntentId: intentId,
@@ -440,7 +477,7 @@ async function applyRefundProviderTransition(
     result: result.kind,
   });
   if (result.providerSequence === before.lastProviderSequence) return updated;
-  if (updated.state !== "RECONCILING") {
+  if (updated.state !== before.state && updated.state !== "RECONCILING") {
     const eventType = updated.state === "SUCCEEDED"
       ? "refund.succeeded"
       : "refund.failed";
@@ -482,16 +519,22 @@ export function createPaymentSagaService(config: Readonly<{
   ) throw new TypeError("Payment saga service configuration is invalid.");
   const dataSource = config.dataSource;
 
-  const execute = (
+  const executeInManager = async (
+    manager: EntityManager,
     context: TrustedOrganizationContext,
     input: Readonly<{
       operationId: string;
       idempotencyKey: string;
+      target?: FinancialTarget;
       requestValue: JsonCompatibleValue | ((manager: EntityManager) => Promise<JsonCompatibleValue>);
       run(repository: TypeOrmPaymentRepository, manager: EntityManager): Promise<JsonCompatibleValue>;
     }>,
-  ) => runTypeOrmBookingTransitionTransaction(dataSource, async (manager) => (
-    createPublicMutationExecutor({
+  ) => {
+    const repository = createTypeOrmPaymentRepository(dataSource, manager);
+    if (input.target !== undefined) {
+      await requireFinancialAuthority(dataSource, manager, context, repository, input.target);
+    }
+    return createPublicMutationExecutor({
       idempotency: createIdempotencyService({
         store: createTypeOrmIdempotencyRepository(dataSource, manager),
       }),
@@ -503,12 +546,15 @@ export function createPaymentSagaService(config: Readonly<{
         : input.requestValue,
       run: async () => ({
         category: "ACCEPTED",
-        payload: await input.run(
-          createTypeOrmPaymentRepository(dataSource, manager),
-          manager,
-        ),
+        payload: await input.run(repository, manager),
       }),
-    })
+    });
+  };
+  const execute = (
+    context: TrustedOrganizationContext,
+    input: Parameters<typeof executeInManager>[2],
+  ) => runTypeOrmBookingTransitionTransaction(dataSource, (manager) => (
+    executeInManager(manager, context, input)
   ));
 
   const enqueueRefund = (
@@ -520,9 +566,13 @@ export function createPaymentSagaService(config: Readonly<{
       idempotencyKey: string;
       operationId: "refundIntent.createPartial";
     }>,
+    compensationManager?: EntityManager,
   ) => {
-    return execute(context, {
+    const execution: Parameters<typeof executeInManager>[2] = {
       operationId: input.operationId,
+      ...(compensationManager === undefined ? {
+        target: { kind: "PAYMENT", id: input.paymentIntentId, permission: "reserbase.refund.manage" },
+      } : {}),
       idempotencyKey: input.idempotencyKey,
       requestValue: input.mode === "FULL" ? (manager) => fullRefundRequestValue(manager, context, input) : input,
       async run(repository, manager) {
@@ -564,7 +614,10 @@ export function createPaymentSagaService(config: Readonly<{
         });
         return publicRefund(refund);
       },
-    });
+    };
+    return compensationManager === undefined
+      ? execute(context, execution)
+      : executeInManager(compensationManager, context, execution);
   };
 
   const service: PaymentSagaService = {
@@ -583,11 +636,11 @@ export function createPaymentSagaService(config: Readonly<{
           operationId: "paymentIntent.create",
           idempotencyKey,
           requestValue: { bookingId, idempotencyKey },
+          target: { kind: "BOOKING", id: bookingId, permission: "reserbase.payment.manage", allowParticipant: true },
           async run(repository, manager) {
             const bookingRepository = createTypeOrmBookingTransitionRepository(dataSource, manager);
             const booking = await bookingRepository.findById(context, bookingId);
             if (booking === null) throw new StableError("TENANT_RECORD_NOT_FOUND", "The requested record was not found.");
-            requireBookingParticipant(context, booking);
             const paymentRequirementId = booking.policySnapshot.paymentRequirementId;
             if (
               (booking.status !== "PENDING" && booking.status !== "HOLD")
@@ -639,15 +692,8 @@ export function createPaymentSagaService(config: Readonly<{
           operationId: "paymentIntent.cancel",
           idempotencyKey,
           requestValue: { paymentIntentId, idempotencyKey },
+          target: { kind: "PAYMENT", id: paymentIntentId, permission: "reserbase.payment.manage", allowParticipant: true },
           async run(repository, manager) {
-            const current = await repository.findPayment(
-              createOrganizationOperationScope(context),
-              paymentIntentId,
-            );
-            if (current === null) throw new StableError("PAYMENT_INTENT_NOT_FOUND", "The payment intent was not found.");
-            const booking = await createTypeOrmBookingTransitionRepository(dataSource, manager).findById(context, current.bookingId);
-            if (booking === null) throw new StableError("TENANT_RECORD_NOT_FOUND", "The requested record was not found.");
-            requireBookingParticipant(context, booking);
             const intent = await repository.requestPaymentCancellation(
               createOrganizationOperationScope(context),
               paymentIntentId,
@@ -678,6 +724,7 @@ export function createPaymentSagaService(config: Readonly<{
           operationId: "paymentIntent.reconcile",
           idempotencyKey,
           requestValue: { paymentIntentId, idempotencyKey },
+          target: { kind: "PAYMENT", id: paymentIntentId, permission: "reserbase.payment.manage" },
           async run(repository, manager) {
             const intent = await repository.findPayment(createOrganizationOperationScope(context), paymentIntentId);
             if (intent === null) throw new StableError("PAYMENT_INTENT_NOT_FOUND", "The payment intent was not found.");
@@ -732,6 +779,7 @@ export function createPaymentSagaService(config: Readonly<{
           operationId: "refundIntent.reconcile",
           idempotencyKey,
           requestValue: { refundIntentId, idempotencyKey },
+          target: { kind: "REFUND", id: refundIntentId, permission: "reserbase.refund.manage" },
           async run(repository, manager) {
             const intent = await repository.findRefund(createOrganizationOperationScope(context), refundIntentId);
             if (intent === null) throw new StableError("REFUND_INTENT_NOT_FOUND", "The refund intent was not found.");
@@ -759,13 +807,18 @@ export function createPaymentSagaService(config: Readonly<{
         throw new StableError("PAYMENT_PROVIDER_REFERENCE_CONFLICT", "The provider event organization does not match.");
       }
       const intentId = requireIdentifier(event.reserbaseIntentId);
-      const idempotencyKey = key(event.eventId);
+      const idempotencyKey = stableId("provider-callback", event.organizationId, event.eventId);
       return execute(context, {
         operationId: event.intentKind === "PAYMENT"
           ? "paymentIntent.reconcile"
           : "refundIntent.reconcile",
         idempotencyKey,
         requestValue: { ...event },
+        target: {
+          kind: event.intentKind,
+          id: intentId,
+          permission: event.intentKind === "PAYMENT" ? "reserbase.payment.manage" : "reserbase.refund.manage",
+        },
         async run(repository, manager) {
           if (event.intentKind === "PAYMENT") {
             if (!["PENDING", "CAPTURED", "DECLINED", "CANCELLED", "FAILED"].includes(event.kind)) {
@@ -817,18 +870,23 @@ export function createPaymentSagaService(config: Readonly<{
 
     async requestRejectedBookingRefund(context, bookingId, bookingEventId) {
       const scope = createOrganizationOperationScope(context);
-      const payment = await createTypeOrmPaymentRepository(dataSource)
-        .findPaymentByBooking(scope, requireIdentifier(bookingId));
-      if (payment === null || payment.state !== "CAPTURED" || payment.refundPolicy === "NONE") return null;
+      const acceptedBookingId = requireIdentifier(bookingId);
       const idempotencyKey = key(`booking-rejection:${requireIdentifier(bookingEventId)}`);
-      const amountMinor = await createTypeOrmPaymentRepository(dataSource)
-        .remainingRefundableAmount(scope, payment.paymentIntentId);
-      if (amountMinor <= 0) return null;
-      return enqueueRefund(context, {
-        paymentIntentId: payment.paymentIntentId,
-        mode: "FULL",
-        idempotencyKey,
-        operationId: "refundIntent.createFull",
+      return runTypeOrmBookingTransitionTransaction(dataSource, async (manager) => {
+        const booking = await createTypeOrmBookingTransitionRepository(dataSource, manager)
+          .findById(context, acceptedBookingId, { deferInventoryLocks: true });
+        if (booking?.status !== "REJECTED") return null;
+        const repository = createTypeOrmPaymentRepository(dataSource, manager);
+        const payment = await repository.findPaymentByBooking(scope, acceptedBookingId);
+        if (payment === null || payment.state !== "CAPTURED" || payment.refundPolicy === "NONE") return null;
+        const amountMinor = await repository.remainingRefundableAmount(scope, payment.paymentIntentId);
+        if (amountMinor <= 0) return null;
+        return enqueueRefund(context, {
+          paymentIntentId: payment.paymentIntentId,
+          mode: "FULL",
+          idempotencyKey,
+          operationId: "refundIntent.createFull",
+        }, manager);
       });
     },
   };
@@ -1072,22 +1130,31 @@ export function createPaymentProviderDispatchHandler(config: Readonly<{
         if (refund.state === "SUCCEEDED" || refund.state === "FAILED") return;
         const payment = await repository.findPayment(scope, refund.paymentIntentId);
         if (payment?.providerReference === null || payment === null) throw new JobPermanentError("PAYMENT_PROVIDER_REFERENCE_MISSING", "The captured payment provider reference is missing.");
+        const providerReference = payment.providerReference;
+        const options = { signal: execution.signal };
+        const dispatch = () => config.provider.refund({
+          organizationId: refund.organizationId,
+          paymentIntentId: refund.paymentIntentId,
+          providerReference,
+          refundIntentId: refund.refundIntentId,
+          amountMinor: refund.amountMinor,
+          currency: refund.currency,
+          mode: refund.mode,
+        }, options);
         const result = operation === "REFUND"
-          ? await config.provider.refund({
-              organizationId: refund.organizationId,
-              paymentIntentId: refund.paymentIntentId,
-              providerReference: payment.providerReference,
-              refundIntentId: refund.refundIntentId,
-              amountMinor: refund.amountMinor,
-              currency: refund.currency,
-              mode: refund.mode,
-            }, { signal: execution.signal })
+          ? await dispatch()
           : await config.provider.reconcileRefund({
               organizationId: refund.organizationId,
               paymentIntentId: refund.paymentIntentId,
               refundIntentId: refund.refundIntentId,
               providerReference: refund.providerReference,
-            }, { signal: execution.signal });
+            }, options).catch((error: unknown) => {
+              if (refund.providerReference === null && providerErrorCode(error) === "PROVIDER_INTENT_NOT_FOUND") {
+                // The stable intent identity lets a pending dispatch resume after an interrupted attempt.
+                return dispatch();
+              }
+              throw error;
+            });
         await applyRefund(context, intentId, result);
       } catch (error) {
         const code = providerErrorCode(error);
@@ -1097,14 +1164,19 @@ export function createPaymentProviderDispatchHandler(config: Readonly<{
             "The payment provider has not resolved the creation request.",
           );
         }
-        if (code === "PROVIDER_TIMEOUT") {
-          if (operation === "REFUND" || operation === "RECONCILE_REFUND") {
+        if (operation === "REFUND" || operation === "RECONCILE_REFUND") {
+          if (typeof code === "string" && code.startsWith("PROVIDER_")) {
             await repository.markRefundReconciling(scope, intentId);
-          } else {
-            await repository.markPaymentReconciling(scope, intentId);
+            throw new JobTransientError(
+              "REFUND_PROVIDER_OUTCOME_UNRESOLVED",
+              "The refund provider result requires reconciliation.",
+            );
           }
+        }
+        if (code === "PROVIDER_TIMEOUT" || code === "PROVIDER_INTENT_NOT_FOUND") {
+          await repository.markPaymentReconciling(scope, intentId);
           throw new JobTransientError(
-            "PAYMENT_PROVIDER_TIMEOUT",
+            code === "PROVIDER_TIMEOUT" ? "PAYMENT_PROVIDER_TIMEOUT" : "PAYMENT_PROVIDER_OUTCOME_UNRESOLVED",
             "The payment provider result requires reconciliation.",
           );
         }

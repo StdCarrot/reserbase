@@ -24,7 +24,7 @@ import {
   tenantIdentity,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runDatabaseOperation, runInTransaction } from "./transaction.js";
+import { repositoryTransactionAccess } from "./transaction.js";
 
 function resourceRecord(resource: Resource): ResourceRecord {
   return Object.freeze({
@@ -139,17 +139,16 @@ async function replaceScopeAssignments(
 
 export function createResourceRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): ResourceRepository {
+  const access = repositoryTransactionAccess(dataSource, suppliedManager);
   return Object.freeze<ResourceRepository>({
     async findById(context, id) {
       const where = tenantIdentity(context, id, "resourceId") as {
         organizationId: string;
         resourceId: string;
       };
-      return runDatabaseOperation(
-        dataSource,
-        () => findResource(dataSource.manager, where),
-      );
+      return access.read((manager) => findResource(manager, where));
     },
     async insert(context, input: CreateResourceInput) {
       const identity = tenantIdentity(context, input.resourceId, "resourceId");
@@ -166,7 +165,7 @@ export function createResourceRepository(
         state: input.state,
       } as Resource);
       try {
-        return await runInTransaction(dataSource, async (manager) => {
+        return await access.write(async (manager) => {
           await validateScopes(manager, resource, additionalScopeNodeIds);
           await validateOwner(manager, resource);
           await manager.getRepository(resourceEntityName).insert(
@@ -189,7 +188,7 @@ export function createResourceRepository(
         "additionalScopeNodeIds",
       );
       try {
-        return await runInTransaction(dataSource, async (manager) => {
+        return await access.write(async (manager) => {
           const existing = await findResource(manager, where);
           if (existing === null) {
             throw tenantRecordNotFound();
@@ -237,7 +236,7 @@ export function createResourceRepository(
         organizationId: string;
         resourceId: string;
       };
-      return runInTransaction(dataSource, async (manager) => {
+      return access.write(async (manager) => {
         const result = await manager.getRepository(resourceEntityName).update(
           where,
           { state: "INACTIVE" },

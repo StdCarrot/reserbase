@@ -1,4 +1,5 @@
 import { isProxy } from "node:util/types";
+import { extensionPathSegments, routeTemplatesConflict } from "./extension-route-path.js";
 
 const EXTENSION_KEYS = new Set([
   "name",
@@ -65,7 +66,7 @@ export interface ReserbaseExtensionInput {
   readonly preCommitValidators?: readonly Readonly<{
     name: string;
     timeoutMilliseconds: number;
-    validate: (value: unknown) => void | Promise<void>;
+    validate: (value: unknown, signal: AbortSignal) => void | Promise<void>;
   }>[];
   readonly postCommitEffects?: readonly Readonly<{
     name: string;
@@ -114,7 +115,7 @@ export interface ReserbaseExtension {
   readonly preCommitValidators: readonly Readonly<{
     name: string;
     timeoutMilliseconds: number;
-    validate: (value: unknown) => void | Promise<void>;
+    validate: (value: unknown, signal: AbortSignal) => void | Promise<void>;
   }>[];
   readonly postCommitEffects: readonly Readonly<{
     name: string;
@@ -334,6 +335,12 @@ export function defineReserbaseExtension(
   });
   uniqueNames(routes.map(({ name: routeName }) => routeName));
   uniqueNames(routes.map(({ method, path }) => `${method} ${path}`));
+  const templates = routes.map(({ method, path }) => ({ method, segments: extensionPathSegments(path) }));
+  if (templates.some((entry, index) => templates.slice(0, index).some(
+    (previous) => routeTemplatesConflict(previous, entry),
+  ))) {
+    throw new TypeError("Extension route templates have a collision.");
+  }
 
   const schemas = registrationEntries(input.schemas, ["name", "schema"])
     .map((entry) => {
@@ -367,7 +374,7 @@ export function defineReserbaseExtension(
     return Object.freeze({
       name: validatorName,
       timeoutMilliseconds: entry.timeoutMilliseconds as number,
-      validate: entry.validate as (value: unknown) => void | Promise<void>,
+      validate: entry.validate as (value: unknown, signal: AbortSignal) => void | Promise<void>,
     });
   });
   uniqueNames(preCommitValidators.map(({ name: validatorName }) => validatorName));

@@ -1,3 +1,4 @@
+import { createBookingDeliveryEffectEntity, createWebhookSecretRetirementEntity } from "./delivery-maintenance.js";
 import { createOfferingInvitationEntity } from "./offering-invitation.js";
 import type { EntitySchema } from "typeorm";
 
@@ -195,6 +196,8 @@ export function createReserbaseEntities(
     createNotificationDeliveryEntity(namespace),
     createWebhookSubscriptionEntity(namespace),
     createWebhookDeliveryEntity(namespace),
+    createBookingDeliveryEffectEntity(namespace),
+    createWebhookSecretRetirementEntity(namespace),
     createPaymentIntentEntity(namespace),
     createRefundIntentEntity(namespace),
   ];

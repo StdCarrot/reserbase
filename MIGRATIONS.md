@@ -19,9 +19,54 @@ pnpm exec reserbase migrate --apply
 
 The preview reports the dialect, namespace strategy, and packaged migration count offline. Export or inject the configured connection variable into the migration process before apply. The CLI reads the process environment. A Next.js `.env.local` file alone does not configure the CLI. If the installation config names a database adapter module, its exported `databaseOptions` supplies host entities and migrations to the same DataSource factory used at runtime. Apply runs pending migrations explicitly and closes its connection. Inspect the apply result, then check the migration and readiness endpoints before enabling traffic. Application initialization opens the runtime connection. Keep TypeORM synchronization, schema dropping, and automatic startup migrations disabled.
 
+Run apply with the CLI installed in the target host. PostgreSQL and MySQL apply acquire a database session lock for the configured ledger before reading the migration plan. SQLite uses a lock directory beside the canonical database file. Apply fails when the lock is already held. If a SQLite migration process is interrupted, confirm it stopped, inspect the database and ledger, and remove the stale `.migration-lock` directory only after reconciling state. Coordinate custom migration tools, host migrations using a different ledger, and deployments connecting through pooling proxies with one deployment lock. Use a direct or session-preserving connection for PostgreSQL migration apply.
+
+Reference deployments with a persistent SQLite path must apply the repository's TypeORM migrations to that file before startup. Use the CLI SQLite configuration with the default `rb_` prefix and default `migrations` ledger and point it at the same `RESERBASE_DATABASE_PATH`. The reference process requires the existing migrated file and the [credential protection key](OPERATIONS.md#ingress-and-credentials).
+
 The default TypeORM transaction mode is `all`. If a host or extension migration declares its own transaction setting, export `migrationsTransactionMode: "each"` in `databaseOptions`. In that mode each successful migration records its own progress, and a migration that explicitly sets `transaction = false` runs without a transaction. If a later migration fails, inspect the ledger before resuming.
 
 Engine behavior controls rollback. PostgreSQL supports transactional DDL for ordinary schema operations, while MySQL DDL can commit independently of the enclosing migration transaction. An unsuccessful command can leave schema changes to reconcile even when its ledger entry is absent. Compare the installed objects and ledger against the expected migration state and follow [recovery and forward repair](RECOVERY.md).
+
+## MySQL identifier equality
+
+Provision a new Reserbase database with `CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin` before running its first migration. With a table prefix, provision the connection database with this default. The collation compares case, accents, and trailing spaces exactly for inherited identifier columns. MySQL preserves the existing collation of installed columns when a database default changes.
+
+Use the following read-only queries with an account that can inspect the Reserbase namespace and its referencing host schemas. Replace `reservation_database` with the schema that owns the Reserbase tables. For a prefix namespace, replace `rb_` with the installed prefix. For a database namespace, use an empty prefix and review the named Reserbase tables in the results.
+
+```sql
+SELECT TABLE_NAME, COLUMN_NAME, CHARACTER_SET_NAME, COLLATION_NAME
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = 'reservation_database'
+  AND LEFT(TABLE_NAME, CHAR_LENGTH('rb_')) = 'rb_'
+  AND COLUMN_NAME REGEXP '(^id$|_id$)'
+  AND COLLATION_NAME IS NOT NULL
+  AND COLLATION_NAME <> 'utf8mb4_0900_bin'
+ORDER BY TABLE_NAME, ORDINAL_POSITION;
+
+SELECT CONSTRAINT_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME,
+       REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+FROM information_schema.KEY_COLUMN_USAGE
+WHERE (TABLE_SCHEMA = 'reservation_database'
+       AND LEFT(TABLE_NAME, CHAR_LENGTH('rb_')) = 'rb_'
+       AND REFERENCED_TABLE_NAME IS NOT NULL)
+   OR (REFERENCED_TABLE_SCHEMA = 'reservation_database'
+       AND LEFT(REFERENCED_TABLE_NAME, CHAR_LENGTH('rb_')) = 'rb_')
+ORDER BY CONSTRAINT_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION;
+```
+
+For each affected foreign key, match child and parent rows on every column of the existing key and compare the matched identifier spellings. This example counts noncanonical principal references in the membership table of a prefix installation.
+
+```sql
+SELECT COUNT(*) AS noncanonical_principal_references
+FROM rb_membership AS membership
+JOIN rb_principal AS principal ON principal.principal_id = membership.principal_id
+WHERE CAST(CONVERT(membership.principal_id USING utf8mb4) AS BINARY)
+   <> CAST(CONVERT(principal.principal_id USING utf8mb4) AS BINARY);
+```
+
+Include nullable keys and references from host and extension schemas in the review. The operator who owns the identifiers resolves conflicts using the canonical parent spelling and checks affected unique keys, polymorphic references, and identifiers stored outside foreign keys.
+
+Rehearse the column and foreign-key changes on a restored backup with the host and extension migrations. Pause writes and take a restorable backup before deploying the reviewed changes together. MySQL commits each DDL statement independently. Verify constraint definitions and row counts before resuming traffic. The bundled migrations preserve existing column collations and host-owned foreign keys.
 
 ## Upgrade notes
 
@@ -35,3 +80,4 @@ For rollback, stop the upgraded processes and triggers before reversing a migrat
 | 23 | Creates the offering invitation table and its foreign keys to offerings and memberships. It does not populate invitation grants. Rehearse the DDL with concurrent catalog activity representative of the deployment. | Reversal drops the invitation table. Retain a backup or export its grants before reversal and account for those grants before restoring invitation-based access. |
 | 24 | Adds the original outbox availability delay. The migration backfills unattempted rows from their original schedule. Attempted rows keep an unknown original delay because a retry or replay may have already changed their availability. Rehearse the alteration and update on a copy with the production outbox volume. | Reversal drops the stored delay. Stop writers and workers before reversing, and account for queued delivery work before restoring an older application. |
 | 25 | Adds persistent CalDAV sync state for each collection and updates stored generated series iCalendar data and ETags. The migration initializes the sync state from retained changes. Existing sync clients must refresh their local collection against the upgraded host. | Reversal restores the former series serialization and drops the persisted collection positions and retention boundaries. Rebuild client collections after rollback or restoration to avoid reusing tokens from a different database state. |
+| 26 | Adds booking delivery checkpoints, a queue for retiring webhook secrets, and the nullable notification redaction timestamp. It normalizes stored webhook response media types, removing parameters and discarding invalid values. Existing notification snapshots remain until retention processing claims them. Maintenance finds expired or disabled webhook secrets from existing subscriptions. | Reversal drops the new checkpoints, queue, and timestamp. Drain secret retirement work and reconcile delivery state before reversal. Reversal cannot restore redacted notification snapshots or removed webhook media-type data. |

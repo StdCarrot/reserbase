@@ -112,6 +112,7 @@ export interface ScopeHierarchyRepository {
   createScope(
     context: TrustedOrganizationContext,
     input: CreateScopeInput,
+    authorize?: boolean,
   ): Promise<ScopeNode>;
   moveScope(
     context: TrustedOrganizationContext,
@@ -273,5 +274,6 @@ export interface PolicyAssignmentRepository {
   loadResolutionInput(
     context: TrustedOrganizationContext,
     input: LoadPolicyResolutionInput,
+    audienceOfferingId?: string,
   ): Promise<ResolveInheritedPolicyInput>;
 }

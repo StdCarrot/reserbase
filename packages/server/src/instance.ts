@@ -17,7 +17,10 @@ import type { AuthorizedCoreOperationServices } from "./operations/core-operatio
 import type { PublicMountPaths } from "./public-mount-paths.js";
 import type { ExtensionRegistry } from "./extensions/extension-registry.js";
 import { createTypeOrmRateLimitRepository } from "@reserbase/typeorm";
-import { createRestRouter } from "./http/rest-router.js";
+import type { AuthManagementCapability } from "@reserbase/core";
+import type { CoreOperationId } from "./operations/core-operation-catalog.js";
+import { createRestRouter, unmatchedEndpointResponse } from "./http/rest-router.js";
+import { createConfiguredOpenApiDocument, type OpenApiDocument } from "./http/openapi.js";
 import {
   createAuthProtocolRoutes,
   type AuthProtocolRoutes,
@@ -57,6 +60,8 @@ export interface ReserbaseServerInstance<
   readonly core: ResolvedReserbaseServerConfig<TDataSource>["core"];
   readonly dataSource: TDataSource;
   readonly operations?: AuthorizedCoreOperationServices;
+  readonly administrationOperationIds: readonly CoreOperationId[];
+  readonly openApiDocument: OpenApiDocument;
   readonly extensionRegistry?: ExtensionRegistry;
   readonly publicMountPaths: PublicMountPaths;
   readonly authRoutes?: AuthProtocolRoutes;
@@ -72,6 +77,25 @@ const PROBE_HEADERS = { "cache-control": "no-store" };
 const MAX_CONCURRENT_DAV_AUTHENTICATIONS = 64;
 const INVALID_INITIALIZER_RESULT =
   "The Reserbase DataSource initializer must resolve the configured initialized DataSource";
+const ADMINISTRATION_CAPABILITIES: Readonly<Record<string, AuthManagementCapability>> = Object.freeze({
+  user: "manage-users",
+  multiFactor: "manage-users",
+  externalIdentity: "manage-users",
+  authSession: "manage-sessions",
+  apiCredential: "manage-credentials",
+  applicationPassword: "manage-credentials",
+  oauthClient: "manage-clients",
+  signingKey: "manage-signing-keys",
+});
+
+function administrationOperations(config: Pick<ResolvedReserbaseServerConfig, "core" | "operations">) {
+  const supported = new Set(config.core.authManagementCapabilities);
+  const operations = Object.keys(config.operations ?? {}) as CoreOperationId[];
+  return Object.freeze(operations.filter((operationId) => {
+    const capability = ADMINISTRATION_CAPABILITIES[operationId.split(".")[0]!];
+    return capability === undefined || supported.has(capability);
+  }));
+}
 
 function jsonResponse(value: unknown, init?: ResponseInit) {
   const headers = new Headers(init?.headers);
@@ -404,16 +428,19 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
       if (response !== null) return decorate(response);
     }
 
-    const missing = jsonResponse({ code: "NOT_FOUND" }, { status: 404 });
-    return decorate(request.method === "HEAD"
-      ? new Response(null, { status: missing.status, headers: missing.headers })
-      : missing);
+    return decorate(unmatchedEndpointResponse(request));
   }
 
   return Object.freeze({
     config,
     core: config.core,
     dataSource: config.dataSource,
+    administrationOperationIds: administrationOperations(config),
+    openApiDocument: createConfiguredOpenApiDocument(config.extensionRegistry?.extensions ?? [], {
+      organizationContext: config.openApiOrganizationContext,
+      apiPath,
+      operations: Object.keys(config.operations ?? {}),
+    }),
     publicMountPaths: config.publicMountPaths,
     ...(config.operations === undefined
       ? {}

@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 
 import { check } from "./commands/check.js";
-import { compatibility } from "./commands/compatibility.js";
+import { compatibility, requireHostCli } from "./commands/compatibility.js";
 import { applyInstallation, planInstallation } from "./commands/init.js";
 import { migrate } from "./commands/migrate.js";
 
@@ -38,6 +38,7 @@ async function main() {
   if (values.apply !== undefined && values["dry-run"]) {
     throw new Error("Use either --apply or --dry-run.");
   }
+  if (typeof values.apply === "string" || values.apply === true) await requireHostCli(root);
 
   if (command === "init") {
     if (typeof values.apply === "string") {

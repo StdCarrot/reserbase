@@ -69,6 +69,7 @@ import {
   type ConfiguredAllocationPreflight,
 } from "./resource-allocation.js";
 import { tenantRecordNotFound } from "./repository-errors.js";
+import { requireReservationPersistenceInstants } from "./reservation-persistence-instants.js";
 import {
   requireActiveTransactionManager,
   runInventoryInTransaction,
@@ -77,6 +78,7 @@ import {
 export interface TypeOrmBookingSeriesRepository extends BookingSeriesRepository {}
 
 export type TypeOrmBookingSeriesRepositoryOptions = Readonly<{
+  deriveResourceTimeZones?: boolean;
   recordInventoryChange?(before: readonly Booking[], after: readonly Booking[]): Promise<void>;
   prepareReplacements?(
     bookings: readonly Booking[],
@@ -95,6 +97,7 @@ export async function prepareTypeOrmBookingSeriesCreate(
   suppliedManager: EntityManager,
   organizationId: string,
   bookings: readonly BookingSeriesCreatePersistenceInput["bookings"][number][],
+  options: Readonly<{ deriveResourceTimeZones?: boolean }> = {},
 ): Promise<TypeOrmBookingSeriesRepositoryOptions> {
   const manager = requireActiveTransactionManager(dataSource, suppliedManager);
   for (const booking of bookings) {
@@ -109,6 +112,7 @@ export async function prepareTypeOrmBookingSeriesCreate(
   });
   const createPreflights = [];
   for (const booking of ordered) {
+    requireReservationPersistenceInstants(booking);
     createPreflights.push(Object.freeze({
       bookingId: booking.bookingId,
       preflight: await preflightConfiguredResourceAllocations(
@@ -121,10 +125,12 @@ export async function prepareTypeOrmBookingSeriesCreate(
         booking.endInstant,
         booking.timeZone,
         booking.occurrenceId !== null,
+        options.deriveResourceTimeZones,
       ),
     }));
   }
   return Object.freeze({
+    ...options,
     createPreflights: Object.freeze(createPreflights),
   });
 }
@@ -766,6 +772,7 @@ export function createTypeOrmBookingSeriesRepository(
     async create(context, input) {
       const activeManager = requireActiveTransactionManager(dataSource, manager);
       const { identity, series, bookings } = validateCreateInput(context, input);
+      for (const booking of bookings) requireReservationPersistenceInstants(booking);
       const preflightByBookingId = new Map(
         (options.createPreflights ?? []).map(({ bookingId, preflight }) => [
           requireIdentifier(bookingId),
@@ -808,9 +815,14 @@ export function createTypeOrmBookingSeriesRepository(
         )),
       );
       const allocationSet = createSeriesInventoryAllocationSet(bookings);
+      const templateGuardGroups = options.deriveResourceTimeZones
+        ? allocationSet.groups.map((group) => createInventoryAllocationInputs(
+          group.filter(({ targetKind }) => targetKind !== "RESOURCE"),
+        ))
+        : allocationSet.groups;
       await lockGuardKeys(
         activeManager,
-        completeGuardSet(identity.organizationId, allocationSet.groups, preflights),
+        completeGuardSet(identity.organizationId, templateGuardGroups, preflights),
       );
       const databaseTime = await readDatabaseTime(activeManager);
       requireOccurrencePlans(occurrences, bookings);
@@ -830,7 +842,7 @@ export function createTypeOrmBookingSeriesRepository(
           booking.occurrenceId !== null,
           databaseTime,
           preflights[index] as ConfiguredAllocationPreflight,
-          { partySize: booking.partySize, priorProposedAllocations },
+          { deriveResourceTimeZones: options.deriveResourceTimeZones, partySize: booking.partySize, priorProposedAllocations },
         );
         priorProposedAllocations.push(...planned.allocations.filter(
           ({ targetKind }) => targetKind === "RESOURCE",
@@ -891,7 +903,7 @@ export function createTypeOrmBookingSeriesRepository(
         persisted.push(await transitions.apply(
           context,
           startBooking(booking),
-          { allowOperationalSelection: true },
+          { allowOperationalSelection: true, deriveResourceTimeZones: options.deriveResourceTimeZones },
         ));
       }
       return result(series.bookingSeriesId, persisted);
@@ -946,6 +958,7 @@ export function createTypeOrmBookingSeriesRepository(
             replacement: input.replacement,
             externalIdentifiers: extension?.externalIdentifiers,
           }],
+          { deriveResourceTimeZones: options.deriveResourceTimeZones },
         );
         if (persistedReplacement !== null) {
           await extension?.persist(persistedReplacement.bookingId);
@@ -1215,6 +1228,7 @@ export function createTypeOrmBookingSeriesRepository(
               replacement: input.replacements[index]!,
               externalIdentifiers: extensions?.[index]?.externalIdentifiers,
             })),
+            { deriveResourceTimeZones: options.deriveResourceTimeZones },
           );
       for (const [index, replacement] of input.replacements.entries()) {
         await extensions?.[index]?.persist(replacement.bookingId);

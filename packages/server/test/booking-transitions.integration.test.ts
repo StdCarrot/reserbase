@@ -1,7 +1,7 @@
 import * as core from "@reserbase/core";
 import * as typeormAdapter from "@reserbase/typeorm";
 import { DataSource } from "typeorm";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import * as server from "../src/index.js";
 
@@ -467,14 +467,13 @@ async function createFixture(options: Readonly<{ expiredHoldActorPrincipalId?: s
       schedule(),
     );
   }
-  await schedules.replace(
-    customer,
-    core.createScheduleOwnerReference({
-      kind: "OFFERING",
-      ownerId: "offering-fixed",
-    }),
-    schedule(),
-  );
+  for (const offeringId of ["offering-fixed", "offering-on-demand"]) {
+    await schedules.replace(
+      customer,
+      core.createScheduleOwnerReference({ kind: "OFFERING", ownerId: offeringId }),
+      schedule(),
+    );
+  }
   const databaseTimeReads = useFixedDatabaseTime(
     dataSource,
     "2026-07-16T00:00:00.000Z",
@@ -599,6 +598,109 @@ describe("transactional booking transitions", () => {
       reason: "public cancellation",
       idempotencyKey: "public-cancel",
     })).resolves.toMatchObject({ payload: { status: "CANCELLED" } });
+  });
+
+  test("enforces offering schedule exceptions without resource requirements", async () => {
+    const { customer, dataSource, service } = await createFixture();
+    const serviceOfferingId = "offering-on-demand";
+    await typeormAdapter.createTypeOrmScheduleRepository(dataSource).replace(
+      customer,
+      core.createScheduleOwnerReference({ kind: "OFFERING", ownerId: serviceOfferingId }),
+      core.createSchedule({
+        ...schedule(),
+        exceptions: [{ localDate: "2026-07-20", intervals: [] }],
+      }),
+    );
+    const command = {
+      serviceOfferingId,
+      requestedTime: {
+        kind: "ON_DEMAND" as const,
+        startInstant: "2026-07-20T10:00:00.000Z",
+        endInstant: "2026-07-20T11:00:00.000Z",
+        timeZone: "UTC",
+      },
+      partySize: 1,
+      participantIds: [],
+      resourceSelections: [],
+      idempotencyKey: "closed-offering",
+    };
+    await expect(service.createPublic(customer, command))
+      .rejects.toMatchObject({ code: "SCHEDULE_NOT_AVAILABLE" });
+    await expect(dataSource.getRepository("ReserbaseBooking").count()).resolves.toBe(0);
+    await expect(service.createPublic(customer, {
+      ...command,
+      requestedTime: {
+        ...command.requestedTime,
+        startInstant: "2026-07-21T10:00:00.000Z",
+        endInstant: "2026-07-21T11:00:00.000Z",
+      },
+    })).resolves.toMatchObject({ category: "CREATED" });
+  });
+
+  test("loads public schedule rules and exceptions in one transaction", async () => {
+    const { customer, dataSource } = await createFixture();
+    const owner = core.createScheduleOwnerReference({ kind: "OFFERING", ownerId: "offering-on-demand" });
+    const replacement = core.createSchedule({
+      ...schedule(),
+      exceptions: [{ localDate: "2026-07-20", intervals: [] }],
+    });
+    await typeormAdapter.createTypeOrmScheduleRepository(dataSource).replace(customer, owner, replacement);
+    const transaction = vi.spyOn(dataSource, "transaction");
+    try {
+      await expect(typeormAdapter.createTypeOrmPublicScheduleAvailabilityRepository(dataSource)
+        .readSchedule(core.createOrganizationOperationScope(customer), owner)).resolves.toEqual(replacement);
+      expect(transaction).toHaveBeenCalledTimes(1);
+    } finally {
+      transaction.mockRestore();
+    }
+  });
+
+  test("checks availability and books resources in different local guard dates", async () => {
+    const { customer, dataSource, requirements, service } = await createFixture();
+    const serviceOfferingId = "offering-on-demand";
+    await requirements.replace(customer, assignmentPolicy("ASSIGN_AT_HOLD"), [
+      requirement("both-resources", { resourceCount: 2 }),
+    ]);
+    const schedules = typeormAdapter.createTypeOrmScheduleRepository(dataSource);
+    await schedules.replace(
+      customer,
+      core.createScheduleOwnerReference({ kind: "OFFERING", ownerId: serviceOfferingId }),
+      core.createSchedule({
+        ...schedule(),
+        rules: [{ weekdays: [1], intervals: [{ startTime: "07:00", endTime: "08:00" }] }],
+      }),
+    );
+    await schedules.replace(
+      customer,
+      core.createScheduleOwnerReference({ kind: "RESOURCE", ownerId: "resource-b" }),
+      core.createSchedule({ ...schedule(), timeZone: "Pacific/Honolulu" }),
+    );
+    const startInstant = "2026-07-20T07:00:00.000Z";
+    const endInstant = "2026-07-20T08:00:00.000Z";
+    await expect(typeormAdapter.createTypeOrmPublicScheduleAvailabilityRepository(dataSource)
+      .readAvailability(core.createOrganizationOperationScope(customer), {
+        serviceOfferingId,
+        startLocalDate: "2026-07-20", endLocalDate: "2026-07-20", durationMinutes: 60,
+      })).resolves.toContainEqual(expect.objectContaining({ startInstant, endInstant }));
+    const result = await service.createPublic(customer, {
+      serviceOfferingId,
+      requestedTime: { kind: "ON_DEMAND", startInstant, endInstant, timeZone: "UTC" },
+      partySize: 1, participantIds: [], resourceSelections: [], idempotencyKey: "different-local-dates",
+    });
+    const bookingId = body(result).bookingId;
+    await expect(dataSource.getRepository("ReserbaseBooking").findOneBy({ bookingId }))
+      .resolves.toMatchObject({ timeZone: "UTC" });
+    await expect(dataSource.getRepository("ReserbaseBookingAllocation").find({
+      where: { bookingId }, order: { targetId: "ASC" },
+    })).resolves.toMatchObject([
+      { targetId: "resource-a", timeZone: "UTC" },
+      { targetId: "resource-b", timeZone: "Pacific/Honolulu" },
+    ]);
+    await expect(dataSource.getRepository("ReserbaseInventoryGuard").find({ order: { targetId: "ASC" } }))
+      .resolves.toMatchObject([
+        { targetId: "resource-a", localDate: "2026-07-20" },
+        { targetId: "resource-b", localDate: "2026-07-19" },
+      ]);
   });
 
   test("preserves committed buffers through public party-size changes and conflicts", async () => {
@@ -2388,6 +2490,285 @@ describe("transactional booking transitions", () => {
       .findOneByOrFail({ occurrenceId: "occurrence-one" })).resolves
       .toMatchObject({ reservedQuantity: 0 });
   });
+});
+
+test("retains committed demand when selecting finite occurrence capacity", async () => {
+  const fixture = await createFixture();
+  const repository = typeormAdapter.createTypeOrmPublicOccurrenceRepository(fixture.dataSource);
+  const scope = core.createOrganizationOperationScope(fixture.manager);
+  const publication = {
+    serviceOfferingId: "offering-fixed",
+    scopeNodeId: "location",
+    timeZone: "UTC",
+    startInstant: "2026-07-20T10:00:00.000Z",
+    endInstant: "2026-07-20T11:00:00.000Z",
+  };
+  await repository.update(scope, "occurrence-one", {
+    ...publication, capacityState: "UNLIMITED", capacity: null,
+  });
+  await fixture.service.create(fixture.customer, {
+    auditEntryId: "audit-unlimited-booking",
+    booking: booking("unlimited-booking", {
+      allocations: [], occurrenceId: "occurrence-one", partySize: 2,
+      serviceOfferingId: "offering-fixed",
+    }),
+    idempotencyKey: "unlimited-booking",
+  });
+  await expect(repository.update(scope, "occurrence-one", {
+    ...publication, capacityState: "FINITE", capacity: 1,
+  })).rejects.toThrow("must not exceed capacity");
+  await expect(repository.update(scope, "occurrence-one", {
+    ...publication, capacityState: "FINITE", capacity: 2,
+  })).resolves.toMatchObject({ reservedQuantity: 2 });
+});
+
+test.each(["customer", "employee"] as const)("confirms an ordinary hold once for the booked %s", async (principalId) => {
+  const fixture = await createFixture();
+  const service = server.createBookingService({ dataSource: fixture.dataSource });
+  const permissions = [{ permissionId: "reserbase.booking.create" }];
+  await fixture.dataSource.getRepository("ReserbaseMembership").update({
+    organizationId: "organization-a", principalId,
+  }, { permissionIds: permissions.map(({ permissionId }) => permissionId) });
+  const actor = core.requireOrganizationContext({ ...context("organization-a", principalId), permissions, locale: "en", timeZone: "UTC" });
+  await fixture.service.create(fixture.customer, {
+    auditEntryId: "audit-hold-to-confirm", idempotencyKey: "hold-to-confirm",
+    booking: booking("hold-to-confirm", {
+      allocations: [], serviceOfferingId: "offering-fixed", occurrenceId: "occurrence-one",
+      holdExpiresInstant: "2026-07-16T00:10:00.000Z", participantIds: ["customer", "employee"],
+      policySnapshot: policy({ paymentRequirementId: "payment", paymentTiming: "BEFORE_APPROVAL" }),
+      unmetRequirements: ["payment"],
+    }),
+  });
+  const command = { bookingId: "hold-to-confirm", idempotencyKey: "confirm-ordinary-hold" };
+  await expect(service.confirmHoldPublic(actor, command)).rejects.toMatchObject({ code: "BOOKING_HOLD_CONFIRMATION_CONFLICT" });
+  await typeormAdapter.runTypeOrmBookingTransitionTransaction(fixture.dataSource, async (manager) => {
+    const bookings = typeormAdapter.createTypeOrmBookingTransitionRepository(fixture.dataSource, manager);
+    const held = (await bookings.findById(actor, command.bookingId))!;
+    const paid = await bookings.apply(actor, core.satisfyBookingRequirement(held, {
+      requirementId: "payment", satisfiedInstant: "2026-07-16T00:01:00.000Z",
+    }));
+    expect(paid.status).toBe("HOLD");
+  });
+  useFixedDatabaseTime(fixture.dataSource, "2026-07-16T00:02:00.000Z");
+  const confirmed = await service.confirmHoldPublic(actor, command);
+  expect(confirmed).toMatchObject({ category: "VALUE", payload: { status: "CONFIRMED" } });
+  await expect(service.confirmHoldPublic(actor, command)).resolves.toEqual(confirmed);
+  const memberships = fixture.dataSource.getRepository("ReserbaseMembership");
+  const member = { organizationId: "organization-a", principalId };
+  await memberships.update(member, { permissionIds: [] });
+  await expect(service.confirmHoldPublic(actor, command)).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+  await memberships.update(member, { permissionIds: permissions.map(({ permissionId }) => permissionId) });
+  await expect(service.confirmHoldPublic(actor, command)).resolves.toEqual(confirmed);
+  await expect(service.confirmHoldPublic(actor, { ...command, idempotencyKey: "confirm-again" }))
+    .rejects.toMatchObject({ code: "BOOKING_HOLD_CONFIRMATION_CONFLICT" });
+  await expect(fixture.dataSource.getRepository("ReserbaseOccurrence").findOneByOrFail({ occurrenceId: "occurrence-one" }))
+    .resolves.toMatchObject({ reservedQuantity: 1 });
+  await expect(fixture.dataSource.getRepository("ReserbaseOutboxRecord").countBy({ eventType: "booking.hold.confirmed" }))
+    .resolves.toBe(1);
+});
+
+test("uses the locked booking, current permission and database clock for ordinary hold confirmation", async () => {
+  const fixture = await createFixture();
+  const service = server.createBookingService({ dataSource: fixture.dataSource });
+  const permissions = [{ permissionId: "reserbase.booking.create" }];
+  for (const principalId of ["customer", "manager"]) {
+    await fixture.dataSource.getRepository("ReserbaseMembership").update({ organizationId: "organization-a", principalId }, {
+      permissionIds: permissions.map(({ permissionId }) => permissionId),
+    });
+  }
+  const actor = (principalId: string, organizationId = "organization-a") => (
+    core.requireOrganizationContext({ ...context(organizationId, principalId), permissions, locale: "en", timeZone: "UTC" })
+  );
+  await fixture.service.create(fixture.customer, {
+    booking: booking("hold-to-expire", { holdExpiresInstant: "2026-07-16T00:01:00.000Z" }),
+    auditEntryId: "audit-hold-to-expire", idempotencyKey: "hold-to-expire",
+  });
+  const command = { bookingId: "hold-to-expire", idempotencyKey: "confirm-before-expiry" };
+  await expect(service.confirmHoldPublic(actor("manager"), command)).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+  await expect(service.confirmHoldPublic(actor("customer", "organization-b"), command)).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+  useFixedDatabaseTime(fixture.dataSource, "2026-07-16T00:01:00.000Z");
+  await expect(service.confirmHoldPublic(actor("customer"), command)).rejects.toMatchObject({ code: "BOOKING_HOLD_CONFIRMATION_CONFLICT" });
+  await expect(typeormAdapter.createTypeOrmMaintenanceJobRepository(fixture.dataSource, { actorPrincipalId: "manager" })
+    .expireBookingHolds({ batchSize: 10 })).resolves.toMatchObject({ affected: 1 });
+  await expect(fixture.dataSource.getRepository("ReserbaseBooking").findOneByOrFail({ bookingId: command.bookingId }))
+    .resolves.toMatchObject({ status: "EXPIRED" });
+});
+
+test("commits a timely confirmation ahead of a competing expiry sweep", async () => {
+  const fixture = await createFixture();
+  const permissions = [{ permissionId: "reserbase.booking.create" }];
+  await fixture.dataSource.getRepository("ReserbaseMembership").update({
+    organizationId: "organization-a", principalId: "customer",
+  }, { permissionIds: permissions.map(({ permissionId }) => permissionId) });
+  const actor = core.requireOrganizationContext({ ...fixture.customer, locale: "en", timeZone: "UTC", permissions });
+  await fixture.service.create(fixture.customer, {
+    booking: booking("hold-before-sweep", { holdExpiresInstant: "2026-07-16T00:01:00.000Z" }),
+    auditEntryId: "audit-hold-before-sweep", idempotencyKey: "hold-before-sweep",
+  });
+  let startCommit = () => {};
+  let finishCommit = () => {};
+  const committing = new Promise<void>((resolve) => { startCommit = resolve; });
+  const canCommit = new Promise<void>((resolve) => { finishCommit = resolve; });
+  const service = server.createBookingService({
+    dataSource: fixture.dataSource,
+    async transactionProbe() {
+      startCommit();
+      await canCommit;
+    },
+  });
+  const confirm = service.confirmHoldPublic(actor, { bookingId: "hold-before-sweep", idempotencyKey: "confirm-before-sweep" });
+  await Promise.race([committing, confirm]);
+  useFixedDatabaseTime(fixture.dataSource, "2026-07-16T00:01:00.000Z");
+  const sweep = typeormAdapter.createTypeOrmMaintenanceJobRepository(fixture.dataSource, { actorPrincipalId: "manager" })
+    .expireBookingHolds({ batchSize: 10 });
+  finishCommit();
+  await expect(confirm).resolves.toMatchObject({ payload: { status: "CONFIRMED" } });
+  await expect(sweep).resolves.toMatchObject({ affected: 0 });
+});
+
+test.each(["MANAGER", "EMPLOYEE"] as const)("snapshots the configured %s approval rule", async (rule) => {
+  const fixture = await createFixture();
+  const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(fixture.dataSource);
+  await tenancy.policyAssignments.put(fixture.manager, {
+    owner: { organizationId: "organization-a", kind: "OFFERING", ownerId: "offering-fixed" },
+    policyKey: "approval", value: { state: "VALUE", value: { required: true, rule } },
+  });
+  await fixture.requirements.replace(fixture.customer, core.createOfferingAssignmentPolicy({
+    organizationId: "organization-a", serviceOfferingId: "offering-fixed", assignmentPolicy: "ASSIGN_AT_HOLD",
+  }), [requirement("fixed-approval-resource", {
+    serviceOfferingId: "offering-fixed", targetKind: "RESOURCE", targetId: "resource-a",
+    deferredPoolCapacity: null, eligibleResourceIds: [],
+  })]);
+  const created = await fixture.service.createPublic(fixture.customer, {
+    serviceOfferingId: "offering-fixed",
+    requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-one" },
+    partySize: 1, participantIds: [], resourceSelections: [{
+      requirementId: "fixed-approval-resource", targetKind: "RESOURCE", targetId: "resource-a",
+    }],
+    idempotencyKey: "create-with-configured-approval",
+  });
+  const bookingId = (created.payload as { bookingId: string }).bookingId;
+  const row = await fixture.dataSource.getRepository("ReserbaseBooking").findOneByOrFail({ bookingId });
+  expect(JSON.parse(row.policySnapshot as string)).toMatchObject({ approvalRequirementId: "approval", approvalRule: rule });
+  await expect(fixture.service.approve(rule === "MANAGER" ? fixture.manager : fixture.employee, {
+    approvedInstant: "2026-07-16T00:01:00.000Z", auditEntryId: "audit-configured-approval", bookingId,
+    idempotencyKey: "approve-with-configured-rule", requirementId: "approval",
+  })).resolves.toMatchObject({ payload: { status: "CONFIRMED" } });
+});
+
+test("cancels a historical booking after its occurrence publication moves", async () => {
+  const fixture = await createFixture();
+  await fixture.service.create(fixture.customer, {
+    auditEntryId: "audit-before-publication-move",
+    booking: booking("before-publication-move", {
+      allocations: [], occurrenceId: "occurrence-one", partySize: 2,
+      serviceOfferingId: "offering-fixed",
+    }),
+    idempotencyKey: "before-publication-move",
+  });
+  await typeormAdapter.createTypeOrmPublicOccurrenceRepository(fixture.dataSource).update(
+    core.createOrganizationOperationScope(fixture.manager), "occurrence-one", {
+      serviceOfferingId: "offering-fixed", scopeNodeId: "location", timeZone: "UTC",
+      startInstant: "2026-07-21T10:00:00.000Z", endInstant: "2026-07-21T11:00:00.000Z",
+      capacityState: "FINITE", capacity: 4,
+    },
+  );
+  await expect(fixture.service.cancel(fixture.customer, {
+    auditEntryId: "audit-after-publication-move", bookingId: "before-publication-move",
+    cancelledInstant: "2026-07-16T00:04:00.000Z", idempotencyKey: "after-publication-move",
+    reason: null,
+  })).resolves.toMatchObject({ payload: { status: "CANCELLED" } });
+  await expect(fixture.dataSource.getRepository("ReserbaseOccurrence").findOneByOrFail({
+    occurrenceId: "occurrence-one",
+  })).resolves.toMatchObject({ reservedQuantity: 0 });
+});
+
+test("expires held inventory after an occurrence changes its linked offering", async () => {
+  const fixture = await createFixture();
+  const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(fixture.dataSource);
+  const storedOffering = await fixture.dataSource.getRepository("ReserbaseServiceOffering")
+    .findOneByOrFail({ organizationId: "organization-a", serviceOfferingId: "offering-fixed" });
+  await tenancy.serviceOfferings.insert(fixture.manager, {
+    serviceOfferingId: "new-occurrence-offering", scopeNodeId: "location",
+    serviceId: storedOffering.serviceId as string, displayName: "Updated occurrence offering",
+    inventoryMode: "FIXED_OCCURRENCE", ownership: { kind: "ORGANIZATION" },
+    visibility: "ORGANIZATION", state: "ACTIVE", priceDefinition: null,
+  });
+  await fixture.service.create(fixture.customer, {
+    auditEntryId: "audit-before-offering-change", idempotencyKey: "before-offering-change",
+    booking: booking("held-before-offering-change", {
+      allocations: [], occurrenceId: "occurrence-one", serviceOfferingId: "offering-fixed",
+      holdExpiresInstant: "2026-07-16T00:01:00.000Z",
+    }),
+  });
+  await fixture.service.create(fixture.customer, {
+    auditEntryId: "audit-unrelated-hold", idempotencyKey: "unrelated-hold",
+    booking: booking("unrelated-hold", { holdExpiresInstant: "2026-07-16T00:01:00.000Z" }),
+  });
+  await typeormAdapter.createTypeOrmPublicOccurrenceRepository(fixture.dataSource).update(
+    core.createOrganizationOperationScope(fixture.manager), "occurrence-one", {
+      serviceOfferingId: "new-occurrence-offering", scopeNodeId: "location", timeZone: "UTC",
+      startInstant: "2026-07-21T10:00:00.000Z", endInstant: "2026-07-21T11:00:00.000Z",
+      capacityState: "FINITE", capacity: 4,
+    },
+  );
+  useFixedDatabaseTime(fixture.dataSource, "2026-07-16T00:01:00.000Z");
+  await expect(typeormAdapter.createTypeOrmMaintenanceJobRepository(fixture.dataSource, { actorPrincipalId: "manager" })
+    .expireBookingHolds({ batchSize: 10 })).resolves.toEqual({ affected: 2, hasMore: false });
+  await expect(fixture.dataSource.getRepository("ReserbaseOccurrence").findOneByOrFail({ occurrenceId: "occurrence-one" }))
+    .resolves.toMatchObject({ reservedQuantity: 0 });
+});
+
+test("retains the previous resource allocation and queues capacity released by reassignment", async () => {
+  const fixture = await createFixture();
+  await fixture.service.create(fixture.customer, {
+    auditEntryId: "audit-original-assignment", booking: booking("original-assignment"),
+    idempotencyKey: "original-assignment",
+  });
+  await fixture.service.reassign(fixture.manager, {
+    auditEntryId: "audit-reassignment", bookingId: "original-assignment",
+    idempotencyKey: "replacement-assignment", reassignedInstant: "2026-07-16T00:01:00.000Z",
+    replacementAllocations: [allocation("replacement-allocation", "resource-b")],
+  });
+  const audit = (await fixture.audit.list(fixture.manager)).find(({ action }) => action === "booking.reassigned");
+  expect(audit?.changeSummary).toMatchObject({ previousAllocations: [{
+    bookingAllocationId: "original-assignment-allocation", targetKind: "RESOURCE", targetId: "resource-a",
+    quantity: 1, allocationStartInstant: "2026-07-20T10:00:00.000Z", allocationEndInstant: "2026-07-20T11:00:00.000Z",
+  }] });
+  const releases = await fixture.dataSource.getRepository("ReserbaseOutboxRecord")
+    .findBy({ eventType: "waitlist.promotion.requested" });
+  expect(releases.map(({ payload }) => JSON.parse(payload as string))).toEqual([expect.objectContaining({
+    releasedQuantity: 1, target: expect.objectContaining({ resourcePreferences: [{ targetKind: "RESOURCE", targetId: "resource-a" }] }),
+  })]);
+});
+
+test("publishes occurrences only for fixed inventory offerings", async () => {
+  const fixture = await createFixture();
+  const repository = typeormAdapter.createTypeOrmPublicOccurrenceRepository(fixture.dataSource);
+  const scope = core.createOrganizationOperationScope(fixture.manager);
+  const publication = {
+    serviceOfferingId: "offering-on-demand", scopeNodeId: "location", timeZone: "UTC",
+    startInstant: "2026-07-20T10:00:00.000Z", endInstant: "2026-07-20T11:00:00.000Z",
+    capacityState: "FINITE" as const, capacity: 4,
+  };
+  await expect(repository.insert(scope, { occurrenceId: "on-demand-occurrence", ...publication }))
+    .rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+  await expect(repository.update(scope, "occurrence-one", publication))
+    .rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+});
+
+test("rejects booking instants outside the shared persistence range", async () => {
+  const fixture = await createFixture();
+  useFixedDatabaseTime(fixture.dataSource, "0999-12-31T21:00:00.000Z");
+  await expect(fixture.service.create(fixture.customer, {
+    auditEntryId: "audit-persistence-range",
+    booking: booking("outside-persistence-range", {
+      allocations: [], startInstant: "0999-12-31T22:00:00.000Z",
+      endInstant: "0999-12-31T23:00:00.000Z",
+      createdInstant: "0999-12-31T21:00:00.000Z",
+    }),
+    idempotencyKey: "outside-persistence-range",
+  })).rejects.toThrow("Reservation persistence instant must be from");
 });
 
 test("fixed transfer reclaims expired destination holds only with a successful transition", async () => {

@@ -292,6 +292,17 @@ describe("booking CalDAV service", () => {
     const deltaBody = await delta?.text() ?? "";
     expect(deltaBody).toContain("<D:status>HTTP/1.1 404 Not Found</D:status>");
     expect(deltaBody).toContain(objectPath);
+
+    const snapshot = await dav.handle(request(collection, {
+      method: "REPORT",
+      headers: { "content-type": "application/xml" },
+      body: '<?xml version="1.0"?><D:sync-collection xmlns:D="DAV:">'
+        + "<D:sync-token/><D:prop><D:getetag/></D:prop></D:sync-collection>",
+    }));
+    expect(snapshot?.status).toBe(207);
+    const snapshotBody = await snapshot?.text() ?? "";
+    expect(snapshotBody).toContain("urn:reserbase:sync:2");
+    expect(snapshotBody).not.toContain(objectPath);
   });
 
   test("does not advance projection state when booking policy rejects a write", async () => {

@@ -1,4 +1,4 @@
-export * from "./admin-app.js";
+export * from "./admin-entry.js";
 export * from "./forms/core-forms.js";
 export * from "./forms/identity-forms.js";
 export * from "./forms/delivery-forms.js";

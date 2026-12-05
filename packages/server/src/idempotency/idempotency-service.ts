@@ -33,6 +33,7 @@ export interface IdempotencyService {
     claimId: string,
     error: StableError,
   ): Promise<StoredIdempotencyFailure>;
+  abandon?(scope: OperationScope, claimId: string): Promise<void>;
 }
 
 function requireAuthenticated(scope: OperationScope): OperationScope {
@@ -63,6 +64,29 @@ function digest(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
+function requestFingerprints(value: JsonCompatibleValue, key: string) {
+  const fingerprint = (request: JsonCompatibleValue) => digest(canonicalJson(request));
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return { requestFingerprint: fingerprint(value) };
+  }
+  const { idempotencyKey, ...request } = value as Readonly<Record<string, JsonCompatibleValue>>;
+  const canonicalKey = key.normalize("NFC").trim();
+  if (typeof idempotencyKey !== "string" || idempotencyKey.normalize("NFC").trim() !== canonicalKey) {
+    return { requestFingerprint: fingerprint(value) };
+  }
+  const legacyKeys = new Set([
+    idempotencyKey,
+    canonicalKey,
+    canonicalKey.normalize("NFD"),
+  ]);
+  return {
+    requestFingerprint: fingerprint(request),
+    legacyRequestFingerprints: Object.freeze([...legacyKeys].map((legacyKey) => (
+      fingerprint({ ...request, idempotencyKey: legacyKey })
+    ))),
+  };
+}
+
 export function createIdempotencyService(
   config: Readonly<{
     store: IdempotencyStore;
@@ -91,6 +115,11 @@ export function createIdempotencyService(
   const store = config.store;
 
   return Object.freeze<IdempotencyService>({
+    ...(store.abandon === undefined ? {} : {
+      abandon(scope: OperationScope, claimId: string) {
+        return store.abandon!(requireAuthenticated(scope), claimId);
+      },
+    }),
     async claim(scope, suppliedInput) {
       const operationScope = requireAuthenticated(scope);
       const input = createIdempotencyClaimInput(suppliedInput);
@@ -99,9 +128,7 @@ export function createIdempotencyService(
         claimId: randomUUID(),
         operationId: input.operationId,
         keyDigest: digest(normalizedKey),
-        requestFingerprint: digest(canonicalJson(
-          input.requestValue as JsonCompatibleValue,
-        )),
+        ...requestFingerprints(input.requestValue as JsonCompatibleValue, input.key),
         retentionSeconds,
       }));
     },

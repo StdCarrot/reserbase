@@ -2,7 +2,8 @@ import {
   StableError,
   createPublicCursorQuery,
   requireIdentifier,
-  requireNotificationTemplate,
+  requirePublishableNotificationTemplate,
+  WEBHOOK_PUBLIC_EVENT_TYPES,
   type NotificationTemplateAdministrationStore,
   type OutboxAdministrationStore,
   type OutboxAttempt,
@@ -60,9 +61,18 @@ function identifier(value: unknown, label: string) {
 function template(
   context: TrustedOrganizationContext,
   input: Readonly<Record<string, unknown>>,
+  extraFields?: (eventType: string) => readonly string[],
 ) {
   try {
-    return requireNotificationTemplate({
+    if (typeof input.eventType !== "string" || !WEBHOOK_PUBLIC_EVENT_TYPES.some((event) => event === input.eventType)) {
+      throw new TypeError("Unsupported notification event.");
+    }
+    const supportedFields = new Set([
+      "aggregateId",
+      ...(input.eventType.startsWith("booking.") ? ["bookingId"] : []),
+      ...(extraFields?.(input.eventType) ?? []),
+    ]);
+    return requirePublishableNotificationTemplate({
       organizationId: context.organizationId,
       templateId: input.templateId,
       eventType: input.eventType,
@@ -72,7 +82,7 @@ function template(
       subject: input.subject,
       text: input.text,
       html: input.html,
-    });
+    }, supportedFields);
   } catch {
     return validation("The notification template is invalid.");
   }
@@ -97,7 +107,13 @@ function providerState(value: ProviderStateView): ProviderStateView {
   ) {
     throw new TypeError("Provider state configuration is invalid.");
   }
-  return Object.freeze({ ...value, providerId });
+  return Object.freeze({
+    providerId,
+    kind: value.kind,
+    required: value.required,
+    state: value.state,
+    errorCode: value.errorCode,
+  });
 }
 
 function cursorIdentifier(query: PublicCursorQuery) {
@@ -142,6 +158,7 @@ export function createDeliveryAdministrationOperationServices(config: Readonly<{
   notifications: NotificationTemplateAdministrationStore;
   outbox: OutboxAdministrationStore;
   providerStates: readonly ProviderStateView[];
+  additionalTemplateFields?: (eventType: string) => readonly string[];
 }>) {
   if (
     typeof config !== "object"
@@ -156,6 +173,7 @@ export function createDeliveryAdministrationOperationServices(config: Readonly<{
     || typeof config.outbox?.listAttempts !== "function"
     || typeof config.outbox?.replayDeadLetter !== "function"
     || !Array.isArray(config.providerStates)
+    || (config.additionalTemplateFields !== undefined && typeof config.additionalTemplateFields !== "function")
   ) throw new TypeError("Delivery administration configuration is invalid.");
   const states = Object.freeze(config.providerStates.map(providerState).sort(
     (left, right) => left.providerId.localeCompare(right.providerId),
@@ -182,7 +200,7 @@ export function createDeliveryAdministrationOperationServices(config: Readonly<{
       },
       async put(context: TrustedOrganizationContext, supplied: unknown) {
         const input = record(supplied, "Notification template input");
-        const accepted = template(context, input);
+        const accepted = template(context, input, config.additionalTemplateFields);
         return config.mutations.execute(context, {
           operationId: "notificationTemplate.put",
           idempotencyKey: idempotencyKey(input.idempotencyKey),

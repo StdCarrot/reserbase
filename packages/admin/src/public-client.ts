@@ -10,6 +10,8 @@ import {
 
 const RETRYABLE_CODES = new Set([
   "CONTENTION_RETRY_EXHAUSTED",
+  "ADMIN_CONNECTION_FAILURE",
+  "INVALID_API_RESPONSE",
   "RATE_LIMITED",
   "SERVICE_UNAVAILABLE",
 ]);
@@ -62,9 +64,22 @@ export function createAdminPublicClient(config: Readonly<{
   fetch?: typeof globalThis.fetch;
   createIdempotencyKey?: () => string;
 }>): AdminPublicClient {
+  const fetch = config.fetch ?? globalThis.fetch.bind(globalThis);
   const client = createReserbaseClient({
     baseUrl: config.apiBaseUrl,
-    ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
+    credentials: "same-origin",
+    async fetch(request, init) {
+      try {
+        return await fetch(request, init);
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") throw error;
+        throw new ReserbaseApiError(0, {
+          code: "ADMIN_CONNECTION_FAILURE",
+          message: "The administration request did not complete.",
+          requestId: "unknown",
+        });
+      }
+    },
   });
   const headers = config.csrfToken === undefined
     ? undefined

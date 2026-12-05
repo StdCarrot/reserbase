@@ -135,6 +135,10 @@ liveDescribe("waitlist promotion live database contention", () => {
         { principalId: "customer", kind: "principal" },
         { principalId: "manager", kind: "principal" },
       ]);
+      await tenancy.memberships.insert(manager, {
+        membershipId: "waitlist-customer-membership", principalId: "customer", roles: ["CUSTOMER"],
+        assignedScopeNodeIds: [], permissionIds: ["reserbase.booking.create"], state: "ACTIVE",
+      });
       await tenancy.scopeHierarchy.createScope(customer, {
         scopeNodeId: "location",
         kind: "LOCATION",

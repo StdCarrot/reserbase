@@ -6,7 +6,7 @@ import {
   type ServiceRepository,
   type UpdateServiceInput,
 } from "@reserbase/core";
-import type { DataSource } from "typeorm";
+import type { DataSource, EntityManager } from "typeorm";
 
 import { serviceEntityName } from "../entities/service.js";
 import {
@@ -14,7 +14,7 @@ import {
   tenantIdentity,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runDatabaseOperation, runInTransaction } from "./transaction.js";
+import { repositoryTransactionAccess } from "./transaction.js";
 
 function serviceFromRow(row: unknown): Service {
   return createService(row as Service);
@@ -22,14 +22,15 @@ function serviceFromRow(row: unknown): Service {
 
 export function createServiceRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): ServiceRepository {
-  const repository = dataSource.getRepository(serviceEntityName);
+  const access = repositoryTransactionAccess(dataSource, suppliedManager);
 
   return Object.freeze<ServiceRepository>({
     async findById(context, id) {
       const where = tenantIdentity(context, id, "serviceId");
-      return runDatabaseOperation(dataSource, async () => {
-        const row = await repository.findOneBy(where);
+      return access.read(async (manager) => {
+        const row = await manager.getRepository(serviceEntityName).findOneBy(where);
         return row === null ? null : serviceFromRow(row);
       });
     },
@@ -41,8 +42,8 @@ export function createServiceRepository(
         state: input.state,
       });
       try {
-        return await runDatabaseOperation(dataSource, async () => {
-          await repository.insert(service);
+        return await access.read(async (manager) => {
+          await manager.getRepository(serviceEntityName).insert(service);
           return service;
         });
       } catch (error) {
@@ -52,7 +53,7 @@ export function createServiceRepository(
     async update(context, id, input: UpdateServiceInput) {
       const where = tenantIdentity(context, id, "serviceId");
       const displayName = requireDisplayName(input.displayName);
-      return runInTransaction(dataSource, async (manager) => {
+      return access.write(async (manager) => {
         const transactionRepository = manager.getRepository(serviceEntityName);
         const result = await transactionRepository.update(
           where,
@@ -70,7 +71,7 @@ export function createServiceRepository(
     },
     async deactivate(context, id) {
       const where = tenantIdentity(context, id, "serviceId");
-      return runInTransaction(dataSource, async (manager) => {
+      return access.write(async (manager) => {
         const transactionRepository = manager.getRepository(serviceEntityName);
         const result = await transactionRepository.update(
           where,

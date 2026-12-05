@@ -19,6 +19,7 @@ export interface InstallationConfig {
   readonly database: Readonly<{
     namespace: DatabaseNamespace;
     connectionEnv: string;
+    mysqlTls?: Readonly<{ caEnv?: string }>;
   }>;
   readonly adapters: Readonly<{ server: string; database?: string }>;
   readonly requiredEnv: readonly string[];
@@ -92,7 +93,10 @@ export function resolveInstallationConfig(input: unknown): InstallationConfig {
     const value = record(input, ["version", "mounts", "database", "adapters", "requiredEnv"]);
     if (value.version !== 1) throw new TypeError(invalidConfig);
     const mounts = record(value.mounts, ["apiPath", "administrationPath", "caldavPath"]);
-    const database = record(value.database, ["namespace", "connectionEnv"]);
+    const database = record(value.database, ["namespace", "connectionEnv", "mysqlTls"]);
+    const namespace = resolveNamespace(database.namespace);
+    const mysqlTls = database.mysqlTls === undefined ? undefined : record(database.mysqlTls, ["caEnv"]);
+    if (mysqlTls !== undefined && namespace.dialect !== "mysql") throw new TypeError(invalidConfig);
     const adapters = record(value.adapters, ["server", "database"]);
     const requiredEnv = value.requiredEnv === undefined ? [] : value.requiredEnv;
     if (
@@ -106,8 +110,11 @@ export function resolveInstallationConfig(input: unknown): InstallationConfig {
       version: 1,
       mounts: createPublicMountPaths(mounts),
       database: Object.freeze({
-        namespace: resolveNamespace(database.namespace),
+        namespace,
         connectionEnv: environmentName(database.connectionEnv),
+        ...(mysqlTls === undefined ? {} : {
+          mysqlTls: Object.freeze(mysqlTls.caEnv === undefined ? {} : { caEnv: environmentName(mysqlTls.caEnv) }),
+        }),
       }),
       adapters: Object.freeze({
         server: adapterPath(adapters.server),

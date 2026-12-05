@@ -13,22 +13,50 @@ const scope = createSystemOperationScope({
 });
 
 describe("identity operation services", () => {
+  test("adapts legacy identity lists to bounded pages", async () => {
+    const services = createIdentityOperationServices({
+      audit: { append: vi.fn() } as never,
+      identity: {
+        async listUsers() {
+          return [{ principalId: "principal-2" }, { principalId: "principal-1" }];
+        },
+        async listSessions() { return []; },
+        createUser: vi.fn(),
+        readMultiFactor: vi.fn(),
+        revokeSession: vi.fn(),
+        resetMultiFactor: vi.fn(),
+      },
+      mutationExecutor: { execute: vi.fn() },
+    });
+    const first = await services.user.list(scope, createPublicCursorQuery({ limit: 1 }));
+    expect(first.payload).toMatchObject({
+      items: [{ principalId: "principal-1" }],
+      nextCursor: expect.any(String),
+    });
+    const { nextCursor } = first.payload as { readonly nextCursor: string };
+    await expect(services.user.list(scope, createPublicCursorQuery({ limit: 1, cursor: nextCursor })))
+      .resolves.toMatchObject({ payload: {
+        items: [{ principalId: "principal-2" }],
+        nextCursor: null,
+      } });
+  });
+
   test("exposes safe user, session, and MFA metadata through system-scoped operations", async () => {
     const rawSessionSecret = "raw-session-secret-that-must-not-escape";
     const identity = {
-      listUsers: vi.fn(async () => [{
+      listUserPage: vi.fn(async () => ({ items: [{
         kind: "principal",
         principalId: "principal-1",
-      }]),
+      }], nextCursor: null })),
       createUser: vi.fn(async ({ principalId }: { principalId: string }) => ({
         kind: "principal",
         principalId,
       })),
-      listSessions: vi.fn<() => Promise<unknown>>(async () => [{
+      listSessionPage: vi.fn(async () => ({ items: [{
         principalId: "principal-1",
         sessionId: "session-1",
         revokedAt: null,
-      }]),
+      }], nextCursor: "bmV4dA" })),
       revokeSession: vi.fn(async () => {}),
       readMultiFactor: vi.fn(async ({ principalId }: {
         principalId: string;
@@ -72,14 +100,14 @@ describe("identity operation services", () => {
       scope,
       createPublicCursorQuery({ limit: 25 }),
     )).resolves.toMatchObject({
-      payload: { items: [{ sessionId: "session-1" }] },
+      payload: { items: [{ sessionId: "session-1" }], nextCursor: "bmV4dA" },
     });
-    identity.listSessions.mockResolvedValueOnce([{
+    identity.listSessionPage.mockResolvedValueOnce({ items: [{
       principalId: "principal-1",
       sessionId: "session-1",
       sessionToken: rawSessionSecret,
       revokedAt: null,
-    }]);
+    } as never], nextCursor: "bmV4dA" });
     await expect(services.authSession.list(
       scope,
       createPublicCursorQuery({ limit: 25 }),

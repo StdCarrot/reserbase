@@ -23,7 +23,7 @@ const context = requireOrganizationContext({
   requestId: "request-a",
 });
 
-function fixture() {
+function fixture(options: Readonly<{ failAuditAction?: string }> = {}) {
   const subscriptions = new Map<string, WebhookSubscription>();
   const deliveries: WebhookDelivery[] = [];
   const row = (
@@ -114,11 +114,9 @@ function fixture() {
     `whsec_${"a".repeat(43)}`,
     `whsec_${"b".repeat(43)}`,
   ];
-  const service = createWebhookSubscriptionOperationServices({
-    repository,
-    secrets,
-    audit: {
+  const audit: import("@reserbase/core").AuditStore = {
       async append(_context, input) {
+        if (input.action === options.failAuditAction) throw new Error("Audit unavailable");
         auditEntries.push(input);
         return {
           ...input,
@@ -129,6 +127,19 @@ function fixture() {
         };
       },
       async list() { return []; },
+  };
+  const service = createWebhookSubscriptionOperationServices({
+    repository,
+    secrets,
+    async issuanceTransaction(run) {
+      const before = new Map(subscriptions);
+      try {
+        return await run({ repository, audit });
+      } catch (error) {
+        subscriptions.clear();
+        for (const [id, subscription] of before) subscriptions.set(id, subscription);
+        throw error;
+      }
     },
     mutations: {
       async execute(_context, input) {
@@ -166,6 +177,32 @@ function fixture() {
 }
 
 describe("webhook subscription operation service", () => {
+  test.each(["create", "rotate"] as const)("rolls back webhook %s when its audit append fails", async (kind) => {
+    const state = fixture({
+      failAuditAction: kind === "create"
+        ? "webhook.subscription.created"
+        : "webhook.subscription.secret-rotated",
+    });
+    const input = {
+      subscriptionId: "subscription-a",
+      endpointUrl: "https://hooks.example.test/reserbase",
+      eventTypes: ["booking.created"],
+    };
+    if (kind === "create") {
+      await expect(state.service.create(context, input)).rejects.toThrow("Audit unavailable");
+      expect(state.subscriptions.size).toBe(0);
+      expect(state.removed).toEqual(["external-reference-1"]);
+      return;
+    }
+    await state.service.create(context, input);
+    await expect(state.service.rotate(context, {
+      subscriptionId: input.subscriptionId,
+      overlapSeconds: 60,
+    })).rejects.toThrow("Audit unavailable");
+    expect(state.subscriptions.get(input.subscriptionId)?.currentSecret.version).toBe(1);
+    expect(state.removed).toEqual(["external-reference-2"]);
+  });
+
   test("returns create and rotation secrets once while repositories see only references", async () => {
     const state = fixture();
     const created = await state.service.create(context, {

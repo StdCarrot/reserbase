@@ -7,6 +7,7 @@ import {
   requireIdentifier,
   type AuditStore,
   type TrustedOrganizationContext,
+  type WebhookSecretReference,
   type WebhookSecretStore,
   type WebhookSubscription,
   type WebhookSubscriptionManagementStore,
@@ -271,10 +272,17 @@ export interface WebhookSubscriptionOperationServices {
   }>;
 }
 
+type WebhookIssuanceRepository = Pick<WebhookSubscriptionManagementStore, "create" | "rotateSecret">;
+
+type WebhookIssuanceTransaction = <T>(operation: (stores: Readonly<{
+  repository: WebhookIssuanceRepository;
+  audit: AuditStore;
+}>) => Promise<T>) => Promise<T>;
+
 export function createWebhookSubscriptionOperationServices(config: Readonly<{
   repository: WebhookSubscriptionManagementStore;
   secrets: WebhookSecretStore;
-  audit: AuditStore;
+  issuanceTransaction: WebhookIssuanceTransaction;
   mutations: OrganizationMutationSupport;
   tests: WebhookTestEnqueuer;
   generateSecret?: () => string;
@@ -291,7 +299,7 @@ export function createWebhookSubscriptionOperationServices(config: Readonly<{
     || typeof config.repository?.inspect !== "function"
     || typeof config.secrets?.store !== "function"
     || typeof config.secrets?.remove !== "function"
-    || typeof config.audit?.append !== "function"
+    || typeof config.issuanceTransaction !== "function"
     || typeof config.mutations?.execute !== "function"
     || typeof config.tests?.enqueue !== "function"
     || (config.generateSecret !== undefined && typeof config.generateSecret !== "function")
@@ -300,6 +308,47 @@ export function createWebhookSubscriptionOperationServices(config: Readonly<{
   const generateSecret = config.generateSecret
     ?? (() => `whsec_${randomBytes(32).toString("base64url")}`);
   const clock = config.clock ?? (() => new Date());
+
+  async function commitIssuance(
+    context: TrustedOrganizationContext,
+    input: Readonly<{
+      subscriptionId: string;
+      reference: WebhookSecretReference;
+      operationId: "webhookSubscription.create" | "webhookSubscription.rotate";
+      action: string;
+    }>,
+    mutate: (repository: WebhookIssuanceRepository) => Promise<WebhookSubscription>,
+  ) {
+    let wroteAudit = false;
+    try {
+      return await config.issuanceTransaction(async ({ repository, audit }) => {
+        const subscription = await mutate(repository);
+        await issuanceAudit(audit, context, input.action, input.operationId, input.subscriptionId);
+        wroteAudit = true;
+        return subscription;
+      });
+    } catch (error) {
+      let possiblyCommitted = wroteAudit;
+      if (possiblyCommitted) {
+        try {
+          const subscription = await config.repository.findById(
+            organizationScope(context),
+            input.subscriptionId,
+          );
+          possiblyCommitted = [subscription?.currentSecret, subscription?.previousSecret]
+            .some((stored) => stored?.reference === input.reference.reference
+              && stored.keyId === input.reference.keyId);
+        } catch {
+          // A failed commit acknowledgement can leave a live reference.
+        }
+      }
+      if (!possiblyCommitted) {
+        await removeStoredSecret(config.secrets, context.organizationId, input.reference);
+      }
+      throw error;
+    }
+  }
+
 
   return Object.freeze({
     webhookSubscription: Object.freeze({
@@ -310,6 +359,8 @@ export function createWebhookSubscriptionOperationServices(config: Readonly<{
           input.subscriptionId,
           "Webhook subscription identifier",
         );
+        const endpoint = endpointUrl(input.endpointUrl);
+        const selectedEvents = eventTypes(input.eventTypes);
         const secret = signingSecret(generateSecret);
         const stored = await config.secrets.store({
           organizationId: context.organizationId,
@@ -317,25 +368,17 @@ export function createWebhookSubscriptionOperationServices(config: Readonly<{
           version: 1,
           secret,
         });
-        let created: WebhookSubscription;
-        try {
-          created = await config.repository.create(organizationScope(context), {
-            subscriptionId,
-            endpointUrl: endpointUrl(input.endpointUrl),
-            eventTypes: eventTypes(input.eventTypes),
-            currentSecret: stored,
-          });
-        } catch (error) {
-          await removeStoredSecret(config.secrets, context.organizationId, stored);
-          throw error;
-        }
-        await issuanceAudit(
-          config.audit,
-          context,
-          "webhook.subscription.created",
-          "webhookSubscription.create",
+        const created = await commitIssuance(context, {
           subscriptionId,
-        );
+          reference: stored,
+          action: "webhook.subscription.created",
+          operationId: "webhookSubscription.create",
+        }, (repository) => repository.create(organizationScope(context), {
+          subscriptionId,
+          endpointUrl: endpoint,
+          eventTypes: selectedEvents,
+          currentSecret: stored,
+        }));
         return createOneTimeSecretIssuance({
           resource: publicView(created),
           secret,
@@ -429,26 +472,18 @@ export function createWebhookSubscriptionOperationServices(config: Readonly<{
           version: current.currentSecret.version + 1,
           secret,
         });
-        let rotated: WebhookSubscription;
-        try {
-          rotated = await config.repository.rotateSecret(organizationScope(context), {
-            subscriptionId,
-            secret: stored,
-            previousSecretValidUntil: new Date(
-              now.getTime() + seconds * 1_000,
-            ).toISOString(),
-          });
-        } catch (error) {
-          await removeStoredSecret(config.secrets, context.organizationId, stored);
-          throw error;
-        }
-        await issuanceAudit(
-          config.audit,
-          context,
-          "webhook.subscription.secret-rotated",
-          "webhookSubscription.rotate",
+        const rotated = await commitIssuance(context, {
           subscriptionId,
-        );
+          reference: stored,
+          action: "webhook.subscription.secret-rotated",
+          operationId: "webhookSubscription.rotate",
+        }, (repository) => repository.rotateSecret(organizationScope(context), {
+          subscriptionId,
+          secret: stored,
+          previousSecretValidUntil: new Date(
+            now.getTime() + seconds * 1_000,
+          ).toISOString(),
+        }));
         return createOneTimeSecretIssuance({
           resource: publicView(rotated),
           secret,

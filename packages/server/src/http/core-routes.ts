@@ -139,6 +139,7 @@ const directRoute = (
   path: string,
   bodyKeys: readonly string[],
   identifierParameter?: string,
+  optionalBodyKeys?: readonly string[],
 ) => route({
   operationId,
   method,
@@ -147,6 +148,7 @@ const directRoute = (
   bodyKeys,
   bodyRequired: bodyKeys.length > 0,
   ...(identifierParameter === undefined ? {} : { identifierParameter }),
+  ...(optionalBodyKeys === undefined ? {} : { optionalBodyKeys }),
 });
 
 const catalogRoutes = (
@@ -213,7 +215,7 @@ const definitions = [
   ]),
   directRoute("scope.update", "PATCH", "/scopes/:scopeNodeId", [
     "displayName", "state",
-  ], "scopeNodeId"),
+  ], "scopeNodeId", ["displayName", "state"]),
   directRoute("scope.move", "POST", "/scopes/:scopeNodeId/move", [
     "newParentScopeNodeId",
   ], "scopeNodeId"),
@@ -327,44 +329,54 @@ const definitions = [
     ],
     optionalBodyKeys: ["extensionData"],
   }),
+  directRoute("booking.confirmHold", "POST", "/bookings/:bookingId/confirm-hold", [], "bookingId"),
   route({
     operationId: "booking.approve", method: "POST", path: "/bookings/:bookingId/approve",
+    identifierParameter: "bookingId",
     adapter: "BOOKING_APPROVE", bodyRequired: true,
     bodyKeys: ["requirementId", "resourceSelections"],
   }),
   route({
     operationId: "booking.reject", method: "POST", path: "/bookings/:bookingId/reject",
+    identifierParameter: "bookingId",
     adapter: "BOOKING_REJECT", bodyRequired: true, bodyKeys: ["reason"],
   }),
   route({
     operationId: "booking.assign", method: "POST", path: "/bookings/:bookingId/assign",
+    identifierParameter: "bookingId",
     adapter: "BOOKING_ASSIGN", bodyRequired: true,
     bodyKeys: ["requirementId", "resourceSelections"],
   }),
   route({
     operationId: "booking.reassign", method: "POST", path: "/bookings/:bookingId/reassign",
+    identifierParameter: "bookingId",
     adapter: "BOOKING_REASSIGN", bodyRequired: true, bodyKeys: ["resourceSelections"],
   }),
   route({
     operationId: "booking.reschedule", method: "POST", path: "/bookings/:bookingId/reschedule",
+    identifierParameter: "bookingId",
     adapter: "BOOKING_RESCHEDULE", bodyRequired: true,
     bodyKeys: ["requestedTime", "resourceSelections"],
   }),
   route({
     operationId: "booking.changePartySize", method: "POST",
+    identifierParameter: "bookingId",
     path: "/bookings/:bookingId/party-size", adapter: "BOOKING_PARTY_SIZE",
     bodyRequired: true, bodyKeys: ["partySize", "resourceSelections"],
   }),
   route({
     operationId: "booking.cancel", method: "POST", path: "/bookings/:bookingId/cancel",
+    identifierParameter: "bookingId",
     adapter: "BOOKING_CANCEL", bodyRequired: true, bodyKeys: ["reason"],
   }),
   route({
     operationId: "booking.complete", method: "POST", path: "/bookings/:bookingId/complete",
+    identifierParameter: "bookingId",
     adapter: "BOOKING_COMPLETE",
   }),
   route({
     operationId: "booking.markNoShow", method: "POST", path: "/bookings/:bookingId/no-show",
+    identifierParameter: "bookingId",
     adapter: "BOOKING_NO_SHOW",
   }),
   readRoute(
@@ -384,6 +396,7 @@ const definitions = [
   }),
   route({
     operationId: "bookingSeries.editOccurrence", method: "POST",
+    identifierParameter: "bookingSeriesId",
     path: "/booking-series/:bookingSeriesId/occurrence", adapter: "SERIES_OCCURRENCE",
     bodyRequired: true,
     bodyKeys: ["selectedRecurrenceId", "replacement", "resourceSelections", "extensionData"],
@@ -391,11 +404,13 @@ const definitions = [
   }),
   route({
     operationId: "bookingSeries.splitForward", method: "POST",
+    identifierParameter: "bookingSeriesId",
     path: "/booking-series/:bookingSeriesId/split-forward", adapter: "SERIES_FORWARD",
     bodyRequired: true, bodyKeys: ["selectedRecurrenceId"],
   }),
   route({
     operationId: "bookingSeries.editWhole", method: "POST",
+    identifierParameter: "bookingSeriesId",
     path: "/booking-series/:bookingSeriesId/whole", adapter: "SERIES_WHOLE",
     bodyRequired: true, bodyKeys: ["durationMinutes", "resourceSelections", "extensionData"],
     optionalBodyKeys: ["extensionData"],
@@ -574,7 +589,7 @@ const definitions = [
   }),
   directRoute("apiCredential.create", "POST", "/credentials/api", [
     "label", "scopes", "subjectKind", "expiresAt",
-  ]),
+  ], undefined, ["expiresAt"]),
   directRoute(
     "apiCredential.revoke",
     "DELETE",
@@ -593,6 +608,8 @@ const definitions = [
     "POST",
     "/credentials/caldav",
     ["label", "expiresAt"],
+    undefined,
+    ["expiresAt"],
   ),
   directRoute(
     "applicationPassword.revoke",
@@ -841,7 +858,11 @@ export function coreRouteAuthorizationTarget(
     ...stringArray(value?.assignedScopeNodeIds),
     ...stringArray(value?.additionalScopeNodeIds),
     ...[value?.scopeNodeId, value?.primaryScopeNodeId]
+      .filter(() => definition.operationId !== "scope.create")
       .filter((value): value is string => typeof value === "string"),
+    ...(definition.operationId === "scope.create" && typeof value?.parentScopeNodeId === "string"
+      ? [value.parentScopeNodeId]
+      : []),
     ...(definition.operationId === "scope.move" && typeof value?.newParentScopeNodeId === "string"
       ? [value.newParentScopeNodeId]
       : []),
@@ -868,21 +889,35 @@ export function coreRouteAuthorizationTarget(
     if (operationId !== "bookingSeries.create") {
       target.bookingSeriesId = identifier(input, "bookingSeriesId");
     }
+    if (operationId === "bookingSeries.editOccurrence") {
+      target.bookingSeriesRecurrenceId = requireIdentifier(argument?.selectedRecurrenceId);
+    }
   }
   if (operationId.startsWith("waitlist.") && operationId !== "waitlist.join") {
     if (definition.identifierParameter === "waitlistEntryId") {
       target.waitlistEntryId = identifier(input, "waitlistEntryId");
+      if (operationId === "waitlist.promote") {
+        target.recordScopeTarget = Object.freeze({ kind: "WAITLIST_ENTRY", id: target.waitlistEntryId });
+      }
     }
   }
-  const offeringId = typeof argument?.serviceOfferingId === "string"
-    ? argument.serviceOfferingId
-    : typeof input.query.serviceOfferingId === "string"
-      ? input.query.serviceOfferingId
-      : operationId === "serviceOffering.read"
-        ? identifier(input, "serviceOfferingId")
-        : undefined;
-  if (offeringId !== undefined) {
-    target.visibleServiceOfferingId = requireIdentifier(offeringId);
+  if (operationId.startsWith("membership.")) {
+    if (definition.identifierParameter === "membershipId") {
+      target.membershipId = identifier(input, "membershipId");
+    } else if (operationId === "membership.create") {
+      target.membershipId = requireIdentifier(value?.membershipId);
+    }
+    if (Array.isArray(value?.roles)) target.membershipRoles = value.roles;
+    if (Array.isArray(value?.permissionIds)) target.membershipPermissionIds = value.permissionIds;
+  }
+  if (operationId === "bookingSeries.create" && typeof argument?.serviceOfferingId === "string") {
+    target.catalogTarget = Object.freeze({ kind: "SERVICE_OFFERING", targetId: requireIdentifier(argument.serviceOfferingId) });
+  }
+  const identifierParameter = definition.identifierParameter;
+  if (identifierParameter === "resourcePoolId" || identifierParameter === "serviceId"
+    || identifierParameter === "paymentIntentId" || identifierParameter === "refundIntentId") {
+    const kinds = { resourcePoolId: "RESOURCE_POOL", serviceId: "SERVICE", paymentIntentId: "PAYMENT_INTENT", refundIntentId: "REFUND_INTENT" } as const;
+    target.recordScopeTarget = Object.freeze({ kind: kinds[identifierParameter], id: identifier(input, identifierParameter) });
   }
   let owner: Readonly<{ kind?: unknown; ownerId?: unknown }> | undefined;
   if (operationId === "schedule.read" || operationId === "schedule.replace") {
@@ -898,7 +933,11 @@ export function coreRouteAuthorizationTarget(
     target.resourceIds = Object.freeze([targetId]);
     target.catalogTarget = Object.freeze({ kind: "RESOURCE", targetId });
   } else if (owner?.kind === "OFFERING") {
-    target.catalogTarget = Object.freeze({ kind: "SERVICE_OFFERING", targetId: requireIdentifier(owner.ownerId) });
+    const offeringId = requireIdentifier(owner.ownerId);
+    target.catalogTarget = Object.freeze({ kind: "SERVICE_OFFERING", targetId: offeringId });
+    if (operationId === "policy.readResolved" && scopeNodeIds.length === 0) {
+      target.visibleServiceOfferingId = offeringId;
+    }
   } else if (owner?.kind === "SCOPE") {
     target.scopeNodeIds = unique([...scopeNodeIds, requireIdentifier(owner.ownerId)]);
   }
@@ -953,5 +992,38 @@ export function coreRouteAuthorizationTarget(
       });
     }
   }
+  if (operationId === "availability.read" && typeof argument?.serviceOfferingId === "string") {
+    target.visibleServiceOfferingId = requireIdentifier(argument.serviceOfferingId);
+  } else if (operationId === "serviceOffering.read") {
+    target.visibleServiceOfferingId = identifier(input, "serviceOfferingId");
+  } else if (/^(resource|resourcePool|service|serviceOffering|occurrence)\.(list|read)$/u.test(operationId)
+    && typeof input.query.serviceOfferingId === "string") {
+    target.visibleServiceOfferingId = requireIdentifier(input.query.serviceOfferingId);
+  }
   return Object.freeze(target) as PublicAuthorizationTarget;
+}
+
+export function coreBoundAuthorizationTarget(
+  definition: CoreRouteDefinition,
+  context: ReserbaseRequestContext,
+  supplied: PublicAuthorizationTarget,
+  arguments_: readonly unknown[],
+): PublicAuthorizationTarget {
+  const first = arguments_[0];
+  if (first === undefined) return supplied;
+  const parameter = definition.identifierParameter;
+  const command = typeof first === "object" && first !== null
+    ? first as Readonly<Record<string, unknown>> : undefined;
+  const targetId = parameter === undefined ? undefined
+    : definition.adapter === "IDENTIFIER" ? first
+      : definition.adapter === "CATALOG_UPDATE" || definition.adapter === "CATALOG_DEACTIVATE"
+        ? command?.id : command?.[parameter];
+  const derived = coreRouteAuthorizationTarget(definition, {
+    body: {},
+    context,
+    idempotencyKey: undefined,
+    parameters: parameter === undefined ? {} : { [parameter]: requireIdentifier(targetId) },
+    query: supplied.visibleServiceOfferingId === undefined ? {} : { serviceOfferingId: supplied.visibleServiceOfferingId },
+  }, arguments_);
+  return derived;
 }

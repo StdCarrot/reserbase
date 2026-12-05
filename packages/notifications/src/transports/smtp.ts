@@ -70,10 +70,8 @@ class SmtpOperationError extends Error {
   }
 }
 
-interface SmtpResponse {
-  readonly code: number;
-  readonly lines: readonly string[];
-}
+const MAXIMUM_REPLY_LINES = 100;
+const MAXIMUM_REPLY_BYTES = 65_536;
 
 function operationError(code: NotificationSafeFailureCode): never {
   throw new SmtpOperationError(code);
@@ -113,7 +111,14 @@ function validateTimeout(value: unknown, label: string): number {
   return value as number;
 }
 
+function requireEncryptedCredentials(config: SmtpTransportConfig) {
+  if (config.secure !== true && (config.credentials !== undefined || config.credentialSource !== undefined)) {
+    throw new TypeError("SMTP credentials require implicit TLS.");
+  }
+}
+
 function validateConfig(config: SmtpTransportConfig) {
+  requireEncryptedCredentials(config);
   const host = boundedString(config.host, "SMTP host", 255);
   if (/\r|\n|\s/u.test(host)) throw new TypeError("SMTP host is invalid.");
   if (!Number.isSafeInteger(config.port) || config.port < 1 || config.port > 65_535) {
@@ -282,6 +287,7 @@ async function connectSocket(
     ? createTlsConnection({
         host: config.host,
         port: config.port,
+        rejectUnauthorized: true,
         servername: isIP(config.host) === 0 ? config.host : undefined,
       })
     : createConnection({ host: config.host, port: config.port });
@@ -334,32 +340,28 @@ class SmtpSession {
     private readonly signal: AbortSignal | undefined,
   ) {}
 
-  async response(): Promise<SmtpResponse> {
-    const first = await this.line();
-    const parsed = /^(\d{3})([ -])(.*)$/u.exec(first);
-    if (parsed === null) operationError("SMTP_PROTOCOL_FAILED");
-    const code = Number(parsed[1]);
-    const lines = [parsed[3] ?? ""];
-    if (parsed[2] === "-") {
-      while (true) {
-        const next = await this.line();
-        const continuation = /^(\d{3})([ -])(.*)$/u.exec(next);
-        if (continuation === null || Number(continuation[1]) !== code) {
-          operationError("SMTP_PROTOCOL_FAILED");
-        }
-        lines.push(continuation[3] ?? "");
-        if (continuation[2] === " ") break;
-      }
+  async response(): Promise<number> {
+    let code: number | undefined;
+    let bytes = 0;
+    for (let index = 0; index < MAXIMUM_REPLY_LINES; index += 1) {
+      const line = await this.line();
+      bytes += Buffer.byteLength(line, "utf8") + 2;
+      const parsed = /^(\d{3})([ -])/u.exec(line);
+      if (bytes > MAXIMUM_REPLY_BYTES || parsed === null) operationError("SMTP_PROTOCOL_FAILED");
+      const lineCode = Number(parsed[1]);
+      if (code !== undefined && lineCode !== code) operationError("SMTP_PROTOCOL_FAILED");
+      code = lineCode;
+      if (parsed[2] === " ") return code;
     }
-    return Object.freeze({ code, lines: Object.freeze(lines) });
+    return operationError("SMTP_PROTOCOL_FAILED");
   }
 
-  async command(command: string): Promise<SmtpResponse> {
+  async command(command: string): Promise<number> {
     await this.write(`${command}\r\n`);
     return this.response();
   }
 
-  async data(value: string): Promise<SmtpResponse> {
+  async data(value: string): Promise<number> {
     await this.write(`${value}\r\n.\r\n`);
     return this.response();
   }
@@ -439,8 +441,8 @@ class SmtpSession {
   }
 }
 
-function expectCode(response: SmtpResponse, codes: readonly number[], failure: NotificationSafeFailureCode) {
-  if (!codes.includes(response.code)) operationError(failure);
+function expectCode(response: number, codes: readonly number[], failure: NotificationSafeFailureCode) {
+  if (!codes.includes(response)) operationError(failure);
 }
 
 function headerSubject(value: string): string {
@@ -633,6 +635,7 @@ function publicError(error: unknown): SmtpTransportError {
 }
 
 export function createSmtpTransport(config: SmtpTransportConfig): SmtpTransport {
+  requireEncryptedCredentials(config);
   return Object.freeze({
     async send(message: SmtpMessage, options?: Readonly<{ signal?: AbortSignal }>) {
       let accepted: ReturnType<typeof validateMessage>;

@@ -1,9 +1,15 @@
 import { stat } from "node:fs/promises";
+import { createConnection, Socket } from "node:net";
 
 import type { MigrationDiagnosticsConfig } from "@reserbase/server";
-import { DataSource, MigrationExecutor } from "typeorm";
+import { IncompatibleReserbaseSchemaError, inspectReserbaseSchema } from "@reserbase/typeorm";
+import { DataSource } from "typeorm";
 
-async function openDiagnosticConnection(source: DataSource) {
+import { installationNamespace } from "./data-source.js";
+
+const diagnosticTimeout = 1_500;
+
+async function openDiagnosticConnection(source: DataSource, signal: AbortSignal, trackSocket: (socket: Socket) => Socket) {
   const options = source.options;
   const readOnlyOptions = {
     entities: [],
@@ -15,7 +21,7 @@ async function openDiagnosticConnection(source: DataSource) {
     logging: false as const,
   };
   if (options.type === "better-sqlite3") {
-    if (options.database === ":memory:" || !(await stat(options.database)).isFile()) {
+    if (!(await stat(options.database)).isFile()) {
       throw new Error("Reserbase database is unavailable.");
     }
     return new DataSource({
@@ -24,39 +30,85 @@ async function openDiagnosticConnection(source: DataSource) {
       readonly: true,
       fileMustExist: true,
       enableWAL: false,
+      timeout: 500,
       prepareDatabase: undefined,
     });
   }
   if (options.type === "postgres") {
-    return new DataSource({ ...options, ...readOnlyOptions, installExtensions: false });
+    return new DataSource({
+      ...options,
+      ...readOnlyOptions,
+      installExtensions: false,
+      poolSize: 1,
+      connectTimeoutMS: diagnosticTimeout,
+      extra: {
+        statement_timeout: diagnosticTimeout,
+        query_timeout: diagnosticTimeout,
+        stream() {
+          signal.throwIfAborted();
+          return trackSocket(new Socket());
+        },
+      },
+    });
   }
   if (options.type === "mysql") {
-    return new DataSource({ ...options, ...readOnlyOptions });
+    return new DataSource({
+      ...options,
+      ...readOnlyOptions,
+      poolSize: 1,
+      connectTimeout: diagnosticTimeout,
+      extra: {
+        stream({ config }: { config: { host: string; port: number; socketPath?: string } }) {
+          signal.throwIfAborted();
+          return trackSocket(createConnection(config.socketPath
+            ? { path: config.socketPath } : { host: config.host, port: config.port }));
+        },
+      },
+    });
   }
   throw new TypeError("Reserbase diagnostic database driver is unsupported.");
 }
 
-async function readMigrationCounts(source: DataSource, signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  const probe = source.isInitialized ? undefined : await openDiagnosticConnection(source);
-  const connection = probe ?? source;
+async function readMigrationCounts(source: DataSource, requestSignal?: AbortSignal) {
+  const localDeadline = new AbortController();
+  const signal = requestSignal === undefined ? localDeadline.signal : AbortSignal.any([requestSignal, localDeadline.signal]);
+  const sockets = new Set<Socket>();
+  function trackSocket(socket: Socket) {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    return socket;
+  }
+  const stop = () => {
+    for (const socket of sockets) socket.destroy(new Error("Reserbase diagnostic database deadline expired."));
+  };
+  const timer = setTimeout(() => localDeadline.abort(), diagnosticTimeout);
+  timer.unref();
+  signal.addEventListener("abort", stop, { once: true });
+  let probe: DataSource | undefined;
   try {
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
+    const inMemory = source.options.type === "better-sqlite3" && source.options.database === ":memory:";
+    if (inMemory && !source.isInitialized) throw new Error("Reserbase database is unavailable.");
+    probe = inMemory ? undefined : await openDiagnosticConnection(source, signal, trackSocket);
+    signal.throwIfAborted();
     if (probe !== undefined) await probe.initialize();
-    signal?.throwIfAborted();
-    const runner = connection.createQueryRunner("master");
+    signal.throwIfAborted();
+    const runner = (probe ?? source).createQueryRunner("master");
     try {
-      await runner.query("SELECT 1");
-      signal?.throwIfAborted();
-      // Unlike showMigrations, getPendingMigrations does not create the ledger.
-      const migrations = await new MigrationExecutor(connection, runner).getPendingMigrations();
-      signal?.throwIfAborted();
-      return { applied: connection.migrations.length - migrations.length, pending: migrations.length };
+      const counts = await inspectReserbaseSchema(runner, installationNamespace(source));
+      signal.throwIfAborted();
+      return counts;
     } finally {
       await runner.release();
     }
   } finally {
-    if (probe?.isInitialized === true) await probe.destroy();
+    try {
+      if (probe?.isInitialized) await probe.destroy();
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      for (const socket of sockets) socket.destroy();
+    }
   }
 }
 
@@ -83,8 +135,9 @@ export function createInstallationDiagnostics(source: DataSource) {
         try {
           const { pending } = await readMigrationCounts(source, signal);
           if (pending > 0) errorCode = "DATABASE_MIGRATIONS_PENDING";
-        } catch {
-          errorCode = "DATABASE_UNREACHABLE";
+        } catch (error) {
+          errorCode = error instanceof IncompatibleReserbaseSchemaError
+            ? "DATABASE_SCHEMA_INCOMPATIBLE" : "DATABASE_UNREACHABLE";
         }
         return {
           components: [errorCode === undefined

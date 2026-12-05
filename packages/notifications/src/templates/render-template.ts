@@ -1,19 +1,9 @@
 import {
+  NOTIFICATION_TEMPLATE_PLACEHOLDER,
+  notificationTemplateFields,
   requireNotificationTemplate,
   type NotificationRenderedSnapshot,
 } from "@reserbase/core";
-
-const PLACEHOLDER = /\{\{([A-Za-z][A-Za-z0-9_.-]{0,63})\}\}/gu;
-
-function placeholders(source: string) {
-  const keys = new Set<string>();
-  for (const match of source.matchAll(PLACEHOLDER)) keys.add(match[1]!);
-  if (source.replaceAll(PLACEHOLDER, "").includes("{{")
-    || source.replaceAll(PLACEHOLDER, "").includes("}}")) {
-    throw new TypeError("Notification template contains an invalid placeholder.");
-  }
-  return keys;
-}
 
 function htmlEscape(value: string) {
   return value
@@ -29,7 +19,7 @@ function interpolate(
   values: Readonly<Record<string, string>>,
   escape: boolean,
 ) {
-  return source.replaceAll(PLACEHOLDER, (_match, key: string) => (
+  return source.replaceAll(NOTIFICATION_TEMPLATE_PLACEHOLDER, (_match, key: string) => (
     escape ? htmlEscape(values[key]!) : values[key]!
   ));
 }
@@ -47,11 +37,7 @@ export function renderNotificationTemplate(
   ) {
     throw new TypeError("Notification rendering values are invalid.");
   }
-  const required = new Set([
-    ...placeholders(template.subject),
-    ...placeholders(template.text),
-    ...(template.html === null ? [] : placeholders(template.html)),
-  ]);
+  const required = notificationTemplateFields(template);
   const suppliedKeys = Object.keys(suppliedValues);
   for (const key of required) {
     if (typeof suppliedValues[key] !== "string") {

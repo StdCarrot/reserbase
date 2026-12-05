@@ -89,7 +89,9 @@ export function zeroContextHunks(before: string | undefined, after: string) {
       if (oldIndex !== start.oldIndex + oldCount || newIndex !== start.newIndex + newCount) break;
       if (prefix === "+") newCount += 1;
       else oldCount += 1;
-      patch.push(prefix + line + (line.endsWith("\n") ? "" : "\n\\ No newline at end of file\n"));
+      patch.push(before === undefined
+        ? prefix + line + (line.endsWith("\n") ? "" : "\n\\ No newline at end of file\n")
+        : prefix + "[Host source omitted]\n");
       index += 1;
     }
     const oldStart = start.oldIndex + Number(oldCount > 0);

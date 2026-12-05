@@ -53,6 +53,7 @@ const PREVIOUSLY_PROVEN_OPERATION_IDS = Object.freeze([
   "organization.read",
   "organization.update",
   "booking.create",
+  "booking.confirmHold",
   "booking.approve",
   "booking.reject",
   "booking.assign",
@@ -273,14 +274,14 @@ describe("public operation service contracts", () => {
     const identity = createIdentityOperationServices({
       audit: systemAudit as never,
       identity: {
-        async listUsers() {
-          return [];
+        async listUserPage() {
+          return { items: [], nextCursor: null };
         },
         async createUser({ principalId }) {
           return { principalId };
         },
-        async listSessions() {
-          return [];
+        async listSessionPage() {
+          return { items: [], nextCursor: null };
         },
         async revokeSession() {},
         async readMultiFactor({ principalId }) {
@@ -415,6 +416,7 @@ describe("public operation service contracts", () => {
         list: other(), read: other(), create: other(), approve: other(),
         reject: other(), assign: other(), reassign: other(),
         reschedule: other(), changePartySize: other(), cancel: other(),
+        confirmHold: other(),
         complete: other(), markNoShow: other(),
       },
       bookingSeries: {
@@ -744,6 +746,7 @@ describe("public operation service contracts", () => {
         reschedule: provenElsewhere(),
         changePartySize: provenElsewhere(),
         cancel: provenElsewhere(),
+        confirmHold: provenElsewhere(),
         complete: provenElsewhere(),
         markNoShow: provenElsewhere(),
       },

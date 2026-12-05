@@ -175,6 +175,39 @@ async function deliveryAuthorityAudits(
 }
 
 describe("reference delivery administration", () => {
+  test("rolls back OAuth client issuance and commits a terminal revocation receipt", async () => {
+    const dataSource = await initializeReferenceDataSource();
+    const principalId = "reference-oauth-audit-admin";
+    const clientId = "reference-oauth-audit-client";
+    await seedSystemAdministrator(dataSource, principalId);
+    const context = requestContext({
+      principalId, permissionIds: ["reserbase.oauth-client.manage"], requestId: "reference-oauth-audit",
+    });
+    const create = { context, target: {}, arguments: [{
+      clientId, clientType: "PUBLIC", redirectUris: ["https://example.test/callback"],
+      grantTypes: ["authorization_code"], scopes: ["api:read"],
+    }] } as const;
+    const clients = dataSource.getRepository("ReserbaseOAuthClient");
+    const table = dataSource.driver.escape(dataSource.getMetadata("ReserbaseSystemAuditEntry").tableName);
+    await dataSource.query(`CREATE TEMP TRIGGER reject_oauth_audit BEFORE INSERT ON ${table}
+      BEGIN SELECT RAISE(ABORT, 'system audit fixture unavailable'); END`);
+    try {
+      await expect(referenceReserbase.operations["oauthClient.create"](create)).rejects.toThrow();
+      await expect(clients.countBy({ clientId })).resolves.toBe(0);
+    } finally {
+      await dataSource.query("DROP TRIGGER reject_oauth_audit");
+    }
+    const revoke = { context, target: {}, arguments: [{ clientId, idempotencyKey: "missing-before-creation" }] } as const;
+    await expect(referenceReserbase.operations["oauthClient.revoke"](revoke))
+      .rejects.toMatchObject({ code: "SYSTEM_RECORD_NOT_FOUND" });
+    await expect(dataSource.getRepository("ReserbaseSystemIdempotencyRecord").findOneByOrFail({
+      principalId, operationId: "oauthClient.revoke",
+    })).resolves.toMatchObject({ status: "COMPLETED" });
+    await expect(referenceReserbase.operations["oauthClient.create"](create)).resolves.toMatchObject({ secret: null });
+    await expect(referenceReserbase.operations["oauthClient.revoke"](revoke))
+      .rejects.toMatchObject({ code: "SYSTEM_RECORD_NOT_FOUND" });
+    await expect(clients.findOneByOrFail({ clientId })).resolves.toMatchObject({ revokedAt: null });
+  });
   afterAll(destroyReferenceDataSource);
 
   test("composes the bounded delivery jobs reported by provider administration", async () => {
@@ -280,6 +313,10 @@ describe("reference delivery administration", () => {
     await dataSource.getRepository("ReserbasePrincipal").insert({
       kind: "principal",
       principalId: customerId,
+    });
+    await tenancy.memberships.insert(customerContext, {
+      membershipId: "reference-waitlist-promotion-membership", principalId: customerId,
+      roles: ["CUSTOMER"], assignedScopeNodeIds: [], permissionIds: ["reserbase.booking.create"], state: "ACTIVE",
     });
     await tenancy.scopeHierarchy.createScope(customerContext, {
       displayName: "Reference waitlist promotion location",
@@ -795,7 +832,7 @@ describe("reference delivery administration", () => {
 
     const callbackOutboxCount = await dataSource.getRepository(
       "ReserbaseOutboxRecord",
-    ).countBy({ eventId: event.eventId });
+    ).countBy({ organizationId, jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID });
     expect({ status: response.status, callbackOutboxCount }).toEqual({
       status: 202,
       callbackOutboxCount: 1,
@@ -805,8 +842,9 @@ describe("reference delivery administration", () => {
       state: "AVAILABLE",
     });
     await expect(dataSource.getRepository("ReserbaseOutboxRecord")
-      .findOneByOrFail({ eventId: event.eventId }))
+      .findOneByOrFail({ organizationId, jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID }))
       .resolves.toMatchObject({
+        eventId: expect.stringMatching(/^[a-f0-9]{64}$/u),
         jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID,
         state: "AVAILABLE",
       });
@@ -892,11 +930,11 @@ describe("reference delivery administration", () => {
     ));
     const revokedCallbackOutboxCount = await dataSource.getRepository(
       "ReserbaseOutboxRecord",
-    ).countBy({ eventId: revokedEvent.eventId });
+    ).countBy({ organizationId, jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID });
     expect({
       status: revokedResponse.status,
       callbackOutboxCount: revokedCallbackOutboxCount,
-    }).toEqual({ status: 403, callbackOutboxCount: 0 });
+    }).toEqual({ status: 403, callbackOutboxCount: 1 });
     await expect(dataSource.getRepository("ReserbasePaymentIntent")
       .findOneByOrFail({ paymentIntentId })).resolves.toMatchObject({
       lastProviderEventId: paymentBeforeRevokedCallback.lastProviderEventId,
@@ -1233,12 +1271,13 @@ describe("reference delivery administration", () => {
       ];
       return handler(authenticated);
     };
+    const mutationKey = "référence-delivery-administration-mutation";
     const client = createAdminPublicClient({
       apiBaseUrl: `${origin}/api/reserbase/v1`,
       organizationId,
       csrfToken: restProof.slice(restProof.indexOf("=") + 1),
       fetch: authenticatedFetch,
-      createIdempotencyKey: () => "reference-delivery-administration-mutation",
+      createIdempotencyKey: () => mutationKey,
     });
 
     const providerPage = await client.query("providerState.list", {
@@ -1332,10 +1371,39 @@ describe("reference delivery administration", () => {
       nextRetryAt: null,
     });
     expect(JSON.stringify(inspected)).not.toMatch(/leaseOwner|leaseToken|password|secret/iu);
-    await expect(client.createMutation("deadLetter.replay").submit({
+    const replayInput = {
       path: { eventId: "reference-delivery-dead-letter" },
       body: {},
-    })).resolves.toMatchObject({ state: "AVAILABLE", attemptCount: 1 });
+    };
+    const auditTable = dataSource.driver.escape(
+      dataSource.getMetadata("ReserbaseAuditEntry").tableName,
+    );
+    await dataSource.query(`CREATE TEMP TRIGGER reject_delivery_audit
+      BEFORE INSERT ON ${auditTable}
+      BEGIN SELECT RAISE(ABORT, 'audit fixture unavailable'); END`);
+    try {
+      await expect(client.createMutation("deadLetter.replay").submit(replayInput))
+        .rejects.toThrow();
+      await expect(dataSource.getRepository("ReserbaseOutboxRecord").findOneByOrFail({
+        eventId: "reference-delivery-dead-letter",
+      })).resolves.toMatchObject({ state: "DEAD_LETTER" });
+      await expect(dataSource.getRepository("ReserbaseIdempotencyRecord").countBy({
+        organizationId, operation: "deadLetter.replay",
+      })).resolves.toBe(0);
+    } finally {
+      await dataSource.query("DROP TRIGGER reject_delivery_audit");
+    }
+    const replayed = await client.createMutation("deadLetter.replay").submit(replayInput);
+    expect(replayed).toMatchObject({ state: "AVAILABLE", attemptCount: 1 });
+    await expect(referenceReserbase.operations["deadLetter.replay"]({
+      context: requestContext({ organizationId, principalId, permissionIds: permissions,
+        requestId: "reference-delivery-dead-letter-retry" }),
+      target: {},
+      arguments: [{
+        eventId: replayInput.path.eventId,
+        idempotencyKey: mutationKey.normalize("NFD"),
+      }],
+    })).resolves.toMatchObject({ payload: replayed });
 
     const html = renderToStaticMarkup(renderReferenceAdministration({
       path: ["dead-letters"],

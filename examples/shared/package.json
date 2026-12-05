@@ -8,6 +8,10 @@
       "types": "./dist/production-host.d.ts",
       "import": "./dist/production-host.js"
     },
+    "./browser-session": {
+      "types": "./dist/browser-session.d.ts",
+      "import": "./dist/browser-session.js"
+    },
     "./payment-callback": {
       "types": "./dist/payment-callback.d.ts",
       "import": "./dist/payment-callback.js"

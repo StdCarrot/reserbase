@@ -16,6 +16,7 @@ import {
 } from "@reserbase/core";
 import {
   randomBytes,
+  randomUUID,
   timingSafeEqual,
 } from "node:crypto";
 
@@ -378,6 +379,7 @@ export function createAuthInteractionRoutes(input: Readonly<{
       const principalId = authenticatedPrincipal(context);
       const rateLimitKey = `interaction:${url.pathname}:`
         + await input.rateLimit.key(request, context);
+      const requestId = randomUUID();
       let interactionId: string | undefined;
 
       try {
@@ -390,6 +392,7 @@ export function createAuthInteractionRoutes(input: Readonly<{
             password: value(values, "password", 1_024),
             principalId: value(values, "principalId", 64),
             rateLimitKey,
+            requestId,
           });
           if (session === undefined) {
             return render(kind, request, {
@@ -397,6 +400,9 @@ export function createAuthInteractionRoutes(input: Readonly<{
               ...(interactionId === undefined ? {} : { interactionId }),
               returnTo,
             });
+          }
+          if (session.enrollmentRequired) {
+            return redirect(`${basePath}/totp`, sessionCookies(session.token, session.expiresAt));
           }
           if (
             interactionId !== undefined
@@ -422,6 +428,7 @@ export function createAuthInteractionRoutes(input: Readonly<{
             organizationId: optionalValue(values, "organizationId", 64),
             principalId: value(values, "principalId", 64),
             rateLimitKey,
+            requestId,
           });
           return session === undefined
             ? render(kind, request, {
@@ -435,13 +442,15 @@ export function createAuthInteractionRoutes(input: Readonly<{
         const session = token === undefined || request.headers.has("authorization")
           ? undefined
           : await input.config.service.resolveInteractiveSession?.({ kind, token });
+        const enrollmentOnly = session !== undefined && "enrollmentOnly" in session && session.enrollmentOnly === true;
         if (
           session === undefined
-          || (session.source !== "RECOVERY" && (
+          || (!enrollmentOnly && session.source !== "RECOVERY" && (
             session.principalId !== principalId
             || session.sessionId !== context.sessionId
             || session.organizationId !== context.organizationId
           ))
+          || (enrollmentOnly && kind !== "TOTP_ENROLLMENT")
           || (session.source === "RECOVERY" && kind !== "PASSWORD_RESET")
           || (session.source === "EXTERNAL" && kind !== "OAUTH_CONSENT")
           || session.source === "SERVICE"
@@ -456,6 +465,7 @@ export function createAuthInteractionRoutes(input: Readonly<{
             authenticatedPrincipalId: session.principalId,
             password: value(values, "password", 1_024),
             interactiveSession: { sessionId: session.sessionId, source: session.source },
+            requestId,
           });
           return redirect(`${basePath}/sign-in`, clearSessionCookies());
         }
@@ -488,6 +498,8 @@ export function createAuthInteractionRoutes(input: Readonly<{
             authenticatedPrincipalId: session.principalId,
             ...(challenge === undefined ? {} : { challenge }),
             code: value(values, "code", 16),
+            enrollmentOnly,
+            requestId,
             sessionId: session.sessionId,
           });
           return recoveryCodes === undefined

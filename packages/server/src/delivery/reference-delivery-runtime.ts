@@ -16,6 +16,7 @@ import {
   createTypeOrmOutboxRepository,
   createTypeOrmPublicAuthorizationStateRepository,
   createTypeOrmWebhookRepository,
+  createTypeOrmBookingDeliveryProgressRepository,
 } from "@reserbase/typeorm";
 import type { DataSource } from "typeorm";
 
@@ -160,6 +161,7 @@ export function createReferenceDeliveryComposition(config: Readonly<{
     });
     const registry = createJobRegistry([
       createBookingDomainDeliveryHandler({
+        progress: createTypeOrmBookingDeliveryProgressRepository(dataSource),
         effects: [
           // Rejected bookings queued before the transactional refund hook still need recovery.
           createRejectedBookingRefundRecoveryEffect({

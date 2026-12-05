@@ -79,7 +79,7 @@ function memoryStore(log: string[] = []) {
     state: existing?.state ?? "PENDING",
     attemptCount: existing?.attemptCount ?? 0,
     deliveredAt: existing?.deliveredAt ?? null,
-    failureCode: existing?.failureCode ?? null,
+    failureCode: existing?.failureCode ?? (planned.renderFailure ? "SMTP_TEMPLATE_INVALID" : null),
     failureMessage: existing?.failureMessage ?? null,
     createdAt: existing?.createdAt ?? "2026-07-29T00:00:00.000Z",
     updatedAt: "2026-07-29T00:00:00.000Z",
@@ -212,14 +212,14 @@ describe("notification handler contract", () => {
       /persistence interruption/u,
     );
     await expect(handler.handle(claimedEvent())).resolves.toMatchObject({
-      delivered: 2,
-      skipped: 0,
+      delivered: 1,
+      skipped: 1,
     });
     await expect(handler.handle(claimedEvent())).resolves.toMatchObject({
       delivered: 0,
       skipped: 2,
     });
-    expect(sent[0]).toBe(sent[1]);
+    expect(sent[0]).toBe(sent[2]);
     expect(new Set(sent)).toHaveLength(2);
   });
 
@@ -273,6 +273,55 @@ describe("notification handler contract", () => {
       "Revision 1 booking-a",
     ]);
   });
+
+  test.each(["rendering value", "stored template"] as const)(
+    "freezes a safe outcome for one invalid %s and sends the other recipient",
+    async (invalid) => {
+      const persistence = memoryStore();
+      const handler = createNotificationHandler({
+        audienceResolver: {
+          async resolve(event) {
+            const plan = await audience().resolve(event);
+            return createNotificationAudiencePlan({
+              ...plan,
+              recipients: plan.recipients.map((recipient, index) => ({
+                ...recipient,
+                userLocale: index === 0 ? "en" : "de",
+                values: index === 0 ? { heading: "" } : { heading: "Booking update" },
+              })),
+            });
+          },
+        },
+        templateStore: {
+          async findActive(input) {
+            return {
+              ...input,
+              templateId: "custom",
+              revision: 1,
+              lifecycleState: "ACTIVE",
+              subject: invalid === "stored template" && input.locale === "en" ? "" : "{{heading}}",
+              text: "Your booking was updated.",
+              html: null,
+            };
+          },
+        },
+        deliveryStore: persistence.store,
+        transport: {
+          async send(message) {
+            expect(message.to).toBe("recipient-2@example.test");
+            return { accepted: true };
+          },
+        },
+      });
+      await expect(handler.handle(claimedEvent())).resolves.toMatchObject({
+        planned: 2, delivered: 1, skipped: 1,
+      });
+      expect([...persistence.deliveries.values()]).toEqual([
+        expect.objectContaining({ stableRecipientId: "recipient-1", failureCode: "SMTP_TEMPLATE_INVALID", attemptCount: 0 }),
+        expect.objectContaining({ stableRecipientId: "recipient-2", state: "DELIVERED" }),
+      ]);
+    },
+  );
 
   test("delivers to a later SMTP recipient when an earlier recipient fails", async () => {
     const persistence = memoryStore();

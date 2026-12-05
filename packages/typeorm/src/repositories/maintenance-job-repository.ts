@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import {
+  StableError,
   createAuditAppendInput,
-  createFixedOccurrenceWaitlistTarget,
-  createOnDemandWaitlistTarget,
   createWaitlistPromotionExpireInput,
   expireBookingHold,
   expireWaitlistOffer,
@@ -11,15 +10,18 @@ import {
   requireOrganizationContext,
   type MaintenanceBatchResult,
   type MaintenanceJobStore,
-  type Booking,
-  type JsonCompatibleValue,
+  type WebhookSecretStore,
 } from "@reserbase/core";
+import { notificationDeliveryEntityName, type NotificationDeliveryRow } from "../entities/notification-delivery.js";
+import { outboxAttemptEntityName } from "../entities/outbox-attempt.js";
+import { outboxRecordEntityName } from "../entities/outbox-record.js";
 import { In, LessThanOrEqual, type DataSource, type EntityManager } from "typeorm";
 
 import { auditEntryEntityName, type AuditEntryRecord } from "../entities/audit-entry.js";
 import { bookingEntityName, type BookingRecord } from "../entities/booking.js";
 import { calendarSyncChangeEntityName, type CalendarSyncChangeRecord } from "../entities/calendar-sync-change.js";
 import { idempotencyRecordEntityName, type IdempotencyRecordRow } from "../entities/idempotency-record.js";
+import { occurrenceEntityName } from "../entities/occurrence.js";
 import { rateLimitBucketEntityName, type RateLimitBucketRow } from "../entities/rate-limit-bucket.js";
 import { systemAuditEntryEntityName, type SystemAuditEntryRecord } from "../entities/system-audit-entry.js";
 import { systemIdempotencyRecordEntityName, type SystemIdempotencyRecordRow } from "../entities/system-idempotency-record.js";
@@ -30,17 +32,22 @@ import { createTypeOrmBookingTransitionRepository } from "./booking-transition-r
 import { createTypeOrmOccurrenceTemplateRepository } from "./occurrence-template-repository.js";
 import { createTypeOrmOutboxRepository } from "./outbox-repository.js";
 import { createTypeOrmWaitlistRepository } from "./waitlist-repository.js";
-import { requireActiveTransactionManager, runInTransaction } from "./transaction.js";
+import { requireActiveTransactionManager, runInventoryInTransaction, runInTransaction } from "./transaction.js";
+import { appendWaitlistPromotionForReleasedBooking } from "./waitlist-inventory-release.js";
+import { createTypeOrmWebhookSecretRetirementRepository } from "./webhook-secret-retirement.js";
+import { waitlistEntryIdForBooking } from "./waitlist-offer-booking.js";
 
 const MAX_BATCH = 100;
+const NOTIFICATION_SNAPSHOT_RETENTION_SECONDS = 30 * 24 * 3_600;
 const MAX_RETENTION = 10 * 366 * 24 * 3_600;
 const EXPIRED_HOLD_JOB_ID = "maintenance.expired-hold-cleanup";
 const EXPIRED_HOLD_EVENT_TYPE = "booking.hold.expired";
-const WAITLIST_PROMOTION_JOB_ID = "delivery.waitlist-promotion";
-const WAITLIST_PROMOTION_EVENT_TYPE = "waitlist.promotion.requested";
+const EXPIRY_CONFLICT_ACTION = "booking.hold.expiry_conflict";
 
 export interface TypeOrmMaintenanceJobRepositoryOptions {
   readonly actorPrincipalId: string;
+  readonly notificationSnapshotRetentionSeconds?: number;
+  readonly webhookSecrets?: Pick<WebhookSecretStore, "remove">;
   readonly transactionProbe?: (input: Readonly<{
     jobId: typeof EXPIRED_HOLD_JOB_ID;
     phase: "BEFORE_COMMIT";
@@ -74,6 +81,53 @@ async function deleteRows<Row extends object>(
   return rows.length;
 }
 
+async function redactNotificationSnapshots(
+  manager: EntityManager,
+  now: Date,
+  batchSize: number,
+  retentionSeconds: number,
+) {
+  const repository = manager.getRepository<NotificationDeliveryRow>(notificationDeliveryEntityName);
+  const cutoff = new Date(now.getTime() - retentionSeconds * 1_000);
+  const rows = await repository.createQueryBuilder("delivery")
+    .innerJoin(outboxRecordEntityName, "event",
+      "event.eventId = delivery.eventId AND event.organizationId = delivery.organizationId")
+    .leftJoin(outboxAttemptEntityName, "attempt",
+      "attempt.eventId = event.eventId AND attempt.attemptNumber = event.attemptCount")
+    .where("delivery.redactedAt IS NULL AND delivery.updatedAt <= :cutoff", { cutoff })
+    .andWhere(
+      "(delivery.state = :delivered OR (event.state = :deadLetter AND attempt.completedAt <= :cutoff) "
+      + "OR (event.state = :completed AND event.completedAt <= :cutoff AND delivery.failureCode = :renderFailed))",
+      {
+        delivered: "DELIVERED",
+        deadLetter: "DEAD_LETTER",
+        completed: "COMPLETED",
+        renderFailed: "SMTP_TEMPLATE_INVALID",
+      },
+    )
+    .orderBy("delivery.updatedAt", "ASC")
+    .addOrderBy("delivery.deliveryId", "ASC")
+    .limit(batchSize)
+    .getMany();
+  let affected = 0;
+  for (const delivery of rows) {
+    const result = await repository.update({
+      deliveryId: delivery.deliveryId,
+      updatedAt: delivery.updatedAt,
+      address: delivery.address,
+    }, {
+      stableRecipientId: `redacted:${randomUUID()}`,
+      address: "",
+      redactedAt: now,
+      subject: "",
+      text: "",
+      html: null,
+    });
+    affected += result.affected ?? 0;
+  }
+  return affected;
+}
+
 function expiredHoldEventId(
   organizationId: string,
   bookingId: string,
@@ -90,132 +144,30 @@ function expiredHoldEventId(
     .digest("hex");
 }
 
-function waitlistPromotionEventId(sourceEventId: string) {
-  return createHash("sha256")
-    .update(WAITLIST_PROMOTION_EVENT_TYPE)
-    .update("\0")
-    .update(sourceEventId)
-    .digest("hex");
-}
-
-async function waitlistPromotionTarget(
+async function recordHoldExpiryConflict(
   manager: EntityManager,
-  booking: Booking,
-): Promise<JsonCompatibleValue | null> {
-  if (booking.occurrenceId !== null) {
-    const occurrence = await manager.getRepository("ReserbaseOccurrence")
-      .findOneBy({
-        organizationId: booking.organizationId,
-        occurrenceId: booking.occurrenceId,
-      }) as Readonly<{ capacityState: "FINITE" | "UNLIMITED" }> | null;
-    if (occurrence?.capacityState !== "FINITE") return null;
-    const target = createFixedOccurrenceWaitlistTarget({
-      kind: "FIXED_OCCURRENCE",
-      serviceOfferingId: booking.serviceOfferingId,
-      scopeNodeId: booking.scopeNodeId,
-      occurrenceId: booking.occurrenceId,
-      bookingSeriesId: booking.bookingSeriesId,
-      recurrenceId: booking.recurrenceId,
-      capacityState: "FINITE",
-    });
-    return {
-      kind: target.kind,
-      serviceOfferingId: target.serviceOfferingId,
-      scopeNodeId: target.scopeNodeId,
-      occurrenceId: target.occurrenceId,
-      bookingSeriesId: target.bookingSeriesId,
-      recurrenceId: target.recurrenceId,
-      capacityState: target.capacityState,
-    };
-  }
-  let startInstant = booking.startInstant;
-  let endInstant = booking.endInstant;
-  const byTarget = new Map<string, Readonly<{
-    targetKind: "RESOURCE" | "RESOURCE_POOL";
-    targetId: string;
-  }>>();
-  for (const allocation of booking.allocations) {
-    if (allocation.allocationStartInstant < startInstant) startInstant = allocation.allocationStartInstant;
-    if (allocation.allocationEndInstant > endInstant) endInstant = allocation.allocationEndInstant;
-    byTarget.set(`${allocation.targetKind}\0${allocation.targetId}`, {
-      targetKind: allocation.targetKind,
-      targetId: allocation.targetId,
-    });
-  }
-  const preferences = [...byTarget.values()].sort((left, right) => (
-    left.targetKind.localeCompare(right.targetKind)
-    || left.targetId.localeCompare(right.targetId)
-  ));
-  if (preferences.length === 0) return null;
-  const target = createOnDemandWaitlistTarget({
-    kind: "ON_DEMAND",
-    serviceOfferingId: booking.serviceOfferingId,
-    scopeNodeId: booking.scopeNodeId,
-    startInstant,
-    endInstant,
-    timeZone: booking.timeZone,
-    resourcePreferences: preferences,
-  });
-  return {
-    kind: target.kind,
-    serviceOfferingId: target.serviceOfferingId,
-    scopeNodeId: target.scopeNodeId,
-    startInstant: target.startInstant,
-    endInstant: target.endInstant,
-    timeZone: target.timeZone,
-    resourcePreferences: target.resourcePreferences.map((preference) => ({
-      targetKind: preference.targetKind,
-      targetId: preference.targetId,
-    })),
-  };
-}
-
-async function appendWaitlistPromotionForExpiredHold(
-  dataSource: DataSource,
-  manager: EntityManager,
-  booking: Booking,
-  sourceEventId: string,
+  row: BookingRecord,
+  actorPrincipalId: string,
+  now: Date,
+  reason: string,
 ) {
-  const target = await waitlistPromotionTarget(manager, booking);
-  if (target === null) return;
-  const releasedQuantity = booking.occurrenceId === null
-    ? booking.allocations.reduce(
-        (total, allocation) => total + allocation.quantity,
-        0,
-      )
-    : booking.partySize;
-  if (releasedQuantity < 1) return;
-  await createTypeOrmOutboxRepository(dataSource, manager).append({
-    schemaVersion: 1,
-    eventId: waitlistPromotionEventId(sourceEventId),
-    eventType: WAITLIST_PROMOTION_EVENT_TYPE,
-    scope: { kind: "ORGANIZATION", organizationId: booking.organizationId },
-    aggregate: { type: "booking", id: booking.bookingId },
-    payload: {
-      releasedQuantity,
-      sourceEventId,
-      ...(booking.occurrenceId !== null && booking.bookingSeriesId !== null ? { seriesRelease: true } : {}),
-      target,
-    },
-    jobId: WAITLIST_PROMOTION_JOB_ID,
-    attemptLimit: 8,
-  });
-}
-
-function promotedWaitlistEntryId(booking: Booking) {
-  const metadata = booking.metadata;
-  if (
-    typeof metadata !== "object"
-    || metadata === null
-    || Array.isArray(metadata)
-  ) return null;
-  const value = (metadata as Readonly<Record<string, JsonCompatibleValue>>)
-    .waitlistEntryId;
-  try {
-    return value === undefined ? null : requireIdentifier(value);
-  } catch {
-    return null;
-  }
+  const auditEntryId = createHash("sha256").update(JSON.stringify([
+    EXPIRY_CONFLICT_ACTION, row.organizationId, row.bookingId, row.holdExpiresAt?.toISOString(),
+  ])).digest("hex");
+  const repository = manager.getRepository<AuditEntryRecord>(auditEntryEntityName);
+  const identity = { organizationId: row.organizationId, auditEntryId };
+  if (await repository.existsBy(identity)) return false;
+  await repository.createQueryBuilder().insert().values({
+    ...identity,
+    action: EXPIRY_CONFLICT_ACTION,
+    actorPrincipalId,
+    requestId: `maintenance-expiry-conflict-${auditEntryId}`,
+    targetType: "booking",
+    targetId: row.bookingId,
+    changeSummary: JSON.stringify({ reason }),
+    timestamp: now,
+  }).orIgnore().execute();
+  return true;
 }
 
 async function expireBookingHoldRow(
@@ -265,7 +217,7 @@ async function expireBookingHoldRow(
     permissions: [],
     requestId: requestId ?? `maintenance-expire-${eventId}`,
   });
-  const waitlistEntryId = promotedWaitlistEntryId(current);
+  const waitlistEntryId = waitlistEntryIdForBooking(current);
   if (waitlistEntryId !== null) {
     const waitlist = createTypeOrmWaitlistRepository(dataSource, manager);
     const entry = await waitlist.findById(actorContext, waitlistEntryId);
@@ -313,7 +265,7 @@ async function expireBookingHoldRow(
     jobId: "delivery.booking-domain-event",
     attemptLimit: 8,
   });
-  await appendWaitlistPromotionForExpiredHold(
+  await appendWaitlistPromotionForReleasedBooking(
     dataSource,
     manager,
     current,
@@ -343,7 +295,6 @@ export async function expireFixedOccurrenceHoldsInTransaction(
       .select(["booking.organizationId", "booking.bookingId", "booking.holdExpiresAt"])
       .where({
         organizationId: input.organizationId,
-        serviceOfferingId: input.serviceOfferingId,
         occurrenceId: input.occurrenceId,
         status: "HOLD",
       })
@@ -372,7 +323,6 @@ export async function expireFixedOccurrenceHoldsInTransaction(
           .getOne();
         if (
           current !== null
-          && current.serviceOfferingId === input.serviceOfferingId
           && current.occurrenceId === input.occurrenceId
           && current.status === "HOLD"
           && current.holdExpiresAt !== null
@@ -439,31 +389,62 @@ export function createTypeOrmMaintenanceJobRepository(
     throw new TypeError("Maintenance transaction probe must be a function.");
   }
   const transactionProbe = options.transactionProbe;
+  const notificationRetentionSeconds = integer(
+    options.notificationSnapshotRetentionSeconds ?? NOTIFICATION_SNAPSHOT_RETENTION_SECONDS,
+    "Notification snapshot retention",
+    MAX_RETENTION,
+  );
   return Object.freeze<MaintenanceJobStore>({
     expireBookingHolds(input) {
       const batchSize = integer(input.batchSize, "Expired-hold batch size", MAX_BATCH);
-      return transaction(dataSource, async (manager) => {
+      return runInventoryInTransaction(dataSource, async (manager) => {
         const now = await readDatabaseTime(manager);
-        const rows = await manager.getRepository<BookingRecord>(bookingEntityName)
-          .createQueryBuilder("booking")
+        const candidates = manager.getRepository<BookingRecord>(bookingEntityName).createQueryBuilder("booking");
+        const releasableOccurrence = candidates.subQuery().select("1")
+          .from(occurrenceEntityName, "occurrence")
+          .where("occurrence.organizationId = booking.organizationId")
+          .andWhere("occurrence.occurrenceId = booking.occurrenceId")
+          .andWhere("(occurrence.capacityState = 'UNLIMITED' OR occurrence.reservedQuantity >= booking.partySize)")
+          .getQuery();
+        const priorConflict = candidates.subQuery().select("1")
+          .from(auditEntryEntityName, "conflict")
+          .where("conflict.organizationId = booking.organizationId")
+          .andWhere("conflict.targetId = booking.bookingId")
+          .andWhere("conflict.action = :expiryConflictAction", { expiryConflictAction: EXPIRY_CONFLICT_ACTION })
+          .andWhere("conflict.timestamp >= booking.holdExpiresAt")
+          .getQuery();
+        const rows = await candidates
           .where("booking.status = :status", { status: "HOLD" })
           .andWhere("booking.holdExpiresAt <= :now", { now })
-          .orderBy("booking.holdExpiresAt", "ASC")
+          .andWhere(`(booking.occurrenceId IS NULL OR EXISTS ${releasableOccurrence})`)
+          .addSelect(`CASE WHEN EXISTS ${priorConflict} THEN 1 ELSE 0 END`, "expiry_conflict_order")
+          .orderBy("expiry_conflict_order", "ASC")
+          .addOrderBy("booking.holdExpiresAt", "ASC")
           .addOrderBy("booking.organizationId", "ASC")
           .addOrderBy("booking.bookingId", "ASC")
           .take(batchSize)
           .getMany();
         let affected = 0;
+        let recordedConflict = false;
         for (const row of rows) {
-          if (await expireBookingHoldRow(dataSource, manager, row, now, actorPrincipalId)) {
-            affected += 1;
+          try {
+            const expired = await manager.transaction((holdManager) => (
+              expireBookingHoldRow(dataSource, holdManager, row, now, actorPrincipalId)
+            ));
+            if (expired) affected += 1;
+          } catch (error) {
+            if (!(error instanceof StableError)
+              || (error.code !== "INVENTORY_CAPACITY_CONFLICT" && error.code !== "TENANT_RECORD_NOT_FOUND")) {
+              throw error;
+            }
+            if (await recordHoldExpiryConflict(manager, row, actorPrincipalId, now, error.code)) recordedConflict = true;
           }
         }
         await transactionProbe?.({
           jobId: EXPIRED_HOLD_JOB_ID,
           phase: "BEFORE_COMMIT",
         });
-        return result(affected, batchSize);
+        return Object.freeze({ affected, hasMore: rows.length === batchSize && (affected > 0 || recordedConflict) });
       });
     },
 
@@ -496,11 +477,11 @@ export function createTypeOrmMaintenanceJobRepository(
       });
     },
 
-    deleteAuditAndIdempotencyRecords(input) {
+    async deleteAuditAndIdempotencyRecords(input) {
       const batchSize = integer(input.batchSize, "Retention batch size", MAX_BATCH);
       const auditRetentionSeconds = integer(input.auditRetentionSeconds, "Audit retention", MAX_RETENTION);
       const idempotencyRetentionSeconds = integer(input.idempotencyRetentionSeconds, "Idempotency retention", MAX_RETENTION);
-      return transaction(dataSource, async (manager) => {
+      const local = await transaction(dataSource, async (manager) => {
         const now = await readDatabaseTime(manager);
         const auditCutoff = new Date(now.getTime() - auditRetentionSeconds * 1_000);
         const idempotencyCutoff = new Date(now.getTime() - idempotencyRetentionSeconds * 1_000);
@@ -552,7 +533,19 @@ export function createTypeOrmMaintenanceJobRepository(
             affected += deletion.affected ?? 0;
           }
         }
+        remaining = batchSize - affected;
+        if (remaining > 0) affected += await redactNotificationSnapshots(manager, now, remaining, notificationRetentionSeconds);
         return result(affected, batchSize);
+      });
+      if (options.webhookSecrets === undefined || local.affected === batchSize) return local;
+      const retirement = await createTypeOrmWebhookSecretRetirementRepository(dataSource).run({
+        batchSize: batchSize - local.affected,
+        secrets: options.webhookSecrets,
+        signal: input.signal,
+      });
+      return Object.freeze({
+        affected: local.affected + retirement.affected,
+        hasMore: retirement.hasMore,
       });
     },
   });

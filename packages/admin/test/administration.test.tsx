@@ -29,6 +29,22 @@ function capabilities(...granted: readonly string[]) {
   ));
 }
 
+const credentialMetadata = {
+  organizationId: "organization-one",
+  principalId: "principal-one",
+  subjectKind: "USER",
+  label: "Automation",
+  scopes: ["api:read"],
+  createdAt: "2026-08-01T00:00:00Z",
+  expiresAt: null,
+  lastUsedAt: null,
+  revokedAt: null,
+};
+
+function issuedCredential(credentialId: string, secret: string) {
+  return Response.json({ resource: { ...credentialMetadata, credentialId }, secret }, { status: 201 });
+}
+
 describe("administration navigation", () => {
   test("covers every core and identity administration area", () => {
     expect(CORE_ADMIN_PAGES.map(({ id }) => id)).toEqual([
@@ -98,6 +114,34 @@ describe("administration navigation", () => {
     expect(ADMIN_CAPABILITY_PERMISSIONS.bookingApprove).toBe(
       "reserbase.booking.approve",
     );
+  });
+
+  test("uses canonical mount paths in navigation", () => {
+    const input = { capabilities: capabilities("bookingRead") };
+    expect(createAdminNavigation({ ...input, mountPath: "/ops/%C3%A9" })[0]?.href)
+      .toBe("/ops/%C3%A9/bookings");
+    expect(() => createAdminNavigation({ ...input, mountPath: "/ops/." })).toThrow(TypeError);
+  });
+
+  test("keeps the read-only webhook page available and hides unavailable controls", () => {
+    const html = renderToStaticMarkup(<AdminApp
+      apiBaseUrl="https://example.test/api/reserbase/v1"
+      mountPath="/operations"
+      currentPath="/operations/webhooks"
+      availableOperations={["webhookSubscription.inspect"]}
+      session={{
+        authenticated: true,
+        principalId: "principal-one",
+        organizationId: "organization-one",
+        locale: "en",
+        timeZone: "UTC",
+        requestId: "request-one",
+        capabilities: capabilities("webhookRead", "webhookManage"),
+      }}
+    />);
+    expect(html).toContain('href="/operations/webhooks"');
+    expect(html.match(/<form\b/gu)).toHaveLength(1);
+    expect(html).toContain("Inspect webhook deliveries");
   });
 
   test("does not render administration capability grants for an anonymous session", () => {
@@ -240,9 +284,18 @@ describe("administration public client", () => {
     const fetch = vi.fn(async (input: string | URL | Request) => {
       const request = input instanceof Request ? input : new Request(input);
       requests.push(request);
+      const secret = `raw-secret-${requests.length}`;
+      if (request.url.endsWith("/credentials/api")) return issuedCredential("api-credential-one", secret);
+      if (request.url.endsWith("/credentials/caldav")) {
+        const { subjectKind: _subjectKind, ...common } = credentialMetadata;
+        return Response.json({ resource: { ...common, applicationPasswordId: "password-one" }, secret }, { status: 201 });
+      }
       return Response.json({
-        resource: { credentialId: `credential-${requests.length}` },
-        secret: `raw-secret-${requests.length}`,
+        resource: {
+          clientId: "oauth-one", clientType: "CONFIDENTIAL", scopes: ["api:read"],
+          redirectUris: [], grantTypes: ["client_credentials"],
+        },
+        secret,
       }, { status: 201 });
     });
     const client = createAdminPublicClient({
@@ -360,11 +413,11 @@ describe("administration policy and application views", () => {
         "oauthClientRead",
       ),
     } as const;
-    const renderCredentials = () => root.render(<AdminApp
+    const renderCredentials = (clientSession = session) => root.render(<AdminApp
       apiBaseUrl="https://example.test/api/reserbase/v1"
       mountPath="/operations"
       currentPath="/operations/credentials"
-      session={session}
+      session={clientSession}
       initialState={{ status: "ready", data: [] }}
     />);
     const submitCredential = async (label: string) => {
@@ -391,18 +444,12 @@ describe("administration policy and application views", () => {
       expect(pending).toHaveLength(1);
       expect(container.querySelector("fieldset")?.disabled).toBe(true);
 
-      await act(async () => pending[0]!(Response.json({
-        resource: { credentialId: "credential-first" },
-        secret: "raw-admin-first-marker",
-      }, { status: 201 })));
+      await act(async () => pending[0]!(issuedCredential("credential-first", "raw-admin-first-marker")));
       expect(container.textContent).toContain("raw-admin-first-marker");
 
       await submitCredential("Third issuance");
       expect(container.textContent).not.toContain("raw-admin-first-marker");
-      await act(async () => pending[1]!(Response.json({
-        resource: { credentialId: "credential-third" },
-        secret: "raw-admin-third-marker",
-      }, { status: 201 })));
+      await act(async () => pending[1]!(issuedCredential("credential-third", "raw-admin-third-marker")));
       expect(container.textContent).toContain("raw-admin-third-marker");
 
       await submitCredential("Failed issuance");
@@ -414,6 +461,13 @@ describe("administration policy and application views", () => {
       }, { status: 503 })));
       expect(container.textContent).not.toContain("Retry");
       expect(container.textContent).not.toMatch(/raw-admin-(?:first|second|third)-marker/u);
+
+      await submitCredential("Authority test issuance");
+      await act(async () => pending[3]!(issuedCredential("credential-authority", "raw-admin-authority-marker")));
+      expect(container.textContent).toContain("raw-admin-authority-marker");
+      await act(async () => renderCredentials({ ...session, capabilities: capabilities("apiCredentialRead", "oauthClientRead") }));
+      expect(container.textContent).not.toContain("raw-admin-authority-marker");
+      expect(container.querySelector('[name="label"]')).toBeNull();
 
       await act(async () => root.render(<AdminApp
         apiBaseUrl="https://example.test/api/reserbase/v1"
@@ -454,11 +508,6 @@ describe("administration policy and application views", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
-    const oldInitialState = {
-      status: "one-time-secret" as const,
-      resource: { credentialId: "credential-initial" },
-      secret: "raw-admin-initial-marker",
-    };
     const session = (
       principalId: string,
       organizationId: string,
@@ -484,7 +533,7 @@ describe("administration policy and application views", () => {
       currentPath="/operations/credentials"
       csrfToken={csrfToken}
       session={session(principalId, organizationId, requestId)}
-      initialState={oldInitialState}
+      initialState={{ status: "ready", data: { credentialId: "credential-initial" } }}
     />);
     const submitCredential = async () => {
       const form = container.querySelector<HTMLFormElement>(
@@ -511,8 +560,10 @@ describe("administration policy and application views", () => {
         "organization-one",
         "request-one",
       ));
-      expect(container.textContent).toContain("raw-admin-initial-marker");
+      expect(container.textContent).toContain("credential-initial");
       expect(pending).toHaveLength(0);
+      const initialForm = container.querySelector<HTMLFormElement>("form")!;
+      initialForm.querySelector<HTMLInputElement>('[name="label"]')!.value = "Prior tenant draft";
 
       await act(async () => renderCredentials(
         "https://two.example/api/reserbase/v1",
@@ -521,7 +572,8 @@ describe("administration policy and application views", () => {
         "organization-two",
         "request-two",
       ));
-      expect(container.textContent).not.toContain("raw-admin-initial-marker");
+      expect(container.textContent).not.toContain("credential-initial");
+      expect(container.querySelector<HTMLInputElement>('[name="label"]')?.value).toBe("");
       expect(pending).toHaveLength(1);
       expect(pending[0]!.request.method).toBe("GET");
       expect(pending[0]!.request.url).toContain("https://two.example/");
@@ -545,10 +597,7 @@ describe("administration policy and application views", () => {
           credentialId: "credential-late-query",
           label: "Late query",
         }]));
-        pending[1]!.resolve(Response.json({
-          resource: { credentialId: "credential-late-submit" },
-          secret: "raw-admin-late-submit-marker",
-        }, { status: 201 }));
+        pending[1]!.resolve(issuedCredential("credential-late-submit", "raw-admin-late-submit-marker"));
         await Promise.resolve();
       });
       expect(container.textContent).not.toContain("credential-late-query");
@@ -690,7 +739,12 @@ describe("administration policy and application views", () => {
         requestId: "request-one",
         capabilities: capabilities("apiCredentialRead"),
       }}
-      initialState={{ status: "loading" }}
+      initialState={{
+        // @ts-expect-error The JS boundary also rejects obsolete issuance initial state.
+        status: "one-time-secret",
+        resource: { credentialId: "credential-one" },
+        secret: "raw-admin-secret-marker",
+      }}
     />);
 
     expect(issued).toContain("raw-admin-secret-marker");
@@ -822,6 +876,47 @@ test("pages through available lists and validates JSON without a request", async
   } finally {
     await act(async () => root.unmount());
     container.remove();
+    vi.unstubAllGlobals();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  }
+});
+
+test("retries an interrupted administration mutation with the same key", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const requests: Request[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (request: Request) => {
+    requests.push(request);
+    if (requests.length === 1) throw new TypeError("Connection closed");
+    return Response.json({ displayName: "Verified Library" });
+  }));
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<AdminApp
+      apiBaseUrl="https://example.test/custom-api"
+      mountPath="/operations"
+      currentPath="/operations/organization"
+      session={{
+        authenticated: true,
+        organizationId: "sample-library",
+        locale: "en",
+        timeZone: "UTC",
+        requestId: "request",
+        capabilities: capabilities("organizationRead", "organizationManage"),
+      }}
+      initialState={{ status: "ready" }}
+    />));
+    const form = container.querySelector("form")!;
+    form.querySelector<HTMLInputElement>('[name="displayName"]')!.value = "Verified Library";
+    await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    const retry = Array.from(container.querySelectorAll("button")).find(({ textContent }) => textContent === "Retry");
+    expect(retry).toBeDefined();
+    await act(async () => retry!.click());
+    expect(container.textContent).toContain("Verified Library");
+    expect(requests[0]?.headers.get("idempotency-key")).toBeTruthy();
+    expect(requests[0]?.headers.get("idempotency-key")).toBe(requests[1]?.headers.get("idempotency-key"));
+  } finally {
+    await act(async () => root.unmount());
     vi.unstubAllGlobals();
     globalThis.IS_REACT_ACT_ENVIRONMENT = false;
   }

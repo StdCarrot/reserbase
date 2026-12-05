@@ -75,6 +75,10 @@ describe("auto-service extension contract", () => {
         path: "/extensions/auto-service/vehicles/{vehicleId}",
         permissionId: "reserbase.extension.auto-service.manage",
       }),
+      expect.objectContaining({
+        path: "/extensions/auto-service/vehicle-summaries/{vehicleId}",
+        permissionId: "reserbase.extension.auto-service.manage",
+      }),
     ]);
     expect(autoServiceExtension.administrationNavigation).toEqual([{
       name: "vehicles",

@@ -1,25 +1,52 @@
 "use client";
 
-import { ReserbaseApiError, createReserbaseClient } from "@reserbase/sdk";
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  createBrowserSessionObserver, customerBrowserFetch, customerRequestHeaders, submitCustomerIntent,
+} from "@reserbase/example-shared/browser-session";
+import { ReserbaseApiError, createReserbaseClient, type CoreOperationId, type OperationInput } from "@reserbase/sdk";
+import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 
 import { academyCatalog } from "./catalog.js";
 
 import { academyMessages } from "./locale.js";
 
-function csrfHeader(): Readonly<Record<string, string>> {
-  const cookie = document.cookie.split("; ").find((entry) => (
-    entry.startsWith("__Host-reserbase.csrf=")
-  ));
-  return cookie === undefined ? {} : { "x-csrf-token": cookie.slice(cookie.indexOf("=") + 1) };
+const API_PATH = "/api/reserbase/v1";
+const RECEIPT_FIELDS = [
+  "bookingId", "bookingSeriesId", "occurrenceId", "waitlistEntryId", "startInstant", "status", "state",
+] as const;
+
+function receipt(value: unknown) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("The enrollment receipt is invalid.");
+  }
+  const data = value as Record<string, unknown>;
+  const fields = Object.fromEntries(RECEIPT_FIELDS.flatMap((name) => (
+    typeof data[name] === "string" ? [[name, data[name]]] : []
+  )));
+  if (Object.keys(fields).length === 0) throw new TypeError("The enrollment receipt is empty.");
+  return JSON.stringify(fields);
 }
 
 export function AcademyBrowserApp({ language }: { readonly language: string }) {
+  const [observer] = useState(() => createBrowserSessionObserver(API_PATH));
+  const { generation, checking } = useSyncExternalStore(observer.subscribe, observer.getSnapshot, observer.getServerSnapshot);
+  const { locale, labels } = academyMessages(language);
+  return <>
+    {checking && <main lang={locale} aria-busy="true"><h1>{labels.title}</h1></main>}
+    {generation !== undefined && <div hidden={checking}>
+      <AcademyEnrollmentView key={generation} language={language} sessionGeneration={generation} />
+    </div>}
+  </>;
+}
+
+function AcademyEnrollmentView({ language, sessionGeneration }: {
+  readonly language: string;
+  readonly sessionGeneration: string;
+}) {
   const { locale, labels } = academyMessages(language);
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
-  const [ready, setReady] = useState(false);
-  useEffect(() => { setReady(true); }, []);
+  const attempts = useRef(new Map<string, string>());
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -32,23 +59,28 @@ export function AcademyBrowserApp({ language }: { readonly language: string }) {
     const date = field("date");
     const quantity = Number(field("quantity"));
     const occurrenceIds = occurrenceId.split(",").map((value) => value.trim());
-    const request = {
-      organizationId: academyCatalog.organizationId,
-      idempotencyKey: crypto.randomUUID(),
-    };
     const client = createReserbaseClient({
-      baseUrl: `${window.location.origin}/api/reserbase/v1`,
-      headers: { ...csrfHeader(), "accept-language": locale },
+      baseUrl: window.location.origin + API_PATH,
+      credentials: "same-origin",
+      headers: { ...customerRequestHeaders(sessionGeneration), "accept-language": locale },
+      fetch: customerBrowserFetch,
     });
+    const send = (operationId: CoreOperationId, input: OperationInput) => (
+      submitCustomerIntent(attempts.current, [operationId, input], async (idempotencyKey) => {
+        const value = await client.invoke(operationId, {
+          ...input, organizationId: academyCatalog.organizationId, idempotencyKey,
+        });
+        return operationId === "occurrence.deactivate" ? labels.closed : receipt(value);
+      })
+    );
     const resources = { participantIds: [], resourceSelections: [] };
     setResult("");
     setBusy(true);
     try {
-      let value: unknown;
+      let value: string;
       switch (operation) {
         case "book":
-          value = await client.bookingCreate({
-            ...request,
+          value = await send("booking.create", {
             body: {
               serviceOfferingId,
               requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId },
@@ -58,8 +90,7 @@ export function AcademyBrowserApp({ language }: { readonly language: string }) {
           });
           break;
         case "series":
-          value = await client.bookingSeriesCreate({
-            ...request,
+          value = await send("bookingSeries.create", {
             body: {
               serviceOfferingId,
               firstLocalDate: date,
@@ -78,13 +109,10 @@ export function AcademyBrowserApp({ language }: { readonly language: string }) {
           });
           break;
         case "close":
-          await client.occurrenceDeactivate({ ...request, path: { occurrenceId } });
-          setResult(labels.closed);
-          return;
+          value = await send("occurrence.deactivate", { path: { occurrenceId } });
           break;
         case "move":
-          value = await client.occurrenceUpdate({
-            ...request,
+          value = await send("occurrence.update", {
             path: { occurrenceId },
             body: {
               serviceOfferingId,
@@ -98,15 +126,13 @@ export function AcademyBrowserApp({ language }: { readonly language: string }) {
           });
           break;
         case "reschedule":
-          value = await client.bookingReschedule({
-            ...request,
+          value = await send("booking.reschedule", {
             path: { bookingId: field("booking") },
             body: { requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId }, resourceSelections: [] },
           });
           break;
         case "join":
-          value = await client.waitlistJoin({
-            ...request,
+          value = await send("waitlist.join", {
             body: {
               target: {
                 kind: "FIXED_OCCURRENCE", occurrenceId, serviceOfferingId,
@@ -119,15 +145,13 @@ export function AcademyBrowserApp({ language }: { readonly language: string }) {
           });
           break;
         case "cancel":
-          value = await client.bookingCancel({
-            ...request,
+          value = await send("booking.cancel", {
             path: { bookingId: field("booking") },
             body: { reason: null },
           });
           break;
         case "edit":
-          value = await client.bookingSeriesEditOccurrence({
-            ...request,
+          value = await send("bookingSeries.editOccurrence", {
             path: { bookingSeriesId },
             body: {
               selectedRecurrenceId: field("recurrence"),
@@ -137,15 +161,13 @@ export function AcademyBrowserApp({ language }: { readonly language: string }) {
           });
           break;
         case "forward":
-          value = await client.bookingSeriesSplitForward({
-            ...request,
+          value = await send("bookingSeries.splitForward", {
             path: { bookingSeriesId },
             body: { selectedRecurrenceId: field("recurrence") },
           });
           break;
         case "whole":
-          value = await client.bookingSeriesEditWhole({
-            ...request,
+          value = await send("bookingSeries.editWhole", {
             path: { bookingSeriesId },
             body: {
               durationMinutes: quantity,
@@ -160,7 +182,7 @@ export function AcademyBrowserApp({ language }: { readonly language: string }) {
         default:
           throw new Error("Unknown Academy action");
       }
-      setResult(JSON.stringify(value));
+      setResult(value);
     } catch (error) {
       setResult(error instanceof ReserbaseApiError ? error.code : "UNEXPECTED_ERROR");
     } finally {
@@ -196,7 +218,7 @@ export function AcademyBrowserApp({ language }: { readonly language: string }) {
         <label>{labels.seriesId} <input name="series" /></label>
         <label>{labels.recurrence} <input name="recurrence" /></label>
         <label>{labels.room} <input name="resource" /></label>
-        <button disabled={busy || !ready} type="submit">{labels.apply}</button>
+        <button disabled={busy} type="submit">{labels.apply}</button>
       </form>
       <output data-result="academy" aria-live="polite">{result}</output>
     </main>

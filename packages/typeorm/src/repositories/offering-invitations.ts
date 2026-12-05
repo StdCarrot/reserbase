@@ -6,6 +6,8 @@ import {
 import { Brackets, type DataSource, type ObjectLiteral, type SelectQueryBuilder } from "typeorm";
 
 import { membershipEntityName } from "../entities/membership.js";
+import { organizationEntityName } from "../entities/organization.js";
+import { principalEntityName } from "../entities/principal.js";
 import {
   offeringInvitationEntityName,
   type OfferingInvitationRecord,
@@ -14,6 +16,7 @@ import {
   serviceOfferingEntityName,
 } from "../entities/service-offering.js";
 import { tenantRecordNotFound } from "./repository-errors.js";
+import { exactIdentityComparison } from "./exact-identity.js";
 import { runInTransaction } from "./transaction.js";
 
 export function applyInviteOnlyOfferingAudience<Row extends ObjectLiteral>(
@@ -23,26 +26,49 @@ export function applyInviteOnlyOfferingAudience<Row extends ObjectLiteral>(
 ) {
   const organizationOffers = `${alias}.visibility <> 'INVITE_ONLY'`;
   if (principalId === null) return query.andWhere(organizationOffers);
+  const exact = (left: string, right: string) => exactIdentityComparison(query.dataSource, left, right);
 
   const audience = query.subQuery()
     .select("1")
     .from(membershipEntityName, "audienceMember")
-    .leftJoin(offeringInvitationEntityName, "invitation",
-      "invitation.organizationId = audienceMember.organizationId"
-      + " AND invitation.membershipId = audienceMember.membershipId"
-      + ` AND invitation.serviceOfferingId = ${alias}.serviceOfferingId`)
-    .where(`audienceMember.organizationId = ${alias}.organizationId`)
-    .andWhere("audienceMember.principalId = :offeringAudiencePrincipalId", {
+    .innerJoin(principalEntityName, "audiencePrincipal", exact("audiencePrincipal.principalId", "audienceMember.principalId"))
+    .leftJoin(offeringInvitationEntityName, "invitation", [
+      exact("invitation.organizationId", "audienceMember.organizationId"),
+      exact("invitation.membershipId", "audienceMember.membershipId"),
+      exact("invitation.serviceOfferingId", `${alias}.serviceOfferingId`),
+    ].join(" AND "))
+    .where(exact("audienceMember.organizationId", `${alias}.organizationId`))
+    .andWhere(exact("audienceMember.principalId", ":offeringAudiencePrincipalId"), {
       offeringAudiencePrincipalId: requireIdentifier(principalId),
     })
     .andWhere("audienceMember.state = 'ACTIVE'")
     .andWhere(new Brackets((condition) => condition
-      .where(`${alias}.ownerPrincipalId = audienceMember.principalId`)
+      .where(exact(`${alias}.ownerPrincipalId`, "audienceMember.principalId"))
       .orWhere("invitation.membershipId IS NOT NULL")));
   return query.andWhere(new Brackets((condition) => condition
     .where(organizationOffers)
     .orWhere(`EXISTS ${audience.getQuery()}`)))
     .setParameters(audience.getParameters());
+}
+
+export function applyActiveOfferingAudience<Row extends ObjectLiteral>(
+  query: SelectQueryBuilder<Row>, alias: string, principalId: string | null,
+) {
+  const activeOrganization = query.subQuery().select("1").from(organizationEntityName, "offeringOrganization")
+    .where(`offeringOrganization.organizationId = ${alias}.organizationId AND offeringOrganization.state = 'ACTIVE'`);
+  query.andWhere(`${alias}.state = 'ACTIVE'`).andWhere(`EXISTS ${activeOrganization.getQuery()}`);
+  if (principalId === null) return query.andWhere(`${alias}.visibility = 'PUBLIC'`);
+  const exact = (left: string, right: string) => exactIdentityComparison(query.dataSource, left, right);
+  const member = query.subQuery().select("1").from(membershipEntityName, "activeAudienceMember")
+    .innerJoin(principalEntityName, "activeAudiencePrincipal", exact("activeAudiencePrincipal.principalId", "activeAudienceMember.principalId"))
+    .where(exact("activeAudienceMember.organizationId", `${alias}.organizationId`))
+    .andWhere("activeAudienceMember.state = 'ACTIVE'")
+    .andWhere(exact("activeAudienceMember.principalId", ":activeAudiencePrincipalId"), {
+      activeAudiencePrincipalId: requireIdentifier(principalId),
+    });
+  query.andWhere(`(${alias}.visibility = 'PUBLIC' OR EXISTS ${member.getQuery()})`)
+    .setParameters(member.getParameters());
+  return applyInviteOnlyOfferingAudience(query, alias, principalId);
 }
 
 export function createTypeOrmOfferingInvitationRepository(dataSource: DataSource) {

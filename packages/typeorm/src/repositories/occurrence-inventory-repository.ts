@@ -58,13 +58,8 @@ import {
   preflightConfiguredResourceAllocations,
   type ConfiguredAllocationPreflight,
 } from "./resource-allocation.js";
+import { requireReservationPersistenceInstants } from "./reservation-persistence-instants.js";
 
-const minimumReservationPersistenceInstant = "1000-01-01T00:00:00.000Z";
-const maximumReservationPersistenceInstant = "9999-12-31T23:59:59.999Z";
-const reservationPersistenceInstantRangeMessage =
-  "Reservation persistence instant must be from "
-  + `${minimumReservationPersistenceInstant} through `
-  + `${maximumReservationPersistenceInstant}.`;
 const capacityBearingBookingStatuses = ["HOLD", "PENDING", "CONFIRMED"];
 
 type Actor = Readonly<{ organizationId: string; principalId: string; requestId: string }>;
@@ -79,19 +74,6 @@ function requireActor(context: TrustedOrganizationContext): Actor {
     principalId: context.principal.principalId,
     requestId: context.requestId,
   });
-}
-
-function requireReservationPersistenceInstants(
-  input: OccurrenceReservationInput,
-) {
-  if (
-    input.startInstant < minimumReservationPersistenceInstant
-    || input.startInstant > maximumReservationPersistenceInstant
-    || input.endInstant < minimumReservationPersistenceInstant
-    || input.endInstant > maximumReservationPersistenceInstant
-  ) {
-    throw new TypeError(reservationPersistenceInstantRangeMessage);
-  }
 }
 
 function runOccurrenceTransaction<T>(
@@ -481,9 +463,6 @@ function requireReleaseOccurrenceLinkage(
   if (
     booking.serviceOfferingId !== occurrence.serviceOfferingId
     || booking.scopeNodeId !== occurrence.scopeNodeId
-    || booking.startAt.getTime() !== occurrence.startAt.getTime()
-    || booking.endAt.getTime() !== occurrence.endAt.getTime()
-    || booking.timeZone !== occurrence.timeZone
   ) {
     throw tenantRecordNotFound();
   }

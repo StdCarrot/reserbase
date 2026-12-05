@@ -758,15 +758,16 @@ describe("CalDAV database behavior matrix", () => {
     }
   }, 120_000);
 
-  // Each live fixture applies the full migration set before exercising the final migration.
   test.each(matrixTargets)("migrates and retains a legacy collection on $name", async (target) => {
     const fixture = await createDatabaseFixture(target.fixtureDialect);
     let dataSource: DataSource | undefined;
     try {
       const configuration = createReserbaseDataSourceConfiguration(target.namespace(fixture));
+      const calendarSyncMigration = configuration.migrations.findIndex(({ name }) => name === "CalendarSyncState0000000000025");
+      if (calendarSyncMigration < 0) throw new Error("Calendar sync migration is missing from the configuration.");
       dataSource = fixture.createDataSource({
         entities: configuration.entities,
-        migrations: configuration.migrations,
+        migrations: configuration.migrations.slice(0, calendarSyncMigration + 1),
         synchronize: false,
       });
       await dataSource.initialize();

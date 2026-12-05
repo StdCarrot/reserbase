@@ -143,6 +143,19 @@ describe("Next.js adapter construction", () => {
 });
 
 describe("root Proxy composition", () => {
+  test("applies the configured host calendar policy to DAV requests", async () => {
+    const next = createNextReserbase({ server: createServerInstance() });
+    const restricted = new Response(null, { status: 403 });
+    const proxy = composeReserbaseProxy(next, undefined, {
+      davPolicy: () => restricted,
+    });
+    const { event, request } = createProxyInvocation(
+      "https://example.test/reserbase/dav",
+      { method: "PROPFIND" },
+    );
+    expect(await proxy(request, event)).toBe(restricted);
+  });
+
   test("is a public Next.js Proxy for every allowed host result", async () => {
     const next = createNextReserbase({ server: createServerInstance() });
     const { event, request } = createProxyInvocation(

@@ -4,14 +4,17 @@ import {
 } from "node:crypto";
 
 import {
+  In,
   IsNull,
+  LessThan,
   MoreThan,
   type DataSource,
   type EntityManager,
   type Repository,
 } from "typeorm";
+import { createPublicCursorQuery, createPublicPage, type PublicCursorQuery } from "@reserbase/core";
 
-import { runDatabaseOperation, runDatabaseTransaction } from "./database-operation.js";
+import { runBoundDatabaseTransaction, runDatabaseOperation, runDatabaseTransaction } from "./database-operation.js";
 import {
   createCredentialProtectionContext,
   credentialDigest,
@@ -50,6 +53,7 @@ const maximumRateLimitKeyCharacters = 255;
 const totpEnrollmentPurpose = "interactive-totp-enrollment";
 const totpSessionProofPurpose = "interactive-totp-session-proof";
 const maximumTotpChallengeLength = 2_048;
+type SessionPurpose = "session" | "session-mfa" | "session-enrollment";
 
 type TotpFactorProof = Readonly<{
   expiresAt: number;
@@ -123,10 +127,17 @@ export interface SecurityAuditSink {
   append(event: SecurityAuditEvent): Promise<void>;
 }
 
+export interface InteractiveSecurityAuditSink {
+  append(event: SecurityAuditEvent, manager: EntityManager, requestId: string): Promise<void>;
+}
+
 export interface CreateDefaultIdentityServiceOptions {
   readonly credentialProtectionKey: Uint8Array;
   readonly dataSource: DataSource;
+  readonly administrativeManager?: EntityManager;
   readonly audit?: SecurityAuditSink;
+  readonly interactiveAudit?: InteractiveSecurityAuditSink;
+  readonly requiresTotp?: (principalId: string, manager: EntityManager) => Promise<boolean>;
 }
 
 function requireIdentifier(value: unknown, name: string) {
@@ -138,6 +149,61 @@ function requireIdentifier(value: unknown, name: string) {
     throw new TypeError(`${name} is invalid.`);
   }
   return value;
+}
+
+function readPageCursor(cursor: string) {
+  const decoded = Buffer.from(cursor, "base64url").toString("utf8");
+  if (Buffer.from(decoded, "utf8").toString("base64url") !== cursor) {
+    throw new TypeError("Identity page cursor is invalid.");
+  }
+  return decoded;
+}
+
+function identityPage<Row, Item>(
+  rows: readonly Row[],
+  limit: number,
+  project: (row: Row) => Item,
+  cursor: (row: Row) => string,
+) {
+  return createPublicPage({
+    items: rows.slice(0, limit).map(project),
+    nextCursor: rows.length > limit
+      ? Buffer.from(cursor(rows[limit - 1]!), "utf8").toString("base64url")
+      : null,
+  });
+}
+
+function userMetadata(row: PrincipalRow) {
+  return Object.freeze({ kind: row.kind, principalId: row.principalId });
+}
+
+function sessionMetadata(row: AuthSessionRow) {
+  return Object.freeze({
+    createdAt: new Date(row.createdAt).toISOString(),
+    expiresAt: new Date(row.expiresAt).toISOString(),
+    organizationId: row.organizationId,
+    permissionVersion: row.permissionVersion,
+    principalId: row.principalId,
+    revokedAt: row.revokedAt === null ? null : new Date(row.revokedAt).toISOString(),
+    sessionId: row.sessionId,
+    source: row.source,
+  });
+}
+
+function sessionPagePosition(cursor: string) {
+  const decoded = readPageCursor(cursor);
+  const createdAt = new Date(decoded.slice(0, 24));
+  if (
+    !Number.isFinite(createdAt.getTime())
+    || createdAt.toISOString() !== decoded.slice(0, 24)
+    || decoded[24] !== ":"
+  ) {
+    throw new TypeError("Session page cursor is invalid.");
+  }
+  return {
+    createdAt,
+    sessionId: requireIdentifier(decoded.slice(25), "Session cursor identifier"),
+  };
 }
 
 function requireRateLimitKey(value: unknown) {
@@ -195,6 +261,10 @@ export function createDefaultIdentityService(
     await options.audit?.append(freezeAuditEvent(event));
   }
 
+  async function auditInteractive(manager: EntityManager, requestId: string, event: SecurityAuditEvent) {
+    await options.interactiveAudit?.append(freezeAuditEvent(event), manager, requestId);
+  }
+
   async function readIdentityPrimary<T>(read: (manager: EntityManager) => Promise<T>) {
     if (options.dataSource.options.type === "better-sqlite3") {
       return runDatabaseOperation(options.dataSource, () => read(options.dataSource.manager));
@@ -227,6 +297,7 @@ export function createDefaultIdentityService(
       source: DefaultSessionSource;
     }>,
     createdAt: Date,
+    purpose: SessionPurpose = "session",
   ): Promise<IssuedSession> {
     if (
       !Number.isSafeInteger(input.expiresInSeconds)
@@ -238,7 +309,7 @@ export function createDefaultIdentityService(
     const expiresAt = new Date(createdAt.getTime() + input.expiresInSeconds * 1_000);
     await manager.getRepository<AuthSessionRow>(authSessionEntityName).insert({
       sessionId,
-      sessionKey: credentialDigest(protection, "session", token),
+      sessionKey: credentialDigest(protection, purpose, token),
       principalId: input.principalId,
       organizationId: input.organizationId ?? null,
       source: input.source,
@@ -434,15 +505,91 @@ export function createDefaultIdentityService(
     };
   }
 
+  async function lookupSession(input: Readonly<{
+    currentPermissionVersion?: number;
+    organizationId?: string;
+    requireRecentInteractiveAuthentication?: boolean;
+    token: string;
+  }>, enrollmentOnly = false): Promise<ResolvedDefaultSession | undefined> {
+    if (typeof input.token !== "string" || input.token.length < 32 || input.token.length > 255) {
+      return undefined;
+    }
+    const currentPermissionVersion = input.currentPermissionVersion === undefined
+      ? undefined
+      : requirePermissionVersion(input.currentPermissionVersion);
+    const organizationId = optionalOrganizationId(input.organizationId);
+    const requireRecent = enrollmentOnly || input.requireRecentInteractiveAuthentication === true;
+    const mfaSessionKey = credentialDigest(protection, "session-mfa", input.token);
+    // Enrollment credentials never enter ordinary session or OAuth resolution.
+    const sessionKey = enrollmentOnly
+      ? credentialDigest(protection, "session-enrollment", input.token)
+      : In([credentialDigest(protection, "session", input.token), mfaSessionKey]);
+    const where = {
+      sessionKey,
+      revokedAt: IsNull(),
+      ...(currentPermissionVersion === undefined ? {} : { permissionVersion: currentPermissionVersion }),
+      ...(organizationId === undefined ? {} : { organizationId }),
+    };
+    return readIdentityPrimary(async (manager) => {
+      const repository = manager.getRepository<AuthSessionRow>(authSessionEntityName);
+      const now = options.dataSource.options.type === "better-sqlite3" ? undefined : await databaseTime(manager);
+      // Read the SQLite clock and row in one query, after any active writer.
+      const row = now === undefined
+        ? await repository.createQueryBuilder("session")
+          .where(where)
+          .andWhere("julianday(session.expiresAt) > julianday('now')")
+          .andWhere(
+            "(:requireRecent = 0 OR julianday(session.createdAt) > julianday('now', :recentWindow))",
+            { requireRecent: Number(requireRecent), recentWindow: `-${recentInteractiveSessionSeconds} seconds` },
+          )
+          .getOne()
+        : await repository.findOneBy({
+          ...where,
+          expiresAt: MoreThan(now),
+          ...(requireRecent ? { createdAt: MoreThan(new Date(
+            now.getTime() - recentInteractiveSessionSeconds * 1_000,
+          )) } : {}),
+        });
+      if (row === null) return undefined;
+      if (!enrollmentOnly && (row.source === "PASSWORD" || row.source === "EXTERNAL")
+        && await options.requiresTotp?.(row.principalId, manager) === true) {
+        if (row.sessionKey !== mfaSessionKey || !await manager.getRepository<PrincipalCredentialRow>(
+          principalCredentialEntityName,
+        ).existsBy({ principalId: row.principalId, kind: "TOTP", status: "ACTIVE", revokedAt: IsNull() })) {
+          return undefined;
+        }
+      }
+      return Object.freeze({
+        expiresAt: new Date(row.expiresAt).toISOString(),
+        ...(row.organizationId === null ? {} : { organizationId: row.organizationId }),
+        permissionVersion: row.permissionVersion,
+        principalId: row.principalId,
+        sessionId: row.sessionId,
+        source: row.source,
+      });
+    });
+  }
+
   const service = {
     async listUsers() {
       const rows = await options.dataSource.getRepository<PrincipalRow>(
         "ReserbasePrincipal",
       ).find({ order: { principalId: "ASC" } });
-      return Object.freeze(rows.map((row) => Object.freeze({
-        kind: row.kind,
-        principalId: row.principalId,
-      })));
+      return Object.freeze(rows.map(userMetadata));
+    },
+
+    async listUserPage(query: PublicCursorQuery) {
+      const { cursor, limit } = createPublicCursorQuery(query);
+      const rows = await options.dataSource.getRepository<PrincipalRow>(
+        "ReserbasePrincipal",
+      ).find({
+        order: { principalId: "ASC" },
+        take: limit + 1,
+        ...(cursor === null ? {} : {
+          where: { principalId: MoreThan(requireIdentifier(readPageCursor(cursor), "User cursor identifier")) },
+        }),
+      });
+      return identityPage(rows, limit, userMetadata, ({ principalId }) => principalId);
     },
 
     async createUser(input: Readonly<{ principalId: string }>) {
@@ -450,7 +597,7 @@ export function createDefaultIdentityService(
         input.principalId,
         "Principal identifier",
       );
-      await runDatabaseOperation(options.dataSource, () => options.dataSource
+      await runBoundDatabaseTransaction(options.dataSource, options.administrativeManager, (manager) => manager
         .getRepository<PrincipalRow>("ReserbasePrincipal")
         .insert({ kind: "principal", principalId }));
       await audit({ action: "auth.user.created", principalId });
@@ -467,6 +614,7 @@ export function createDefaultIdentityService(
     async resetPassword(input: Readonly<{
       password: string;
       principalId: string;
+      requestId?: string;
       interactiveSession?: Readonly<{
         sessionId: string;
         source: "PASSWORD" | "RECOVERY";
@@ -478,6 +626,7 @@ export function createDefaultIdentityService(
       );
       const secretHash = await hashPassword(input.password);
       const credentialId = await runDatabaseTransaction(options.dataSource, async (manager) => {
+        if (!await lockPrincipal(manager, principalId)) throw new TypeError("Principal is unavailable.");
         const repository = manager.getRepository<PrincipalCredentialRow>(
           principalCredentialEntityName,
         );
@@ -527,6 +676,11 @@ export function createDefaultIdentityService(
           );
         }
         await revokePasswordSessions(manager, principalId);
+        if (input.interactiveSession !== undefined) {
+          await auditInteractive(manager, input.requestId ?? randomUUID(), {
+            action: "auth.password.reset", credentialId, principalId,
+          });
+        }
         return credentialId;
       });
       await audit({
@@ -595,6 +749,7 @@ export function createDefaultIdentityService(
       permissionVersion: number;
       principalId: string;
       rateLimitKey: string;
+      requestId?: string;
       verificationCode?: string;
     }>) {
       const principalId = requireIdentifier(input.principalId, "Principal identifier");
@@ -607,6 +762,7 @@ export function createDefaultIdentityService(
       ));
       if (credential?.secretHash == null
         || !await verifyEncodedPassword(credential.secretHash, input.password)) return undefined;
+      const requestId = input.requestId ?? randomUUID();
 
       const result = await runDatabaseTransaction(options.dataSource, async (manager) => {
         if (!await lockPrincipal(manager, principalId)) return undefined;
@@ -619,6 +775,7 @@ export function createDefaultIdentityService(
         });
         const now = await databaseTime(manager);
         const code = input.verificationCode;
+        const enrollmentRequired = factor === null && await options.requiresTotp?.(principalId, manager) === true;
         let recoveryUsed = false;
         if (factor !== null) {
           if (code === undefined) return undefined;
@@ -633,10 +790,12 @@ export function createDefaultIdentityService(
           }
         }
         const session = await storeSession(manager, {
-          expiresInSeconds: input.expiresInSeconds,
+          expiresInSeconds: enrollmentRequired ? recentInteractiveSessionSeconds : input.expiresInSeconds,
           ...(organizationId === undefined ? {} : { organizationId }),
           principalId, permissionVersion, source: "PASSWORD",
-        }, now);
+        }, now, enrollmentRequired ? "session-enrollment" : factor === null ? "session" : "session-mfa");
+        if (recoveryUsed) await auditInteractive(manager, requestId, { action: "auth.recovery.used", principalId });
+        await auditInteractive(manager, requestId, { action: "auth.session.issued", principalId, sessionId: session.sessionId });
         const generation = totpGeneration(factor);
         const factorProof = generation === null ? undefined : sealTotpEnvelope(
           totpSessionProofPurpose, session.sessionId, {
@@ -646,7 +805,11 @@ export function createDefaultIdentityService(
         );
         return {
           recoveryUsed,
-          session: Object.freeze({ ...session, ...(factorProof === undefined ? {} : { factorProof }) }),
+          session: Object.freeze({
+            ...session,
+            ...(enrollmentRequired ? { enrollmentRequired: true as const } : {}),
+            ...(factorProof === undefined ? {} : { factorProof }),
+          }),
         };
       });
       if (result === undefined) return undefined;
@@ -661,6 +824,7 @@ export function createDefaultIdentityService(
       permissionVersion: number;
       principalId: string;
       rateLimitKey: string;
+      requestId?: string;
     }>) {
       const principalId = requireIdentifier(input.principalId, "Principal identifier");
       const organizationId = optionalOrganizationId(input.organizationId);
@@ -668,17 +832,21 @@ export function createDefaultIdentityService(
       requireRateLimitKey(input.rateLimitKey);
       const code = validateRecoveryCode(input.code);
       if (code === undefined) return undefined;
+      const requestId = input.requestId ?? randomUUID();
       const session = await runDatabaseTransaction(options.dataSource, async (manager) => {
         if (!await lockPrincipal(manager, principalId)) return undefined;
         const now = await databaseTime(manager);
         if (!await consumeRecoveryProof(
           manager, principalId, credentialDigest(protection, "recovery-code", code), now,
         )) return undefined;
-        return storeSession(manager, {
+        const session = await storeSession(manager, {
           expiresInSeconds: recentInteractiveSessionSeconds,
           ...(organizationId === undefined ? {} : { organizationId }),
           principalId, permissionVersion, source: "RECOVERY",
         }, now);
+        await auditInteractive(manager, requestId, { action: "auth.recovery.used", principalId });
+        await auditInteractive(manager, requestId, { action: "auth.session.issued", principalId, sessionId: session.sessionId });
+        return session;
       });
       if (session === undefined) return undefined;
       await audit({ action: "auth.recovery.used", principalId });
@@ -692,59 +860,7 @@ export function createDefaultIdentityService(
       requireRecentInteractiveAuthentication?: boolean;
       token: string;
     }>): Promise<ResolvedDefaultSession | undefined> {
-      if (
-        typeof input.token !== "string"
-        || input.token.length < 32
-        || input.token.length > 255
-      ) {
-        return undefined;
-      }
-      const currentPermissionVersion = input.currentPermissionVersion === undefined
-        ? undefined
-        : requirePermissionVersion(input.currentPermissionVersion);
-      const organizationId = optionalOrganizationId(input.organizationId);
-      const requireRecent = input.requireRecentInteractiveAuthentication === true;
-      const where = {
-        sessionKey: credentialDigest(protection, "session", input.token),
-        revokedAt: IsNull(),
-        ...(currentPermissionVersion === undefined
-          ? {}
-          : { permissionVersion: currentPermissionVersion }),
-        ...(organizationId === undefined ? {} : { organizationId }),
-      };
-      // Read the SQLite database clock and row in one query, after any active writer.
-      const row = options.dataSource.options.type === "better-sqlite3"
-        ? await readIdentityPrimary((manager) => manager.getRepository<AuthSessionRow>(authSessionEntityName)
-          .createQueryBuilder("session")
-          .where(where)
-          .andWhere("julianday(session.expiresAt) > julianday('now')")
-          .andWhere(
-            "(:requireRecent = 0 OR julianday(session.createdAt) > julianday('now', :recentWindow))",
-            { requireRecent: Number(requireRecent), recentWindow: `-${recentInteractiveSessionSeconds} seconds` },
-          )
-          .getOne())
-        : await runDatabaseTransaction(options.dataSource, async (manager) => {
-          const now = await databaseTime(manager);
-          const session = await manager.getRepository<AuthSessionRow>(
-            authSessionEntityName,
-          ).findOne({ where });
-          return session !== null && new Date(session.expiresAt).getTime() > now.getTime()
-            && (!requireRecent || now.getTime() - new Date(session.createdAt).getTime()
-              < recentInteractiveSessionSeconds * 1_000)
-            ? session
-            : null;
-        });
-      if (row === null) return undefined;
-      return Object.freeze({
-        expiresAt: new Date(row.expiresAt).toISOString(),
-        ...(row.organizationId === null
-          ? {}
-          : { organizationId: row.organizationId }),
-        permissionVersion: row.permissionVersion,
-        principalId: row.principalId,
-        sessionId: row.sessionId,
-        source: row.source,
-      });
+      return lookupSession(input);
     },
 
     async resolveRecentSession(input: Readonly<{
@@ -753,9 +869,14 @@ export function createDefaultIdentityService(
       return service.resolveSession({ ...input, requireRecentInteractiveAuthentication: true });
     },
 
+    async resolveEnrollmentSession(input: Readonly<{ token: string }>) {
+      const session = await lookupSession(input, true);
+      return session === undefined ? undefined : Object.freeze({ ...session, enrollmentOnly: true as const });
+    },
+
     async revokeSession(input: Readonly<{ sessionId: string }>) {
       const sessionId = requireIdentifier(input.sessionId, "Session identifier");
-      const result = await runDatabaseTransaction(options.dataSource, async (manager) => {
+      const result = await runBoundDatabaseTransaction(options.dataSource, options.administrativeManager, async (manager) => {
         const now = await databaseTime(manager);
         const repository = manager.getRepository<AuthSessionRow>(
           authSessionEntityName,
@@ -780,18 +901,27 @@ export function createDefaultIdentityService(
       const rows = await options.dataSource.getRepository<AuthSessionRow>(
         authSessionEntityName,
       ).find({ order: { createdAt: "DESC", sessionId: "ASC" } });
-      return Object.freeze(rows.map((row) => Object.freeze({
-        createdAt: new Date(row.createdAt).toISOString(),
-        expiresAt: new Date(row.expiresAt).toISOString(),
-        organizationId: row.organizationId,
-        permissionVersion: row.permissionVersion,
-        principalId: row.principalId,
-        revokedAt: row.revokedAt === null
-          ? null
-          : new Date(row.revokedAt).toISOString(),
-        sessionId: row.sessionId,
-        source: row.source,
-      })));
+      return Object.freeze(rows.map(sessionMetadata));
+    },
+
+    async listSessionPage(query: PublicCursorQuery) {
+      const { cursor, limit } = createPublicCursorQuery(query);
+      const position = cursor === null ? undefined : sessionPagePosition(cursor);
+      const rows = await options.dataSource.getRepository<AuthSessionRow>(
+        authSessionEntityName,
+      ).find({
+        order: { createdAt: "DESC", sessionId: "ASC" },
+        take: limit + 1,
+        ...(position === undefined ? {} : {
+          where: [
+            { createdAt: LessThan(position.createdAt) },
+            { createdAt: position.createdAt, sessionId: MoreThan(position.sessionId) },
+          ],
+        }),
+      });
+      return identityPage(rows, limit, sessionMetadata, ({ createdAt, sessionId }) => (
+        `${new Date(createdAt).toISOString()}:${sessionId}`
+      ));
     },
 
     async beginInteractiveTotp(input: Readonly<{
@@ -866,7 +996,9 @@ export function createDefaultIdentityService(
     async confirmInteractiveTotp(input: Readonly<{
       challenge: string;
       code: string;
+      enrollmentOnly?: boolean;
       principalId: string;
+      requestId?: string;
       sessionId: string;
     }>) {
       const principalId = requireIdentifier(input.principalId, "Principal identifier");
@@ -876,6 +1008,7 @@ export function createDefaultIdentityService(
       if (challenge === undefined || challenge.principalId !== principalId) return undefined;
       const secret = Buffer.from(challenge.secret, "base64url");
       const codes = Array.from({ length: 10 }, createRecoveryCode);
+      const requestId = input.requestId ?? randomUUID();
       let result: { credentialId: string; replaced: boolean } | undefined;
       try {
         result = await runDatabaseTransaction(options.dataSource, async (manager) => {
@@ -919,7 +1052,16 @@ export function createDefaultIdentityService(
             if (!consumed) throw new TypeError("Authenticator proof is unavailable.");
           }
           await storeRecoveryCodes(manager, principalId, codes, now);
-          return { credentialId, replaced: current?.status === "ACTIVE" };
+          if (input.enrollmentOnly === true) await revokePasswordSessions(manager, principalId);
+          const replaced = current?.status === "ACTIVE";
+          await auditInteractive(manager, requestId, {
+            action: replaced ? "auth.totp.replaced" : "auth.totp.enrolled", credentialId, principalId,
+          });
+          if (challenge.recoveryHash !== undefined) {
+            await auditInteractive(manager, requestId, { action: "auth.recovery.used", principalId });
+          }
+          await auditInteractive(manager, requestId, { action: "auth.recovery.issued", principalId });
+          return { credentialId, replaced };
         });
       } finally {
         secret.fill(0);
@@ -1101,7 +1243,7 @@ export function createDefaultIdentityService(
         input.principalId,
         "Principal identifier",
       );
-      await runDatabaseTransaction(options.dataSource, async (manager) => {
+      await runBoundDatabaseTransaction(options.dataSource, options.administrativeManager, async (manager) => {
         if (!await lockPrincipal(manager, principalId)) return;
         const now = await databaseTime(manager);
         await manager.getRepository<PrincipalCredentialRow>(

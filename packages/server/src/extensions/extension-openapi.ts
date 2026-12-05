@@ -1,4 +1,5 @@
 import { isProxy } from "node:util/types";
+import { extensionPathSegments, routeTemplatesConflict } from "./extension-route-path.js";
 
 import type {
   ExtensionJson,
@@ -133,6 +134,10 @@ export function composeExtensionOpenApi(
   const permissionSet = new Set(permissions);
   if (permissionSet.size !== permissions.length) collision();
   const operations = operationIds(sourcePaths);
+  const templates = Object.entries(paths).flatMap(([path, item]) => (
+    Object.keys(item).filter((method) => ["get", "post", "put", "patch", "delete"].includes(method))
+      .map((method) => ({ method, segments: extensionPathSegments(path) }))
+  ));
 
   for (const extension of extensions) {
     for (const permission of extension.permissions) {
@@ -149,6 +154,9 @@ export function composeExtensionOpenApi(
         collision();
       }
       const method = route.method.toLowerCase();
+      const template = { method, segments: extensionPathSegments(route.path) };
+      if (templates.some((previous) => routeTemplatesConflict(previous, template))) collision();
+      templates.push(template);
       const pathItem = paths[route.path] ?? {};
       if (Object.hasOwn(pathItem, method)) collision();
       operations.add(route.operationId);

@@ -19,7 +19,7 @@ import {
   tenantIdentity,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runDatabaseOperation, runInTransaction } from "./transaction.js";
+import { repositoryTransactionAccess } from "./transaction.js";
 
 async function findPool(
   manager: EntityManager,
@@ -75,17 +75,16 @@ async function replaceMembers(
 
 export function createResourcePoolRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): ResourcePoolRepository {
+  const access = repositoryTransactionAccess(dataSource, suppliedManager);
   return Object.freeze<ResourcePoolRepository>({
     async findById(context, id) {
       const where = tenantIdentity(context, id, "resourcePoolId") as {
         organizationId: string;
         resourcePoolId: string;
       };
-      return runDatabaseOperation(
-        dataSource,
-        () => findPool(dataSource.manager, where),
-      );
+      return access.read((manager) => findPool(manager, where));
     },
     async insert(context, input: CreateResourcePoolInput) {
       const identity = tenantIdentity(
@@ -103,7 +102,7 @@ export function createResourcePoolRepository(
         state: input.state,
       } as ResourcePool);
       try {
-        return await runInTransaction(dataSource, async (manager) => {
+        return await access.write(async (manager) => {
           await requireTenantRelations(
             manager,
             resourceEntityName,
@@ -132,7 +131,7 @@ export function createResourcePoolRepository(
       );
       const displayName = requireDisplayName(input.displayName);
       try {
-        return await runInTransaction(dataSource, async (manager) => {
+        return await access.write(async (manager) => {
           const existing = await findPool(manager, where);
           if (existing === null) {
             throw tenantRecordNotFound();
@@ -168,7 +167,7 @@ export function createResourcePoolRepository(
         organizationId: string;
         resourcePoolId: string;
       };
-      return runInTransaction(dataSource, async (manager) => {
+      return access.write(async (manager) => {
         const result = await manager.getRepository(resourcePoolEntityName).update(
           where,
           { state: "INACTIVE" },

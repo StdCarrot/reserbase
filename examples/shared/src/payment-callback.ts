@@ -44,7 +44,7 @@ export function createReferencePaymentCallbackPost(
         await resolveRuntime()
       ).callbackIngress.accept({ body, signature });
       return Response.json({
-        eventId: accepted.eventId,
+        eventId: accepted.providerEventId,
         state: accepted.state,
       }, { status: 202 });
     } catch (error) {

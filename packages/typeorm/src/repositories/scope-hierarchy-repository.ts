@@ -30,7 +30,7 @@ import {
   tenantRecordNotFound,
 } from "./repository-errors.js";
 import { scopeFromRow } from "./scope-repository.js";
-import { runDatabaseOperation, runInTransaction } from "./transaction.js";
+import { repositoryTransactionAccess } from "./transaction.js";
 
 function shouldUsePessimisticLock(dataSource: DataSource): boolean {
   return dataSource.options.type !== "better-sqlite3";
@@ -176,16 +176,21 @@ async function managerCanManageScope(
 
 export function createScopeHierarchyRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): ScopeHierarchyRepository {
+  const access = repositoryTransactionAccess(dataSource, suppliedManager);
   const lock = shouldUsePessimisticLock(dataSource);
 
   return Object.freeze<ScopeHierarchyRepository>({
-    async createScope(context, input) {
+    async createScope(context, input, authorize = false) {
       const organizationId = requireTrustedOrganizationId(context);
       const scope = scopeInput(organizationId, input);
       try {
-        return await runInTransaction(dataSource, async (manager) => {
-          await requireOrganizationLock(manager, organizationId, lock);
+        return await access.write(async (manager) => {
+          await requireOrganizationLock(manager, organizationId, lock, authorize);
+          if (authorize && !await managerCanManageScope(manager, context, scope.parentScopeNodeId, "reserbase.scope.manage")) {
+            throw new StableError("AUTHORIZATION_DENIED", "The scope creation is not authorized.");
+          }
           const parent = scope.parentScopeNodeId === null
             ? null
             : await findScope(
@@ -222,7 +227,7 @@ export function createScopeHierarchyRepository(
       const parentScopeNodeId = newParentScopeNodeId === null
         ? null
         : requireIdentifier(newParentScopeNodeId);
-      return runInTransaction(dataSource, async (manager) => {
+      return access.write(async (manager) => {
         await requireOrganizationLock(manager, organizationId, lock, authorize);
         if (authorize && (!await managerCanManageScope(manager, context, movedScopeNodeId, "reserbase.scope.manage")
           || !await managerCanManageScope(manager, context, parentScopeNodeId, "reserbase.scope.manage"))) {
@@ -297,10 +302,7 @@ export function createScopeHierarchyRepository(
     },
 
     async managerCanManageScope(context, scopeNodeId) {
-      return runDatabaseOperation(
-        dataSource,
-        () => managerCanManageScope(dataSource.manager, context, scopeNodeId),
-      );
+      return access.read((manager) => managerCanManageScope(manager, context, scopeNodeId));
     },
   });
 }

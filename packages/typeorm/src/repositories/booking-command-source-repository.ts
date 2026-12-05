@@ -287,6 +287,10 @@ export function createTypeOrmBookingCommandSourceRepository(
           serviceOfferingId: input.serviceOfferingId,
           state: "ACTIVE",
         });
+      if (dataSource.options.type === "postgres" || dataSource.options.type === "mysql") {
+        // Schedule replacement takes an exclusive lock on this owner row.
+        offeringQuery.setLock("pessimistic_read");
+      }
       if (access !== "existing-booking") {
         applyInviteOnlyOfferingAudience(
           offeringQuery,
@@ -295,7 +299,11 @@ export function createTypeOrmBookingCommandSourceRepository(
         );
       }
       const offeringRecord = await offeringQuery.getOne();
-      if (offeringRecord === null) {
+      if (
+        offeringRecord === null
+        || offeringRecord.organizationId !== ownerOrganizationId
+        || offeringRecord.serviceOfferingId !== input.serviceOfferingId
+      ) {
         throw tenantRecordNotFound();
       }
       const offering = offeringFromRecord(offeringRecord);

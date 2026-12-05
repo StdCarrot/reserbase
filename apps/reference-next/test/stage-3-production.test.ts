@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
+import { prepareReferenceDatabase } from "./support/prepare-reference-database.js";
 
 import {
   startOwnedProcess,
@@ -165,6 +166,8 @@ test("serves the localized Stage 3 administration surface in production", async 
   const port = await availablePort();
   const origin = `http://127.0.0.1:${port}`;
   const probeToken = randomBytes(32).toString("base64url");
+  const databasePath = join(temporaryDirectory, "reference.sqlite");
+  await prepareReferenceDatabase(databasePath);
   const child = await startOwnedProcess({
     args: ["start", "--hostname", "127.0.0.1", "--port", String(port)],
     command: "pnpm",
@@ -172,7 +175,8 @@ test("serves the localized Stage 3 administration surface in production", async 
     environment: {
       ...process.env,
       NEXT_TELEMETRY_DISABLED: "1",
-      RESERBASE_DATABASE_PATH: join(temporaryDirectory, "reference.sqlite"),
+      RESERBASE_DATABASE_PATH: databasePath,
+      RESERBASE_CREDENTIAL_PROTECTION_KEY: randomBytes(32).toString("base64url"),
       RESERBASE_OPERATIONAL_PROBE_TOKEN: probeToken,
     },
     listenerPaths: [origin],

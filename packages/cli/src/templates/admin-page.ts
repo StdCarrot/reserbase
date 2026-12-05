@@ -36,7 +36,7 @@ export default async function ReserbaseAdministration({ params }: {
     session={session}
     csrfHeaderName={csrfHeaderName}
     {...(csrfToken === undefined ? {} : { csrfToken })}
-    availableOperations={Object.keys(instance.server.operations ?? {})}
+    availableOperations={instance.server.administrationOperationIds}
   />;
 }
 `;

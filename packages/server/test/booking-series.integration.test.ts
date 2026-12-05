@@ -560,7 +560,7 @@ async function createFixture(variant?: WaitlistVariant) {
     principalId: "customer",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
-    permissionIds: [],
+    permissionIds: ["reserbase.booking.create"],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(activeContext, {
@@ -568,7 +568,7 @@ async function createFixture(variant?: WaitlistVariant) {
     principalId: "participant",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
-    permissionIds: [],
+    permissionIds: ["reserbase.booking.create"],
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(activeContext, {
@@ -600,7 +600,7 @@ async function createFixture(variant?: WaitlistVariant) {
     principalId: "outsider",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
-    permissionIds: [],
+    permissionIds: ["reserbase.booking.create"],
     state: "ACTIVE",
   });
   await tenancy.services.insert(activeContext, {
@@ -959,6 +959,26 @@ describe("atomic booking series persistence", () => {
       },
     });
   }, 30_000);
+
+  test("requires the expected publication interval for a fixed series replacement", async () => {
+    const { dataSource, activeContext } = await createFixture();
+    const service = serviceFactory()({ dataSource });
+    const plan = createPlan("series-expected-interval", 2);
+    await service.create(activeContext, createInput(plan, ["occurrence-1", "occurrence-2"]) as never);
+    await expect(service.editOccurrencePublic(activeContext, {
+      bookingSeriesId: plan.bookingSeriesId,
+      selectedRecurrenceId: plan.occurrences[0]!.recurrenceId,
+      replacement: {
+        kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-1",
+        expectedInterval: {
+          startInstant: "2026-07-20T09:00:00.000Z", endInstant: "2026-07-20T10:00:00.000Z",
+        },
+      },
+      resourceSelections: [],
+      idempotencyKey: "series-expected-interval-edit",
+    })).rejects.toMatchObject({ code: "OCCURRENCE_INTERVAL_CONFLICT" });
+    await expect(dataSource.getRepository("ReserbaseBookingOccurrenceOverride").count()).resolves.toBe(0);
+  });
 
   test("derives a public fixed-occurrence series from verified occurrences", async () => {
     const fixture = await createFixture();

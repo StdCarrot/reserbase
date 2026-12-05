@@ -1,8 +1,11 @@
 "use client";
 
 import { createAdminTranslator } from "@reserbase/admin";
+import {
+  createBrowserSessionObserver, customerBrowserFetch, customerRequestHeaders, submitCustomerIntent,
+} from "@reserbase/example-shared/browser-session";
 import { ReserbaseApiError, createReserbaseClient } from "@reserbase/sdk";
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 
 import {
   eligibleStylistId, offeringId, organizationId, requirementId, salonDate, type SalonMode,
@@ -10,7 +13,8 @@ import {
 
 type CustomerMode = SalonMode;
 type BookingReceipt = Readonly<{ bookingId: string; status: string }>;
-type BookingState = BookingReceipt & { allocations?: readonly { targetId: string }[] };
+type BookingState = BookingReceipt & { assignedResourceIds?: readonly string[]; canConfirmHold?: boolean };
+const API_PATH = "/api/reserbase/v1";
 
 function bookingReceipt(value: unknown): BookingReceipt {
   if (typeof value !== "object" || value === null
@@ -21,14 +25,12 @@ function bookingReceipt(value: unknown): BookingReceipt {
   return { bookingId: value.bookingId, status: value.status };
 }
 
-function client() {
-  const csrf = document.cookie
-    .split("; ")
-    .find((cookie) => cookie.startsWith("__Host-reserbase.csrf="))
-    ?.split("=")[1];
+function client(sessionGeneration: string) {
   return createReserbaseClient({
-    baseUrl: `${window.location.origin}/api/reserbase/v1`,
-    ...(csrf === undefined ? {} : { headers: { "x-csrf-token": csrf } }),
+    baseUrl: `${window.location.origin}${API_PATH}`,
+    credentials: "same-origin",
+    headers: customerRequestHeaders(sessionGeneration),
+    fetch: customerBrowserFetch,
   });
 }
 
@@ -36,9 +38,21 @@ function selection(mode: CustomerMode) {
   return [{ requirementId: requirementId(mode), targetKind: "RESOURCE", targetId: eligibleStylistId }];
 }
 
-export function SalonBrowserApp({
-  organizationDefaultLocale,
-}: Readonly<{ organizationDefaultLocale?: string }>) {
+export function SalonBrowserApp(props: Readonly<{ organizationDefaultLocale?: string }>) {
+  const [observer] = useState(() => createBrowserSessionObserver(API_PATH));
+  const { generation, checking } = useSyncExternalStore(observer.subscribe, observer.getSnapshot, observer.getServerSnapshot);
+  return <>
+    {checking && <main aria-busy="true"><h1>Salon reservation host</h1><p role="status">Checking session</p></main>}
+    {generation !== undefined && <div hidden={checking}>
+      <SalonBookingView key={generation} sessionGeneration={generation} {...props} />
+    </div>}
+  </>;
+}
+
+function SalonBookingView({ organizationDefaultLocale, sessionGeneration }: Readonly<{
+  organizationDefaultLocale?: string;
+  sessionGeneration: string;
+}>) {
   const [mode, setMode] = useState<CustomerMode>("selected");
   const [localDate, setLocalDate] = useState(salonDate);
   const availabilityGeneration = useRef(0);
@@ -74,7 +88,7 @@ export function SalonBrowserApp({
 
   async function readAvailability() {
     const generation = availabilityGeneration.current;
-    const result = await client().availabilityRead({
+    const result = await client(sessionGeneration).availabilityRead({
       organizationId,
       query: {
         serviceOfferingId: offeringId(mode),
@@ -93,12 +107,26 @@ export function SalonBrowserApp({
   async function readBooking(bookingId: string, committed = false) {
     const generation = ++bookingReadGeneration.current;
     try {
-      const state = await client().bookingRead({
+      const state = await client(sessionGeneration).bookingRead({
         organizationId,
         path: { bookingId },
-      }) as unknown as BookingState;
+      });
+      const receipt = bookingReceipt(state);
+      if (typeof state !== "object" || state === null || !("allocations" in state) || !Array.isArray(state.allocations)) {
+        throw new TypeError("The booking assignments are invalid.");
+      }
+      const assignedResourceIds = state.allocations.map((allocation: unknown) => {
+        if (typeof allocation !== "object" || allocation === null
+          || !("targetId" in allocation) || typeof allocation.targetId !== "string") {
+          throw new TypeError("The booking assignment is invalid.");
+        }
+        return allocation.targetId;
+      });
       if (generation !== bookingReadGeneration.current) return;
-      setBooking(state);
+      const canConfirmHold = receipt.status === "HOLD"
+        && "serviceOfferingId" in state && state.serviceOfferingId === offeringId("hold")
+        && "unmetRequirements" in state && Array.isArray(state.unmetRequirements) && state.unmetRequirements.length === 0;
+      setBooking({ ...receipt, assignedResourceIds, canConfirmHold });
       setDetailsUnavailable(false);
     } catch (error) {
       if (generation !== bookingReadGeneration.current) return;
@@ -108,27 +136,26 @@ export function SalonBrowserApp({
   }
 
   async function book() {
-    const intent = JSON.stringify([mode, start]);
-    const idempotencyKey = bookingAttempts.current.get(intent) ?? crypto.randomUUID();
-    bookingAttempts.current.set(intent, idempotencyKey);
-    const result = bookingReceipt(await client().bookingCreate({
-      organizationId,
-      idempotencyKey,
-      body: {
-        serviceOfferingId: offeringId(mode),
-        requestedTime: {
-          kind: "ON_DEMAND",
-          startInstant: start,
-          endInstant: new Date(Date.parse(start) + 60 * 60 * 1_000).toISOString(),
-          timeZone: "UTC",
+    const result = await submitCustomerIntent(bookingAttempts.current, ["book", mode, start], async (idempotencyKey) => (
+      bookingReceipt(await client(sessionGeneration).bookingCreate({
+        organizationId,
+        idempotencyKey,
+        body: {
+          serviceOfferingId: offeringId(mode),
+          requestedTime: {
+            kind: "ON_DEMAND",
+            startInstant: start,
+            endInstant: new Date(Date.parse(start) + 60 * 60 * 1_000).toISOString(),
+            timeZone: "UTC",
+          },
+          participantIds: [],
+          partySize: 1,
+          resourceSelections: mode === "selected" ? selection(mode) : [],
         },
-        participantIds: [],
-        partySize: 1,
-        resourceSelections: mode === "selected" ? selection(mode) : [],
-      },
-    }));
-    bookingAttempts.current.delete(intent);
+      }))
+    ));
     setBooking(result);
+    setLookupId("");
     setManagementStatus("");
     setPaymentIntentId("");
     setDetailsUnavailable(false);
@@ -136,30 +163,48 @@ export function SalonBrowserApp({
   }
 
   async function manage(action: "approve" | "assign") {
-    if (booking === null) return;
-    const api = client();
+    const bookingId = lookupId || booking?.bookingId;
+    if (!bookingId) return;
+    const api = client(sessionGeneration);
     const parameters = {
       organizationId,
-      idempotencyKey: crypto.randomUUID(),
-      path: { bookingId: booking.bookingId },
+      path: { bookingId },
       body: {
         requirementId: action === "approve" ? "approval" : requirementId("manual"),
         resourceSelections: selection(mode),
       },
     };
-    const result = (action === "approve"
-      ? await api.bookingApprove(parameters)
-      : await api.bookingAssign(parameters)) as { status: string };
+    const result = await submitCustomerIntent(bookingAttempts.current, [action, parameters], async (idempotencyKey) => (
+      bookingReceipt(await (action === "approve"
+        ? api.bookingApprove({ ...parameters, idempotencyKey })
+        : api.bookingAssign({ ...parameters, idempotencyKey })))
+    ));
     setManagementStatus(result.status);
+  }
+
+  async function confirmHold() {
+    if (booking === null || booking.canConfirmHold !== true) return;
+    const input = { organizationId, path: { bookingId: booking.bookingId } };
+    const result = await submitCustomerIntent(bookingAttempts.current, ["confirm-hold", input], async (idempotencyKey) => (
+      bookingReceipt(await client(sessionGeneration).bookingConfirmHold({ ...input, idempotencyKey }))
+    ));
+    setBooking({ ...booking, ...result, canConfirmHold: false });
   }
 
   async function startPayment() {
     if (booking === null) return;
-    const result = await client().paymentIntentCreate({
+    const intent = {
       organizationId,
       path: { bookingId: booking.bookingId },
-      idempotencyKey: crypto.randomUUID(),
-    }) as { paymentIntentId: string };
+    };
+    const result = await submitCustomerIntent(bookingAttempts.current, ["payment", intent], async (idempotencyKey) => {
+      const payment = await client(sessionGeneration).paymentIntentCreate({ ...intent, idempotencyKey });
+      if (typeof payment !== "object" || payment === null
+        || !("paymentIntentId" in payment) || typeof payment.paymentIntentId !== "string") {
+        throw new TypeError("The payment receipt is invalid.");
+      }
+      return { paymentIntentId: payment.paymentIntentId };
+    });
     setPaymentIntentId(result.paymentIntentId);
   }
 
@@ -197,6 +242,7 @@ export function SalonBrowserApp({
               setStarts([]);
               setStart("");
               setBooking(null);
+              setLookupId("");
               setManagementStatus("");
               setPaymentIntentId("");
             }}>
@@ -205,6 +251,7 @@ export function SalonBrowserApp({
               <option value="deferred">Request approval</option>
               <option value="manual">Request manual assignment</option>
               <option value="payment">Paid appointment</option>
+              <option value="hold">Hold an appointment</option>
             </select>
           </label>
           <label>
@@ -245,38 +292,41 @@ export function SalonBrowserApp({
           <button data-action="lookup" disabled={busy || lookupId === ""} type="submit">
             Find booking
           </button>
+          {mode === "deferred" && (lookupId !== "" || booking !== null) && (
+            <button data-action="approve" disabled={busy} type="button" onClick={() => void run(() => manage("approve"))}>
+              Approve appointment
+            </button>
+          )}
+          {mode === "manual" && (lookupId !== "" || booking !== null) && (
+            <button data-action="assign" disabled={busy} type="button" onClick={() => void run(() => manage("assign"))}>
+              Assign stylist
+            </button>
+          )}
         </form>
+        {managementStatus !== "" && <p role="status">Booking action recorded: {managementStatus}</p>}
       </section>
       {booking === null ? null : (
         <section aria-label="Committed booking">
           <h2>Booking</h2>
           <p>{booking.bookingId}</p>
           <p data-result="booking" data-booking-id={booking.bookingId}>
-            {booking.status}{booking.allocations === undefined
+            {booking.status}{booking.assignedResourceIds === undefined
               ? ""
-              : ` · ${booking.allocations.map(({ targetId }) => targetId).join(", ") || "Unassigned"}`}
+              : ` · ${booking.assignedResourceIds.join(", ") || "Unassigned"}`}
           </p>
-          {booking.allocations === undefined && (
+          {booking.assignedResourceIds === undefined && (
             <p role="status">{detailsUnavailable ? "Booking saved. Details could not be loaded." : "Loading booking details"}</p>
-          )}
-          {managementStatus === "" ? null : (
-            <p role="status">Booking action recorded: {managementStatus}</p>
           )}
           <button data-action="refresh" disabled={busy} type="button"
             onClick={() => void run(() => readBooking(booking.bookingId))}
           >
             Refresh booking
           </button>
-          {mode === "deferred" ? (
-            <button data-action="approve" disabled={busy} type="button" onClick={() => void run(() => manage("approve"))}>
-              Approve appointment
+          {booking.canConfirmHold === true && (
+            <button data-action="confirm-hold" disabled={busy} type="button" onClick={() => void run(confirmHold)}>
+              Confirm hold
             </button>
-          ) : null}
-          {mode === "manual" ? (
-            <button data-action="assign" disabled={busy} type="button" onClick={() => void run(() => manage("assign"))}>
-              Assign stylist
-            </button>
-          ) : null}
+          )}
           {mode === "payment" && paymentIntentId === "" ? (
             <button data-action="pay" disabled={busy} type="button" onClick={() => void run(startPayment)}>
               Start payment

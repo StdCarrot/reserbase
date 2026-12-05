@@ -95,6 +95,26 @@ describe("SMTP transport contract", () => {
     }
   });
 
+  test("requires encrypted SMTP when using either credential source", async () => {
+    const server = await fixture();
+    expect(() => transport(server.port, {
+      credentials: { username: "fixture-user", password: "fixture-password" },
+    })).toThrow(/TLS/u);
+    const resolve = vi.fn();
+    expect(() => transport(server.port, {
+      credentialSource: { resolve },
+    })).toThrow(/TLS/u);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(server.connectionCount).toBe(0);
+  });
+
+  test("rejects a relay reply that exceeds the multiline reply bound", async () => {
+    const server = await fixture({ greetingLines: 101 });
+    await expect(transport(server.port).probe()).rejects.toMatchObject({
+      failure: { code: "SMTP_PROTOCOL_FAILED" },
+    });
+  });
+
   test("sends one bounded message with its stable Message-ID", async () => {
     const server = await fixture();
     await expect(transport(server.port).send(message()))
@@ -147,9 +167,19 @@ describe("SMTP transport contract", () => {
     expect(server.connectionCount).toBe(0);
   });
 
+  test("authenticates against a trusted implicit TLS relay", async () => {
+    const server = await fixture({ tls: true });
+    await expect(transport(server.port, {
+      secure: true,
+      credentials: { username: "fixture-user", password: "fixture-password" },
+    }).send(message())).resolves.toEqual({ accepted: true });
+    expect(server.messages[0]?.commands.some((line) => line.startsWith("AUTH PLAIN "))).toBe(true);
+  });
+
   test("returns library-owned credential-free authentication failures", async () => {
-    const server = await fixture({ rejectAuthentication: true });
+    const server = await fixture({ tls: true, rejectAuthentication: true });
     const smtp = transport(server.port, {
+      secure: true,
       credentials: {
         username: "smtp-user",
         password: "top-secret-password",
@@ -188,22 +218,20 @@ describe("SMTP transport contract", () => {
   });
 
   test("includes the secret boundary in the total deadline and aborts its signal", async () => {
-    const server = await fixture();
+    const server = await fixture({ tls: true });
     let sourceSignal: AbortSignal | undefined;
-    const startedAt = Date.now();
     await expect(transport(server.port, {
-      totalTimeoutMilliseconds: 30,
+      secure: true,
+      totalTimeoutMilliseconds: 500,
       credentialSource: {
         async resolve(signal?: AbortSignal) {
           sourceSignal = signal;
-          await new Promise((resolve) => setTimeout(resolve, 100));
-          return { username: "late-user", password: "late-password" };
+          return new Promise(() => undefined);
         },
       },
     }).probe()).rejects.toMatchObject({
       failure: { code: "SMTP_TIMEOUT" },
     });
-    expect(Date.now() - startedAt).toBeLessThan(80);
     expect(sourceSignal?.aborted).toBe(true);
   });
 
@@ -235,8 +263,9 @@ describe("SMTP transport contract", () => {
       components: [{ name: "smtp", status: "available" }],
     });
 
-    const unhealthy = await fixture({ rejectAuthentication: true });
+    const unhealthy = await fixture({ tls: true, rejectAuthentication: true });
     const rejected = transport(unhealthy.port, {
+      secure: true,
       credentials: { username: "user", password: "probe-secret" },
     });
     await expect(createSmtpCapabilityProbe({

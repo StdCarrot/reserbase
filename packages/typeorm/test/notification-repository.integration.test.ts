@@ -1,5 +1,6 @@
 import {
   createNotificationSafeFailureMetadata,
+  createOutboxFailureMetadata,
   type NotificationDeliveryPlanInput,
 } from "@reserbase/core";
 import { DataSource } from "typeorm";
@@ -8,6 +9,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
+  createTypeOrmMaintenanceJobRepository,
   createTypeOrmNotificationRepository,
   createTypeOrmOutboxRepository,
   createTypeOrmTenancyRepositories,
@@ -149,6 +151,81 @@ describe("notification repository", () => {
       eventType: "booking.created",
       locale: "ko",
     })).resolves.toBeNull();
+  });
+
+  test("redacts old terminal SMTP records while retaining stable delivery outcomes", async () => {
+    const { dataSource } = await fixture();
+    const repository = createTypeOrmNotificationRepository(dataSource);
+    const delivered = delivery("recipient-a");
+    const retryable = delivery("recipient-b");
+    const identity = { organizationId: "organization-a", eventId: "event-1" };
+    await repository.preparePlan({ ...identity, deliveries: [delivered, retryable] });
+    await repository.beginAttempt(delivered);
+    await repository.markDelivered(delivered);
+    await dataSource.getRepository("ReserbaseNotificationDelivery").update(
+      { eventId: identity.eventId },
+      { updatedAt: new Date("2000-01-01T00:00:00.000Z") },
+    );
+    const maintenance = createTypeOrmMaintenanceJobRepository(dataSource, {
+      actorPrincipalId: "maintenance-service",
+    });
+    const run = () => maintenance.deleteAuditAndIdempotencyRecords({
+      batchSize: 20, auditRetentionSeconds: 86_400, idempotencyRetentionSeconds: 86_400,
+    });
+    await expect(run()).resolves.toMatchObject({ affected: 1 });
+    await expect(run()).resolves.toMatchObject({ affected: 0 });
+    const frozen = await repository.findPreparedPlan(identity);
+    expect(frozen).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        deliveryId: delivered.deliveryId,
+        messageId: delivered.messageId,
+        state: "DELIVERED",
+        attemptCount: 1,
+        address: "",
+        rendered: { subject: "", text: "", html: null },
+      }),
+      expect.objectContaining({
+        stableRecipientId: retryable.stableRecipientId,
+        address: retryable.address,
+        rendered: retryable.rendered,
+      }),
+    ]));
+    expect(JSON.stringify(frozen)).not.toContain("recipient-a");
+  });
+
+  test("starts the dead-letter redaction window at the terminal outbox attempt", async () => {
+    const { dataSource } = await fixture();
+    const repository = createTypeOrmNotificationRepository(dataSource);
+    const entry = delivery("recipient-a");
+    const identity = { organizationId: "organization-a", eventId: "event-1" };
+    await repository.preparePlan({ ...identity, deliveries: [entry] });
+    const outbox = createTypeOrmOutboxRepository(dataSource);
+    const [claim] = await outbox.claim({
+      batchSize: 1, jobId: "delivery.booking-domain-event", attemptLimit: 3,
+      leaseDurationSeconds: 10, leaseOwner: "redaction-fixture-worker",
+    });
+    await outbox.retry({
+      eventId: claim!.eventId, leaseOwner: claim!.leaseOwner, leaseToken: claim!.leaseToken,
+      retryDelaySeconds: 0, failure: createOutboxFailureMetadata("CLASSIFIED_PERMANENT_JOB_ERROR"),
+    });
+    const old = new Date("2000-01-01T00:00:00.000Z");
+    await dataSource.getRepository("ReserbaseNotificationDelivery").update(
+      { eventId: identity.eventId }, { updatedAt: old },
+    );
+    const maintenance = createTypeOrmMaintenanceJobRepository(dataSource, {
+      actorPrincipalId: "maintenance-service",
+    });
+    const run = () => maintenance.deleteAuditAndIdempotencyRecords({
+      batchSize: 20, auditRetentionSeconds: 86_400, idempotencyRetentionSeconds: 86_400,
+    });
+    await expect(run()).resolves.toMatchObject({ affected: 0 });
+    await dataSource.getRepository("ReserbaseOutboxAttempt").update(
+      { eventId: identity.eventId }, { completedAt: old },
+    );
+    await expect(run()).resolves.toMatchObject({ affected: 1 });
+    await expect(repository.beginAttempt(entry)).resolves.toMatchObject({
+      redactedAt: expect.any(String), attemptCount: 0, address: "", messageId: entry.messageId,
+    });
   });
 
   test("prepares the complete plan atomically and freezes retries", async () => {

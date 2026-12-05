@@ -506,6 +506,7 @@ test("the booking host advertises only its enabled REST methods", async () => {
   });
   expect(Object.keys(host.openApiDocument.paths as object)).toHaveLength(3);
   expect(host.openApiDocument.paths).not.toHaveProperty(["/bookings", "get"]);
+  expect(host.openApiDocument.paths).not.toHaveProperty(["/bookings/{bookingId}/confirm-hold"]);
   expect(host.openApiDocument).toHaveProperty(
     ["components", "securitySchemes", "bearerAuth"],
     { type: "http", scheme: "bearer" },
@@ -518,4 +519,66 @@ test("the booking host advertises only its enabled REST methods", async () => {
   expect(options.headers.get("allow")).toBe("POST, OPTIONS");
   expect((await host.handle(new Request(api + "/bookings"))).status).toBe(405);
   expect((await host.handle(new Request(api + "/bookings/booking-id"))).status).toBe(404);
+  expect((await host.handle(new Request(api + "/bookings/booking-id/confirm-hold", { method: "POST" }))).status).toBe(404);
+  const outside = await host.handle(new Request("https://host.example/other", {
+    method: "HEAD",
+    headers: { "x-request-id": "host-head" },
+  }));
+  expect(outside.status).toBe(404);
+  expect(outside.headers.get("cache-control")).toBe("no-store");
+  expect(outside.headers.get("x-request-id")).toBe("host-head");
+  expect(await outside.text()).toBe("");
+});
+
+test("the booking host can opt into the ordinary hold confirmation route", async () => {
+  const dataSource = new DataSource({
+    type: "better-sqlite3", database: ":memory:",
+    ...createReserbaseDataSourceConfiguration(createDatabaseNamespace({ dialect: "sqlite", tablePrefix: "host_confirmation_" })),
+  });
+  await dataSource.initialize();
+  try {
+    await dataSource.runMigrations();
+    await seedBookingInventory(dataSource);
+    await createTypeOrmTenancyRepositories(dataSource).policyAssignments.put(
+      requireOrganizationContext({ ...environment, ...identity }), {
+        owner: { organizationId, kind: "OFFERING", ownerId: "offering" },
+        policyKey: "holdMinutes", value: { state: "VALUE", value: 10 },
+      },
+    );
+    const host = createReserbaseBookingHost({
+      dataSource, enableHoldConfirmation: true,
+      async resolveRequestContext() { return { ...environment, ...identity }; },
+    });
+    expect(host.openApiDocument.paths).toHaveProperty([
+      "/bookings/{bookingId}/confirm-hold", "post", "operationId",
+    ], "booking.confirmHold");
+    const start = await readDatabaseTime(dataSource.manager);
+    start.setUTCDate(start.getUTCDate() + 7);
+    const date = start.toISOString().slice(0, 10);
+    const api = "https://host.example" + host.publicMountPaths.apiPath;
+    const created = await host.handle(new Request(api + "/bookings", {
+      method: "POST", headers: { "content-type": "application/json", "idempotency-key": "create-host-hold" },
+      body: JSON.stringify({
+        serviceOfferingId: "offering", requestedTime: {
+          kind: "ON_DEMAND", startInstant: `${date}T09:00:00.000Z`, endInstant: `${date}T10:00:00.000Z`, timeZone: "UTC",
+        },
+        partySize: 1, participantIds: [], resourceSelections: [],
+      }),
+    }));
+    expect(created.status).toBe(201);
+    const held = await created.json() as { bookingId: string };
+    expect(held).toMatchObject({ status: "HOLD" });
+    const path = `${api}/bookings/${held.bookingId}/confirm-hold`;
+    const confirm = (key?: string) => host.handle(new Request(path, {
+      method: "POST", headers: key === undefined ? {} : { "idempotency-key": key },
+    }));
+    expect((await confirm()).status).toBe(400);
+    const confirmed = await confirm("confirm-host-hold");
+    expect(confirmed.status).toBe(200);
+    const result = await confirmed.json();
+    expect(result).toMatchObject({ bookingId: held.bookingId, status: "CONFIRMED" });
+    await expect((await confirm("confirm-host-hold")).json()).resolves.toEqual(result);
+  } finally {
+    await dataSource.destroy();
+  }
 });

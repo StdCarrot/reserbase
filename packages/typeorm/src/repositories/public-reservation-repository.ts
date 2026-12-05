@@ -1,4 +1,4 @@
-import { applyInviteOnlyOfferingAudience } from "./offering-invitations.js";
+import { applyActiveOfferingAudience, applyInviteOnlyOfferingAudience } from "./offering-invitations.js";
 import {
   calculateScheduleAvailability,
   createBooking,
@@ -8,7 +8,6 @@ import {
   createOnDemandWaitlistTarget,
   createPublicCursorQuery,
   createPublicPage,
-  createSchedule,
   createWaitlistEntry,
   createWeeklyBookingSeriesPlan,
   requireCreatedOperationScope,
@@ -25,11 +24,10 @@ import {
   type PublicPage,
   type PublicScheduleAvailabilityRepository,
   type PublicWaitlistQueryRepository,
-  type Schedule,
   type ScheduleOwnerReference,
   type WaitlistEntry,
 } from "@reserbase/core";
-import type { DataSource, EntityManager } from "typeorm";
+import { In, type DataSource, type EntityManager, type SelectQueryBuilder } from "typeorm";
 
 import {
   bookingAllocationEntityName,
@@ -48,14 +46,6 @@ import { resourceScopeAssignmentEntityName } from "../entities/resource-scope-as
 import { scopeAncestryEntityName } from "../entities/scope-ancestry.js";
 import { occurrenceEntityName, type OccurrenceRecord } from "../entities/occurrence.js";
 import {
-  scheduleExceptionEntityName,
-  type ScheduleExceptionRecord,
-} from "../entities/schedule-exception.js";
-import {
-  scheduleRuleEntityName,
-  type ScheduleRuleRecord,
-} from "../entities/schedule-rule.js";
-import {
   serviceOfferingEntityName,
   type ServiceOfferingRecord,
 } from "../entities/service-offering.js";
@@ -66,11 +56,14 @@ import {
 import { readDatabaseTime } from "./database-time.js";
 import { readFixedOccurrenceAvailability } from "./fixed-occurrence-availability.js";
 import { filterConfiguredAvailability } from "./resource-allocation.js";
+import { findSchedule, runScheduleReadInTransaction } from "./schedule-repository.js";
 import {
   normalizeForeignKeyFailure,
   tenantRecordNotFound,
 } from "./repository-errors.js";
-import { runDatabaseOperation, runInTransaction } from "./transaction.js";
+import { requireActiveTransactionManager, runDatabaseOperation, runInventoryInTransaction, runInTransaction } from "./transaction.js";
+import { requireScopedOperationPermission } from "./live-operation-authority.js";
+import { jsonArrayIncludes, withinManagerSubtree } from "./public-query-access.js";
 
 export type TypeOrmPublicReservationRepositories = Readonly<{
   schedules: PublicScheduleAvailabilityRepository;
@@ -136,58 +129,6 @@ function page<T>(
       ? cursorFor(identifier(items.at(-1) as T))
       : null,
   });
-}
-
-function scheduleFromRecords(
-  record: ScheduleRuleRecord,
-  exceptions: readonly ScheduleExceptionRecord[],
-): Schedule {
-  return createSchedule({
-    timeZone: record.timeZone,
-    rules: parseArray(record.rules, "Stored schedule rules") as never,
-    exceptions: exceptions.map((exception) => ({
-      localDate: exception.localDate,
-      intervals: parseArray(
-        exception.intervals,
-        "Stored schedule exception intervals",
-      ),
-    })) as never,
-    startIncrementMinutes: record.startIncrementMinutes,
-    duration: record.durationKind === "FIXED"
-      ? { kind: "FIXED", minutes: record.durationMinutes as number }
-      : {
-          kind: "RANGE",
-          minimumMinutes: record.minimumDurationMinutes as number,
-          maximumMinutes: record.maximumDurationMinutes as number,
-          incrementMinutes: record.durationIncrementMinutes as number,
-        },
-    setupBufferMinutes: record.setupBufferMinutes,
-    cleanupBufferMinutes: record.cleanupBufferMinutes,
-    leadTimeMinutes: record.leadTimeMinutes,
-    bookingHorizonMinutes: record.bookingHorizonMinutes,
-  });
-}
-
-async function findSchedule(
-  manager: EntityManager,
-  ownerOrganizationId: string,
-  owner: ScheduleOwnerReference,
-) {
-  const where = {
-    organizationId: ownerOrganizationId,
-    ownerKind: owner.kind,
-    ownerId: owner.ownerId,
-  };
-  const row = await manager.getRepository<ScheduleRuleRecord>(
-    scheduleRuleEntityName,
-  ).findOneBy(where);
-  if (row === null) {
-    return null;
-  }
-  const exceptions = await manager.getRepository<ScheduleExceptionRecord>(
-    scheduleExceptionEntityName,
-  ).find({ where, order: { localDate: "ASC" } });
-  return scheduleFromRecords(row, exceptions);
 }
 
 function occurrenceFromRecord(record: OccurrenceRecord): Occurrence {
@@ -365,14 +306,20 @@ async function requireActiveOffering(
   ownerOrganizationId: string,
   serviceOfferingId: string,
   scopeNodeId?: string,
+  fixedOccurrenceWrite = false,
 ) {
-  const offering = await manager.getRepository(serviceOfferingEntityName)
-    .findOneBy({ organizationId: ownerOrganizationId, serviceOfferingId }) as
-      ServiceOfferingRecord | null;
+  const query = manager.getRepository<ServiceOfferingRecord>(serviceOfferingEntityName)
+    .createQueryBuilder("offering")
+    .where({ organizationId: ownerOrganizationId, serviceOfferingId });
+  if (fixedOccurrenceWrite && manager.connection.options.type !== "better-sqlite3") {
+    query.setLock("pessimistic_read");
+  }
+  const offering = await query.getOne();
   if (
     offering === null
     || offering.state !== "ACTIVE"
     || (scopeNodeId !== undefined && offering.scopeNodeId !== scopeNodeId)
+    || (fixedOccurrenceWrite && offering.inventoryMode !== "FIXED_OCCURRENCE")
   ) {
     throw tenantRecordNotFound();
   }
@@ -392,9 +339,9 @@ export function createTypeOrmPublicScheduleAvailabilityRepository(
     ) {
       const ownerOrganizationId = organizationId(scope);
       const owner = requireCreatedScheduleOwnerReference(suppliedOwner);
-      return runDatabaseOperation(
+      return runScheduleReadInTransaction(
         dataSource,
-        () => findSchedule(dataSource.manager, ownerOrganizationId, owner),
+        (manager) => findSchedule(manager, ownerOrganizationId, owner),
       );
     },
     async readAvailability(
@@ -402,24 +349,21 @@ export function createTypeOrmPublicScheduleAvailabilityRepository(
       input: Parameters<PublicScheduleAvailabilityRepository["readAvailability"]>[1],
     ) {
       const ownerOrganizationId = organizationId(scope);
-      const isolation = dataSource.options.type === "postgres"
-        || dataSource.options.type === "mysql"
-        ? "REPEATABLE READ"
-        : undefined;
-      return runInTransaction(dataSource, async (manager) => {
+      return runScheduleReadInTransaction(dataSource, async (manager) => {
         const offering = await requireActiveOffering(
           manager,
           ownerOrganizationId,
           requireIdentifier(input.serviceOfferingId),
         );
-        if (offering.visibility === "INVITE_ONLY" && !await applyInviteOnlyOfferingAudience(
-          manager.getRepository<ServiceOfferingRecord>(serviceOfferingEntityName)
+        const audience = scope.readAccess?.kind === "OFFERING_AUDIENCE" ? scope.readAccess : undefined;
+        if (audience !== undefined || offering.visibility === "INVITE_ONLY") {
+          if (audience !== undefined && audience.serviceOfferingId !== offering.serviceOfferingId) throw tenantRecordNotFound();
+          const query = manager.getRepository<ServiceOfferingRecord>(serviceOfferingEntityName)
             .createQueryBuilder("offering")
-            .where({ organizationId: ownerOrganizationId, serviceOfferingId: offering.serviceOfferingId }),
-          "offering",
-          scope.principal.kind === "principal" ? scope.principal.principalId : null,
-        ).getExists()) {
-          throw tenantRecordNotFound();
+            .where({ organizationId: ownerOrganizationId, serviceOfferingId: offering.serviceOfferingId });
+          const applyAudience = audience === undefined ? applyInviteOnlyOfferingAudience : applyActiveOfferingAudience;
+          const principalId = scope.principal.kind === "principal" ? scope.principal.principalId : null;
+          if (!await applyAudience(query, "offering", principalId).getExists()) throw tenantRecordNotFound();
         }
         if (offering.inventoryMode === "FIXED_OCCURRENCE") {
           return readFixedOccurrenceAvailability(
@@ -455,17 +399,63 @@ export function createTypeOrmPublicScheduleAvailabilityRepository(
           slots,
           now,
         );
-      }, isolation);
+      });
     },
   });
 }
 
+function restrictOccurrenceQuery(builder: SelectQueryBuilder<OccurrenceRecord>, scope: OrganizationOperationScope) {
+  const offering = builder.subQuery().select("1").from(serviceOfferingEntityName, "linkedOffering")
+    .where("linkedOffering.organizationId = occurrence.organizationId AND linkedOffering.serviceOfferingId = occurrence.serviceOfferingId");
+  const principalId = scope.principal.kind === "principal" ? scope.principal.principalId : null;
+  if (scope.readAccess?.kind === "OFFERING_AUDIENCE") {
+    offering.andWhere("linkedOffering.serviceOfferingId = :visibleOfferingId", {
+      visibleOfferingId: scope.readAccess.serviceOfferingId,
+    });
+    applyActiveOfferingAudience(offering, "linkedOffering", principalId);
+    builder.andWhere("occurrence.state = 'PUBLISHED'");
+  } else {
+    applyInviteOnlyOfferingAudience(offering, "linkedOffering", principalId);
+    if (principalId === null) builder.andWhere("1 = 0");
+  }
+  return builder.andWhere(`EXISTS ${offering.getQuery()}`).setParameters(offering.getParameters())
+    .andWhere(withinManagerSubtree(builder, scope, "occurrence.organizationId", "occurrence.scopeNodeId"));
+}
+
 export function createTypeOrmPublicOccurrenceRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): PublicOccurrenceRepository {
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
   }
+  const runWrite = <T>(operation: (manager: EntityManager) => Promise<T>) => suppliedManager === undefined
+    ? runInventoryInTransaction(dataSource, operation)
+    : operation(requireActiveTransactionManager(dataSource, suppliedManager));
+  const requireAuthority = async (
+    manager: EntityManager,
+    scope: OrganizationOperationScope,
+    scopeNodeIds: readonly string[],
+    permissions: readonly Readonly<{ permissionId: string }>[] | undefined,
+  ) => {
+    if (permissions === undefined) return;
+    const permissionId = "reserbase.occurrence.manage";
+    if (!permissions.some((permission) => permission.permissionId === permissionId)) {
+      throw tenantRecordNotFound();
+    }
+    await requireScopedOperationPermission(manager, scope, permissionId, scopeNodeIds);
+  };
+  const lockCurrent = async (manager: EntityManager, ownerOrganizationId: string, id: string) => {
+    const query = manager.getRepository<OccurrenceRecord>(occurrenceEntityName)
+      .createQueryBuilder("occurrence")
+      .where({ organizationId: ownerOrganizationId, occurrenceId: id });
+    if (manager.connection.options.type !== "better-sqlite3") {
+      query.setLock("pessimistic_write");
+    }
+    const current = await query.getOne();
+    if (current === null) throw tenantRecordNotFound();
+    return current;
+  };
   return Object.freeze<PublicOccurrenceRepository>({
     async list(scope: OrganizationOperationScope, query: PublicCursorQuery) {
       const ownerOrganizationId = organizationId(scope);
@@ -481,7 +471,7 @@ export function createTypeOrmPublicOccurrenceRepository(
         if (cursor !== null) {
           builder.andWhere("occurrence.occurrenceId > :cursor", { cursor });
         }
-        const rows = await builder.getMany();
+        const rows = await restrictOccurrenceQuery(builder, scope).getMany();
         return page(rows.map(occurrenceFromRecord), validatedQuery.limit, (item) => (
           item.occurrenceId
         ));
@@ -491,15 +481,17 @@ export function createTypeOrmPublicOccurrenceRepository(
       const ownerOrganizationId = organizationId(scope);
       const id = requireIdentifier(occurrenceId);
       return runDatabaseOperation(dataSource, async () => {
-        const row = await dataSource.manager.getRepository<OccurrenceRecord>(
+        const builder = dataSource.manager.getRepository<OccurrenceRecord>(
           occurrenceEntityName,
-        ).findOneBy({ organizationId: ownerOrganizationId, occurrenceId: id });
+        ).createQueryBuilder("occurrence").where({ organizationId: ownerOrganizationId, occurrenceId: id });
+        const row = await restrictOccurrenceQuery(builder, scope).getOne();
         return row === null ? null : occurrenceFromRecord(row);
       });
     },
     async insert(
       scope: OrganizationOperationScope,
       input: Parameters<PublicOccurrenceRepository["insert"]>[1],
+      permissions,
     ) {
       const ownerOrganizationId = organizationId(scope);
       const occurrence = createOccurrence({
@@ -509,12 +501,14 @@ export function createTypeOrmPublicOccurrenceRepository(
         reservedQuantity: input.capacityState === "FINITE" ? 0 : null,
       });
       try {
-        return await runInTransaction(dataSource, async (manager) => {
+        return await runWrite(async (manager) => {
+          await requireAuthority(manager, scope, [occurrence.scopeNodeId], permissions);
           await requireActiveOffering(
             manager,
             ownerOrganizationId,
             occurrence.serviceOfferingId,
             occurrence.scopeNodeId,
+            true,
           );
           await manager.getRepository(occurrenceEntityName).insert({
             organizationId: ownerOrganizationId,
@@ -539,34 +533,36 @@ export function createTypeOrmPublicOccurrenceRepository(
       scope: OrganizationOperationScope,
       occurrenceId: string,
       input: Parameters<PublicOccurrenceRepository["update"]>[2],
+      permissions,
     ) {
       const ownerOrganizationId = organizationId(scope);
       const id = requireIdentifier(occurrenceId);
-      return runInTransaction(dataSource, async (manager) => {
+      return runWrite(async (manager) => {
         const repository = manager.getRepository<OccurrenceRecord>(
           occurrenceEntityName,
         );
-        const current = await repository.findOneBy({
-          organizationId: ownerOrganizationId,
-          occurrenceId: id,
-        });
-        if (current === null) {
-          throw tenantRecordNotFound();
-        }
         await requireActiveOffering(
           manager,
           ownerOrganizationId,
           input.serviceOfferingId,
           input.scopeNodeId,
+          true,
         );
+        const current = await lockCurrent(manager, ownerOrganizationId, id);
+        await requireAuthority(manager, scope, [current.scopeNodeId, input.scopeNodeId], permissions);
+        const reservedQuantity = input.capacityState === "UNLIMITED" ? null
+          : current.capacityState === "FINITE" ? current.reservedQuantity
+          : await manager.getRepository<BookingRecord>(bookingEntityName).sum("partySize", {
+              organizationId: ownerOrganizationId,
+              occurrenceId: id,
+              status: In(["HOLD", "PENDING", "CONFIRMED"]),
+            }) ?? 0;
         const updated = createOccurrence({
           ...input,
           organizationId: ownerOrganizationId,
           occurrenceId: id,
           state: current.state,
-          reservedQuantity: input.capacityState === "FINITE"
-            ? current.reservedQuantity ?? 0
-            : null,
+          reservedQuantity,
         });
         await repository.update({
           organizationId: ownerOrganizationId,
@@ -579,25 +575,20 @@ export function createTypeOrmPublicOccurrenceRepository(
           timeZone: updated.timeZone,
           capacityState: updated.capacityState,
           capacity: updated.capacity,
-          reservedQuantity: updated.reservedQuantity,
+          ...(current.capacityState === updated.capacityState ? {} : { reservedQuantity }),
         });
         return updated;
       });
     },
-    async deactivate(scope: OrganizationOperationScope, occurrenceId: string) {
+    async deactivate(scope: OrganizationOperationScope, occurrenceId: string, permissions) {
       const ownerOrganizationId = organizationId(scope);
       const id = requireIdentifier(occurrenceId);
-      return runInTransaction(dataSource, async (manager) => {
+      return runWrite(async (manager) => {
         const repository = manager.getRepository<OccurrenceRecord>(
           occurrenceEntityName,
         );
-        const current = await repository.findOneBy({
-          organizationId: ownerOrganizationId,
-          occurrenceId: id,
-        });
-        if (current === null) {
-          throw tenantRecordNotFound();
-        }
+        const current = await lockCurrent(manager, ownerOrganizationId, id);
+        await requireAuthority(manager, scope, [current.scopeNodeId], permissions);
         await repository.update({
           organizationId: ownerOrganizationId,
           occurrenceId: id,
@@ -647,52 +638,45 @@ export function createTypeOrmPublicBookingQueryRepository(
         }
         const visible: string[] = [];
         if (permissions.own && livePermissions.includes("reserbase.booking.read")) {
-          const participant = dataSource.options.type === "postgres"
-            ? "CAST(booking.participantIds AS jsonb) @> CAST(:participant AS jsonb)"
-            : dataSource.options.type === "mysql"
-              ? "JSON_CONTAINS(booking.participantIds, :participant)"
-              : "EXISTS (SELECT 1 FROM json_each(booking.participantIds) WHERE value = :principalId)";
+          const participant = jsonArrayIncludes(builder, "booking.participantIds", "participant", principal.principalId);
           visible.push(`booking.createdByPrincipalId = :principalId OR ${participant}`);
-          builder.setParameters({
-            principalId: principal.principalId, participant: JSON.stringify([principal.principalId]),
-          });
+          builder.setParameter("principalId", principal.principalId);
         }
         const managed = permissions.managed && livePermissions.includes("reserbase.booking.manage");
-        if (managed && roles.includes("MANAGER")) {
-          const scopes = builder.subQuery().select("1")
+        if (managed && (roles.includes("MANAGER") || roles.includes("EMPLOYEE"))) {
+          const assignmentQuery = (organizationColumn: string) => builder.subQuery().select("1")
             .from(membershipScopeAssignmentEntityName, "assignment")
             .innerJoin(scopeAncestryEntityName, "ancestry",
               "ancestry.organizationId = assignment.organizationId AND ancestry.ancestorScopeNodeId = assignment.scopeNodeId")
-            .where("assignment.organizationId = booking.organizationId")
-            .andWhere("assignment.membershipId = :membershipId")
-            .andWhere("ancestry.descendantScopeNodeId = booking.scopeNodeId")
-            .getQuery();
-          visible.push(`EXISTS ${scopes}`);
-          builder.setParameter("membershipId", membership?.membershipId);
-        }
-        if (managed && roles.includes("EMPLOYEE")) {
-          const assigned = builder.subQuery().select("1")
-            .from(membershipScopeAssignmentEntityName, "assignment")
-            .innerJoin(scopeAncestryEntityName, "ancestry",
-              "ancestry.organizationId = assignment.organizationId AND ancestry.ancestorScopeNodeId = assignment.scopeNodeId")
+            .where(`assignment.organizationId = ${organizationColumn}`)
+            .andWhere("assignment.membershipId = :membershipId");
+          const assigned = assignmentQuery("resource.organizationId")
             .leftJoin(resourceScopeAssignmentEntityName, "resourceScope",
               "resourceScope.organizationId = resource.organizationId AND resourceScope.resourceId = resource.resourceId")
-            .where("assignment.organizationId = resource.organizationId")
-            .andWhere("assignment.membershipId = :membershipId")
             .andWhere("(ancestry.descendantScopeNodeId = resource.primaryScopeNodeId OR ancestry.descendantScopeNodeId = resourceScope.scopeNodeId)")
             .getQuery();
-          const allocated = builder.subQuery().select("1")
+          const allocationQuery = () => builder.subQuery().select("1")
             .from(bookingAllocationEntityName, "allocation")
-            .innerJoin(resourceEntityName, "resource",
+            .leftJoin(resourceEntityName, "resource",
               "resource.organizationId = allocation.organizationId AND resource.resourceId = allocation.targetId")
             .where("allocation.organizationId = booking.organizationId")
             .andWhere("allocation.bookingId = booking.bookingId")
-            .andWhere("allocation.targetKind = :resourceKind")
-            .andWhere(`(resource.ownerPrincipalId = :principalId OR EXISTS ${assigned})`)
-            .getQuery();
-          visible.push(`EXISTS ${allocated}`);
+            .andWhere("allocation.targetKind = 'RESOURCE'");
+          if (roles.includes("MANAGER")) {
+            const scopes = assignmentQuery("booking.organizationId")
+              .andWhere("ancestry.descendantScopeNodeId = booking.scopeNodeId").getQuery();
+            const denied = allocationQuery().andWhere(`NOT EXISTS ${assigned}`).getQuery();
+            visible.push(`EXISTS ${scopes} AND NOT EXISTS ${denied}`);
+          }
+          if (roles.includes("EMPLOYEE")) {
+            const any = allocationQuery().getQuery();
+            const denied = allocationQuery()
+              .andWhere(`(resource.ownerPrincipalId IS NULL OR resource.ownerPrincipalId <> :principalId) AND NOT EXISTS ${assigned}`)
+              .getQuery();
+            visible.push(`EXISTS ${any} AND NOT EXISTS ${denied}`);
+          }
           builder.setParameters({
-            membershipId: membership?.membershipId, principalId: principal.principalId, resourceKind: "RESOURCE",
+            membershipId: membership?.membershipId, principalId: principal.principalId,
           });
         }
         if (!managed || !roles.includes("ORG_ADMIN")) {
@@ -737,6 +721,7 @@ export function createTypeOrmPublicBookingQueryRepository(
 
 export function createTypeOrmPublicWaitlistQueryRepository(
   dataSource: DataSource,
+  suppliedManager?: EntityManager,
 ): PublicWaitlistQueryRepository {
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
@@ -748,15 +733,18 @@ export function createTypeOrmPublicWaitlistQueryRepository(
     ) {
       const ownerOrganizationId = organizationId(scope);
       const id = requireIdentifier(waitlistEntryId);
-      return runDatabaseOperation(dataSource, async () => {
-        const row = await dataSource.manager.getRepository<WaitlistEntryRecord>(
+      const find = async (manager: EntityManager) => {
+        const row = await manager.getRepository<WaitlistEntryRecord>(
           waitlistEntryEntityName,
         ).findOneBy({
           organizationId: ownerOrganizationId,
           waitlistEntryId: id,
         });
         return row === null ? null : waitlistFromRecord(row);
-      });
+      };
+      return suppliedManager === undefined
+        ? runDatabaseOperation(dataSource, () => find(dataSource.manager))
+        : find(requireActiveTransactionManager(dataSource, suppliedManager));
     },
     async listManaged(
       scope: OrganizationOperationScope,
@@ -772,6 +760,7 @@ export function createTypeOrmPublicWaitlistQueryRepository(
           .where({ organizationId: ownerOrganizationId })
           .orderBy("entry.waitlistEntryId", "ASC")
           .take(validatedQuery.limit + 1);
+        builder.andWhere(withinManagerSubtree(builder, scope, "entry.organizationId", "entry.scopeNodeId"));
         if (cursor !== null) {
           builder.andWhere("entry.waitlistEntryId > :cursor", { cursor });
         }

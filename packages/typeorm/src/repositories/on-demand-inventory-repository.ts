@@ -53,33 +53,7 @@ import {
   preflightConfiguredResourceAllocations,
   type ConfiguredAllocationPreflight,
 } from "./resource-allocation.js";
-
-const minimumReservationPersistenceInstant = "1000-01-01T00:00:00.000Z";
-const maximumReservationPersistenceInstant = "9999-12-31T23:59:59.999Z";
-const reservationPersistenceInstantRangeMessage =
-  "Reservation persistence instant must be from "
-  + `${minimumReservationPersistenceInstant} through `
-  + `${maximumReservationPersistenceInstant}.`;
-
-function requireReservationPersistenceInstants(
-  input: ReturnType<typeof createOnDemandReservationInput>,
-) {
-  const instants = [
-    input.startInstant,
-    input.endInstant,
-    ...(input.holdExpiresInstant === null ? [] : [input.holdExpiresInstant]),
-    ...input.allocations.flatMap((allocation) => [
-      allocation.allocationStartInstant,
-      allocation.allocationEndInstant,
-    ]),
-  ];
-  if (instants.some((instant) => (
-    instant < minimumReservationPersistenceInstant
-    || instant > maximumReservationPersistenceInstant
-  ))) {
-    throw new TypeError(reservationPersistenceInstantRangeMessage);
-  }
-}
+import { requireReservationPersistenceInstants } from "./reservation-persistence-instants.js";
 
 function requireActor(context: TrustedOrganizationContext) {
   const organizationId = requireTrustedOrganizationId(context);

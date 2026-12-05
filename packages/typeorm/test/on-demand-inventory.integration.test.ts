@@ -6,6 +6,7 @@ import {
   createBookingLifecyclePolicySnapshot,
   createInventoryGuardKeys,
   createOnDemandReservationInput,
+  createOrganizationOperationScope,
   createSchedule,
   createScheduleOwnerReference,
   requireOrganizationContext,
@@ -25,6 +26,7 @@ import {
   createReserbaseDataSourceConfiguration,
   createTypeOrmOnDemandInventoryRepository,
   createTypeOrmBookingTransitionRepository,
+  createTypeOrmPublicScheduleAvailabilityRepository,
   createTypeOrmScheduleRepository,
   createTypeOrmTenancyRepositories,
   retryInventoryTransaction,
@@ -743,7 +745,7 @@ describe("TypeORM on-demand inventory", () => {
   );
 
   test.each(["postgres", "mysql"] as const)(
-    "reads schedule rules and exceptions from one snapshot on %s",
+    "reads public schedule rules and exceptions from one snapshot on %s",
     async (dialect) => {
       const fixture = await createExternalReservationFixture(
         dialect,
@@ -766,7 +768,11 @@ describe("TypeORM on-demand inventory", () => {
         const pause = pauseAfterQuery(fixture.dataSource, (query) => (
           query.startsWith("SELECT") && query.includes(scheduleRuleTable)
         ));
-        const found = fixture.schedules.find(fixture.activeContext, owner);
+        const schedules = createTypeOrmPublicScheduleAvailabilityRepository(fixture.dataSource);
+        const found = schedules.readSchedule(
+          createOrganizationOperationScope(fixture.activeContext),
+          owner,
+        );
         await pause.observed;
         await fixture.schedules.replace(
           fixture.activeContext,
@@ -775,11 +781,11 @@ describe("TypeORM on-demand inventory", () => {
         );
         pause.resume();
 
-        const foundSchedule = await found;
-        expect([oldSchedule, newSchedule]).toContainEqual(foundSchedule);
+        await expect(found).resolves.toEqual(oldSchedule);
         expect(fixture.queries.some((query) => (
           query.includes("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         ))).toBe(true);
+        await expect(fixture.schedules.find(fixture.activeContext, owner)).resolves.toEqual(newSchedule);
       } finally {
         await fixture.dispose();
       }

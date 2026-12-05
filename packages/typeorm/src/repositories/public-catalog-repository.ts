@@ -25,6 +25,9 @@ import type {
 } from "typeorm";
 
 import { resourcePoolEntityName } from "../entities/resource-pool.js";
+import { resourcePoolMembershipEntityName } from "../entities/resource-pool-membership.js";
+import { resourceRequirementEntityName } from "../entities/resource-requirement.js";
+import { resourceRequirementEligibilityEntityName } from "../entities/resource-requirement-eligibility.js";
 import { resourceScopeAssignmentEntityName } from "../entities/resource-scope-assignment.js";
 import {
   resourceEntityName,
@@ -35,8 +38,9 @@ import {
   type ServiceOfferingRecord,
 } from "../entities/service-offering.js";
 import { serviceEntityName } from "../entities/service.js";
-import { applyInviteOnlyOfferingAudience } from "./offering-invitations.js";
-import { runDatabaseOperation } from "./transaction.js";
+import { applyActiveOfferingAudience, applyInviteOnlyOfferingAudience } from "./offering-invitations.js";
+import { withinManagerSubtree } from "./public-query-access.js";
+import { runDatabaseOperation, runInTransaction } from "./transaction.js";
 
 function requireInitialized(dataSource: DataSource): void {
   if (!dataSource.isInitialized) {
@@ -123,10 +127,10 @@ function resourceFromRow(row: ResourceRecord): Resource {
 
 async function findResource(
   manager: EntityManager,
-  organizationId: string,
+  scope: OrganizationOperationScope,
   resourceId: string,
 ): Promise<TenantResource | null> {
-  const result = await manager.createQueryBuilder()
+  const builder = manager.createQueryBuilder()
     .select("resource")
     .addSelect("assignment.scopeNodeId", "assignment_scope_node_id")
     .from(resourceEntityName, "resource")
@@ -136,10 +140,10 @@ async function findResource(
       "assignment.organizationId = resource.organizationId "
         + "AND assignment.resourceId = resource.resourceId",
     )
-    .where("resource.organizationId = :organizationId", { organizationId })
+    .where("resource.organizationId = :organizationId", { organizationId: scope.organizationId })
     .andWhere("resource.resourceId = :resourceId", { resourceId })
-    .orderBy("assignment.scopeNodeId", "ASC")
-    .getRawAndEntities();
+    .orderBy("assignment.scopeNodeId", "ASC");
+  const result = await restrictCatalogQuery(builder, scope, "resource").getRawAndEntities();
   const row = result.entities[0];
   if (row === undefined) {
     return null;
@@ -179,17 +183,79 @@ function offeringFromRow(row: ServiceOfferingRecord): ServiceOffering {
   });
 }
 
+function restrictCatalogQuery<Row extends ObjectLiteral>(
+  query: SelectQueryBuilder<Row>, scope: OrganizationOperationScope,
+  alias: "resource" | "pool" | "service" | "offering",
+) {
+  if (scope.readAccess?.kind === "MANAGER_SUBTREE") {
+    if (alias === "resource") {
+      const additional = query.subQuery().select("1").from(resourceScopeAssignmentEntityName, "catalogScope")
+        .where("catalogScope.organizationId = resource.organizationId AND catalogScope.resourceId = resource.resourceId")
+        .andWhere(withinManagerSubtree(query, scope, "resource.organizationId", "catalogScope.scopeNodeId"));
+      return query.andWhere(`(${withinManagerSubtree(query, scope, "resource.organizationId", "resource.primaryScopeNodeId")}
+        OR EXISTS ${additional.getQuery()})`);
+    }
+    if (alias === "offering") return query.andWhere(withinManagerSubtree(query, scope, "offering.organizationId", "offering.scopeNodeId"));
+    const managedTargets = alias === "service"
+      ? query.subQuery().select("1").from(serviceOfferingEntityName, "catalogTarget")
+        .where("catalogTarget.organizationId = service.organizationId AND catalogTarget.serviceId = service.serviceId")
+      : query.subQuery().select("1").from(resourcePoolMembershipEntityName, "poolMember")
+        .innerJoin(resourceEntityName, "catalogTarget", "catalogTarget.organizationId = poolMember.organizationId AND catalogTarget.resourceId = poolMember.resourceId")
+        .where("poolMember.organizationId = pool.organizationId AND poolMember.resourcePoolId = pool.resourcePoolId");
+    const targetScope = withinManagerSubtree(query, scope, "catalogTarget.organizationId",
+      alias === "service" ? "catalogTarget.scopeNodeId" : "catalogTarget.primaryScopeNodeId");
+    return query.andWhere(`EXISTS ${managedTargets.getQuery()}`)
+      .andWhere(`NOT EXISTS ${managedTargets.andWhere(`NOT (${targetScope})`).getQuery()}`);
+  }
+  if (scope.readAccess?.kind !== "OFFERING_AUDIENCE") {
+    if (scope.principal.kind === "anonymous") query.andWhere("1 = 0");
+    return query;
+  }
+  const principalId = scope.principal.kind === "principal" ? scope.principal.principalId : null;
+  const serviceOfferingId = scope.readAccess.serviceOfferingId;
+  if (alias === "offering") {
+    return applyActiveOfferingAudience(query.andWhere("offering.serviceOfferingId = :visibleOfferingId", {
+      visibleOfferingId: serviceOfferingId,
+    }), alias, principalId);
+  }
+  const visible = query.subQuery().select("1").from(serviceOfferingEntityName, "visibleOffering")
+    .where(`visibleOffering.organizationId = ${alias}.organizationId`)
+    .andWhere("visibleOffering.serviceOfferingId = :visibleOfferingId", { visibleOfferingId: serviceOfferingId });
+  applyActiveOfferingAudience(visible, "visibleOffering", principalId);
+  if (alias === "service") {
+    visible.andWhere("visibleOffering.serviceId = service.serviceId");
+  } else {
+    const requirements = query.subQuery().select("1").from(resourceRequirementEntityName, "visibleRequirement")
+      .where("visibleRequirement.organizationId = visibleOffering.organizationId AND visibleRequirement.serviceOfferingId = visibleOffering.serviceOfferingId")
+      .andWhere("visibleRequirement.state = 'ACTIVE'");
+    if (alias === "pool") {
+      requirements.andWhere("visibleRequirement.targetResourcePoolId = pool.resourcePoolId");
+    } else {
+      const matchingPool = query.subQuery().select("1").from(resourcePoolMembershipEntityName, "visiblePoolMember")
+        .innerJoin(resourcePoolEntityName, "visiblePool",
+          "visiblePool.organizationId = visiblePoolMember.organizationId AND visiblePool.resourcePoolId = visiblePoolMember.resourcePoolId AND visiblePool.state = 'ACTIVE'")
+        .where("visiblePoolMember.organizationId = visibleRequirement.organizationId AND visiblePoolMember.resourcePoolId = visibleRequirement.targetResourcePoolId")
+        .andWhere("visiblePoolMember.resourceId = resource.resourceId");
+      const eligible = query.subQuery().select("1").from(resourceRequirementEligibilityEntityName, "visibleEligible")
+        .where("visibleEligible.organizationId = visibleRequirement.organizationId AND visibleEligible.resourceRequirementId = visibleRequirement.resourceRequirementId")
+        .andWhere("visibleEligible.resourceId = resource.resourceId");
+      requirements.andWhere(`(visibleRequirement.targetResourceId = resource.resourceId OR (
+        EXISTS ${matchingPool.getQuery()} AND EXISTS ${eligible.getQuery()}
+      ))`);
+    }
+    visible.andWhere(`EXISTS ${requirements.getQuery()}`);
+  }
+  return query.andWhere(`${alias}.state = 'ACTIVE'`).andWhere(`EXISTS ${visible.getQuery()}`)
+    .setParameters(visible.getParameters());
+}
+
 export function createTypeOrmPublicCatalogRepository(
   dataSource: DataSource,
 ): PublicCatalogRepository {
   requireInitialized(dataSource);
-  let resources: ReturnType<typeof dataSource.getRepository> | undefined;
   let resourcePools: ReturnType<typeof dataSource.getRepository> | undefined;
   let services: ReturnType<typeof dataSource.getRepository> | undefined;
   let offerings: ReturnType<typeof dataSource.getRepository> | undefined;
-  const resourceRepository = () => (
-    resources ??= dataSource.getRepository(resourceEntityName)
-  );
   const resourcePoolRepository = () => (
     resourcePools ??= dataSource.getRepository(resourcePoolEntityName)
   );
@@ -204,9 +270,11 @@ export function createTypeOrmPublicCatalogRepository(
     async listResources(scope, query) {
       const organizationId = organizationIdFromScope(scope);
       const bounded = boundedQuery(query);
-      return runDatabaseOperation(dataSource, async () => {
-        const queryBuilder = resourceRepository().createQueryBuilder("resource")
+      const isolation = dataSource.options.type === "better-sqlite3" ? undefined : "REPEATABLE READ";
+      return runInTransaction(dataSource, async (manager) => {
+        const queryBuilder = manager.getRepository<ResourceRecord>(resourceEntityName).createQueryBuilder("resource")
           .where("resource.organizationId = :organizationId", { organizationId });
+        restrictCatalogQuery(queryBuilder, scope, "resource");
         applyCursor(
           queryBuilder,
           "resource",
@@ -220,9 +288,9 @@ export function createTypeOrmPublicCatalogRepository(
         const loaded: TenantResource[] = [];
         for (const row of rows) {
           const resource = await findResource(
-            dataSource.manager,
-            organizationId,
-            row.resourceId as string,
+            manager,
+            scope,
+            row.resourceId,
           );
           if (resource !== null) {
             loaded.push(resource);
@@ -233,19 +301,12 @@ export function createTypeOrmPublicCatalogRepository(
           bounded.limit,
           (resource) => resource.resourceId,
         );
-      });
+      }, isolation);
     },
     async findResource(scope, resourceId) {
-      const organizationId = organizationIdFromScope(scope);
+      requireCreatedOperationScope(scope);
       const normalizedResourceId = requireIdentifier(resourceId);
-      return runDatabaseOperation(
-        dataSource,
-        () => findResource(
-          dataSource.manager,
-          organizationId,
-          normalizedResourceId,
-        ),
-      );
+      return runDatabaseOperation(dataSource, () => findResource(dataSource.manager, scope, normalizedResourceId));
     },
     async listResourcePools(scope, query) {
       const organizationId = organizationIdFromScope(scope);
@@ -253,6 +314,7 @@ export function createTypeOrmPublicCatalogRepository(
       return runDatabaseOperation(dataSource, async () => {
         const queryBuilder = resourcePoolRepository().createQueryBuilder("pool")
           .where("pool.organizationId = :organizationId", { organizationId });
+        restrictCatalogQuery(queryBuilder, scope, "pool");
         applyCursor(
           queryBuilder,
           "pool",
@@ -274,10 +336,8 @@ export function createTypeOrmPublicCatalogRepository(
       const organizationId = organizationIdFromScope(scope);
       const normalizedResourcePoolId = requireIdentifier(resourcePoolId);
       return runDatabaseOperation(dataSource, async () => {
-        const row = await resourcePoolRepository().findOneBy({
-          organizationId,
-          resourcePoolId: normalizedResourcePoolId,
-        });
+        const row = await restrictCatalogQuery(resourcePoolRepository().createQueryBuilder("pool")
+          .where({ organizationId, resourcePoolId: normalizedResourcePoolId }), scope, "pool").getOne();
         return row === null ? null : resourcePoolFromRow(row);
       });
     },
@@ -287,6 +347,7 @@ export function createTypeOrmPublicCatalogRepository(
       return runDatabaseOperation(dataSource, async () => {
         const queryBuilder = serviceRepository().createQueryBuilder("service")
           .where("service.organizationId = :organizationId", { organizationId });
+        restrictCatalogQuery(queryBuilder, scope, "service");
         applyCursor(
           queryBuilder,
           "service",
@@ -308,10 +369,8 @@ export function createTypeOrmPublicCatalogRepository(
       const organizationId = organizationIdFromScope(scope);
       const normalizedServiceId = requireIdentifier(serviceId);
       return runDatabaseOperation(dataSource, async () => {
-        const row = await serviceRepository().findOneBy({
-          organizationId,
-          serviceId: normalizedServiceId,
-        });
+        const row = await restrictCatalogQuery(serviceRepository().createQueryBuilder("service")
+          .where({ organizationId, serviceId: normalizedServiceId }), scope, "service").getOne();
         return row === null ? null : serviceFromRow(row);
       });
     },
@@ -325,6 +384,7 @@ export function createTypeOrmPublicCatalogRepository(
           "offering",
           scope.principal.kind === "principal" ? scope.principal.principalId : null,
         );
+        restrictCatalogQuery(queryBuilder, scope, "offering");
         applyCursor(
           queryBuilder,
           "offering",
@@ -346,12 +406,13 @@ export function createTypeOrmPublicCatalogRepository(
       const organizationId = organizationIdFromScope(scope);
       const normalizedOfferingId = requireIdentifier(serviceOfferingId);
       return runDatabaseOperation(dataSource, async () => {
-        const row = await applyInviteOnlyOfferingAudience(
+        const query = applyInviteOnlyOfferingAudience(
           offeringRepository().createQueryBuilder("offering")
             .where({ organizationId, serviceOfferingId: normalizedOfferingId }),
           "offering",
           scope.principal.kind === "principal" ? scope.principal.principalId : null,
-        ).getOne();
+        );
+        const row = await restrictCatalogQuery(query, scope, "offering").getOne();
         return row === null
           ? null
           : offeringFromRow(row as ServiceOfferingRecord);

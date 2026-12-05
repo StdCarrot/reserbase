@@ -7,6 +7,7 @@ import {
   localDateTimeForInstant,
   requireUtcInstant,
   resolveLocalDateTime,
+  findScheduleAvailabilitySlot,
   scheduleIntervalsForDate,
   schedulePermitsDuration,
 } from "../src/index.js";
@@ -339,6 +340,57 @@ describe("schedule availability", () => {
       "2026-11-01T05:30:00.000Z",
       "2026-11-01T06:30:00.000Z",
     ]);
+  });
+
+  test("includes a fall-back start that fits by elapsed time", () => {
+    const schedule = createSchedule({
+      ...weekdayScheduleInput,
+      timeZone: "America/New_York",
+      rules: [{ weekdays: [7], intervals: [{ startTime: "01:30", endTime: "02:00" }] }],
+      duration: { kind: "FIXED", minutes: 60 },
+    });
+    expect(calculateScheduleAvailability({
+      schedule,
+      startLocalDate: "2026-11-01",
+      endLocalDate: "2026-11-01",
+      durationMinutes: 60,
+      nowInstant: "2026-10-31T00:00:00.000Z",
+    }).map(({ startInstant, endInstant }) => [startInstant, endInstant])).toEqual([
+      ["2026-11-01T05:30:00.000Z", "2026-11-01T06:30:00.000Z"],
+    ]);
+    expect(findScheduleAvailabilitySlot({
+      schedule,
+      startInstant: "2026-11-01T05:30:00.000Z",
+      endInstant: "2026-11-01T06:30:00.000Z",
+      nowInstant: "2026-10-31T00:00:00.000Z",
+    })).not.toBeNull();
+    expect(findScheduleAvailabilitySlot({
+      schedule,
+      startInstant: "2026-11-01T06:30:00.000Z",
+      endInstant: "2026-11-01T07:30:00.000Z",
+      nowInstant: "2026-10-31T00:00:00.000Z",
+    })).toBeNull();
+  });
+
+  test.each([
+    ["2026-07-20T09:10:00.000Z", "2026-07-20T09:40:00.000Z", false],
+    ["2026-07-20T09:40:00.000Z", "2026-07-20T10:10:00.000Z", true],
+    ["2026-07-20T09:41:00.000Z", "2026-07-20T10:11:00.000Z", false],
+    ["2026-07-20T09:40:00.001Z", "2026-07-20T10:10:00.001Z", false],
+    ["2026-07-20T09:40:00.000Z", "2026-07-20T10:00:00.000Z", false],
+    ["2026-07-21T09:40:00.000Z", "2026-07-21T10:10:00.000Z", false],
+  ])("checks elapsed schedule eligibility at %s for an end of %s", (startInstant, endInstant, expected) => {
+    const schedule = createSchedule({
+      ...weekdayScheduleInput,
+      leadTimeMinutes: 30,
+      bookingHorizonMinutes: 120,
+    });
+    expect(findScheduleAvailabilitySlot({
+      schedule,
+      startInstant,
+      endInstant,
+      nowInstant: "2026-07-20T09:00:00.000Z",
+    }) !== null).toBe(expected);
   });
 
   test("keeps UTC instants stable when the display timezone changes", () => {

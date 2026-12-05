@@ -4,6 +4,7 @@ import { expect, test } from "vitest";
 import {
   requireActiveTransactionManager,
   runInTransaction,
+  runInventoryInTransaction,
   runSqliteImmediateTransaction,
 } from "../src/repositories/transaction.js";
 
@@ -39,3 +40,40 @@ test.each([
     }
   },
 );
+
+test("starts SQLite inventory writes immediately and retains nested savepoints", async () => {
+  const queries: string[] = [];
+  const dataSource = new DataSource({
+    type: "better-sqlite3",
+    database: ":memory:",
+    logging: ["query"],
+    logger: {
+      logQuery(query) { queries.push(query); },
+      logQueryError() {},
+      logQuerySlow() {},
+      logSchemaBuild() {},
+      logMigration() {},
+      log() {},
+    },
+  });
+  await dataSource.initialize();
+  try {
+    await dataSource.query("CREATE TABLE inventory_test (quantity INTEGER NOT NULL)");
+    await runInventoryInTransaction(dataSource, async (manager) => {
+      await expect(manager.transaction(async (nested) => {
+        expect(requireActiveTransactionManager(dataSource, nested)).toBe(nested);
+        await nested.query("INSERT INTO inventory_test VALUES (1)");
+        throw new Error("Roll back candidate.");
+      })).rejects.toThrow("Roll back candidate.");
+      await manager.query("INSERT INTO inventory_test VALUES (2)");
+    });
+    expect(queries.filter((query) => query.startsWith("BEGIN"))).toEqual([
+      "BEGIN IMMEDIATE",
+    ]);
+    expect(await dataSource.query("SELECT quantity FROM inventory_test")).toEqual([
+      { quantity: 2 },
+    ]);
+  } finally {
+    await dataSource.destroy();
+  }
+});

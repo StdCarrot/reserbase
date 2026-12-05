@@ -227,10 +227,17 @@ describe("payment repository", () => {
     })).resolves.toEqual(captured);
     await expect(repository.applyPaymentResult(scope, {
       paymentIntentId: paymentInput.paymentIntentId,
-      providerEventId: "provider-event-conflict",
+      providerEventId: "equivalent-callback-observation",
       providerReference: "refpay_captured",
       providerSequence: 2,
       result: "CAPTURED",
+    })).resolves.toEqual(captured);
+    await expect(repository.applyPaymentResult(scope, {
+      paymentIntentId: paymentInput.paymentIntentId,
+      providerEventId: "provider-event-conflict",
+      providerReference: "refpay_captured",
+      providerSequence: 2,
+      result: "CANCELLED",
     })).rejects.toMatchObject({ code: "PAYMENT_PROVIDER_SEQUENCE_CONFLICT" });
   });
 

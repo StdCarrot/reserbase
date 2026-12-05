@@ -91,6 +91,11 @@ export interface PublicBookingCancelCommand {
   readonly idempotencyKey: string;
 }
 
+export interface PublicBookingConfirmHoldCommand {
+  readonly bookingId: string;
+  readonly idempotencyKey: string;
+}
+
 export interface PublicBookingTerminalCommand {
   readonly bookingId: string;
   readonly idempotencyKey: string | null;
@@ -464,6 +469,14 @@ export function createPublicBookingCancelCommand(
   return Object.freeze({
     bookingId: requireIdentifier(snapshot.bookingId),
     reason: cancellationReason(snapshot.reason),
+    idempotencyKey: idempotencyKey(snapshot.idempotencyKey, true) as string,
+  });
+}
+
+export function createPublicBookingConfirmHoldCommand(value: unknown): PublicBookingConfirmHoldCommand {
+  const snapshot = snapshotRecord(value, "Public booking confirm-hold command", ["bookingId", "idempotencyKey"]);
+  return Object.freeze({
+    bookingId: requireIdentifier(snapshot.bookingId),
     idempotencyKey: idempotencyKey(snapshot.idempotencyKey, true) as string,
   });
 }

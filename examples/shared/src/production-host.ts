@@ -10,7 +10,6 @@ import {
 import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
-  createTypeOrmMaintenanceJobRepository,
   type DatabaseNamespace,
 } from "@reserbase/typeorm";
 import { DataSource, MigrationExecutor } from "typeorm";
@@ -28,6 +27,7 @@ export interface ExampleProductionHostConfig {
   readonly extensionRegistry?: ExtensionRegistry | ((dataSource: DataSource) => ExtensionRegistry);
   readonly renderer?: AuthInteractionRenderer;
   readonly preparePublicCreation?: PublicBookingCreationPreparation;
+  readonly schedulingCancellationReasons?: ReadonlySet<string>;
   readonly diagnostics?: ReferenceReserbaseConfig["diagnostics"];
   readonly configureDataSource?: (dataSource: DataSource) => void;
 }
@@ -189,12 +189,9 @@ export function createExampleProductionHost(config: ExampleProductionHostConfig)
     extensionRegistry,
     expiredHoldActorPrincipalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
     preparePublicCreation: config.preparePublicCreation,
+    schedulingCancellationReasons: config.schedulingCancellationReasons,
+    browserSession: ["academy", "museum", "salon"].includes(config.scenario),
     diagnostics: config.diagnostics,
-    maintenanceStore(initializedDataSource) {
-      return createTypeOrmMaintenanceJobRepository(initializedDataSource, {
-        actorPrincipalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
-      });
-    },
     renderer: config.renderer,
     requestContext: { sessionCookieName: "__Host-reserbase_session" },
   });
