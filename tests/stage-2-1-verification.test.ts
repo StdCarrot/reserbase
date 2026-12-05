@@ -440,7 +440,7 @@ describe("minimum-runtime source and container contract", () => {
     expect(rendered).toContain("node:22.13.0-bookworm");
     expect(rendered).toContain("/temporary/source:/source:ro");
     expect(rendered).toContain("host.docker.internal:host-gateway");
-    expect(rendered).toContain("npm install --global pnpm@10.34.5");
+    expect(rendered).toContain("npm install --global pnpm@11.29.1");
     expect(rendered).toContain("pnpm verify:stage-2-1:source");
     expect(rendered).not.toContain("docker.sock");
   });

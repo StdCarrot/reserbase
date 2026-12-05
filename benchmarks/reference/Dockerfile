@@ -2,7 +2,7 @@ FROM node:22.24.0-bookworm
 WORKDIR /workspace
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY . .
-RUN npm install --global pnpm@10.34.5 \
+RUN npm install --global pnpm@11.29.1 \
     && pnpm install --frozen-lockfile \
     && pnpm --filter @reserbase/example-museum build
 WORKDIR /workspace/examples/museum

@@ -27,7 +27,7 @@ import { executeVerificationCommand } from "./verification-process.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const minimumNodeVersion = "22.13.0";
-const pnpmVersion = "10.34.5";
+const pnpmVersion = "11.29.1";
 const stage41GateCommit = "100c54897edfb1ae86b30083f3591ce44ca6c42a";
 const stage4OperationBaselineCommit = "fe780218c25a083e06976a3bdb2d2d357564d248";
 const priorClosureCommit = Object.freeze({

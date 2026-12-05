@@ -2,7 +2,7 @@
 
 This example mounts the three-operation [customer booking API](../booking-host.md) in a standalone Next.js host. It uses a local SQLite file and a seeded customer. Run it on loopback for development.
 
-Use a supported Node.js version and pnpm 10.34.5. From a clean checkout, build and pack the public packages into a fresh directory.
+Use a supported Node.js version and pnpm 11.29.1. From a clean checkout, build and pack the public packages into a fresh directory.
 
 ```sh
 pnpm install --frozen-lockfile

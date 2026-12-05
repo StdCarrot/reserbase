@@ -440,9 +440,9 @@ function minimumCommand(sourceDirectory, containerName, environment) {
     "set -eu",
     "cp -a /source /workspace",
     "cd /workspace",
-    "npm install --global pnpm@10.34.5",
+    "npm install --global pnpm@11.29.1",
     "test \"$(node --version)\" = \"v22.13.0\"",
-    "test \"$(pnpm --version)\" = \"10.34.5\"",
+    "test \"$(pnpm --version)\" = \"11.29.1\"",
     "pnpm install --frozen-lockfile",
     "pnpm verify:stage-4:source",
   ].join("\n");

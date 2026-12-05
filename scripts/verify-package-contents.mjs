@@ -134,8 +134,14 @@ async function runConsumer(scratch, tarballs) {
       ...external,
       ...Object.fromEntries(directPackages.map((name) => [name, packed[name]])),
     },
-    pnpm: { overrides: packed, onlyBuiltDependencies: ["better-sqlite3"] },
   }));
+  await write("pnpm-workspace.yaml", [
+    "pmOnFail: error",
+    "allowBuilds:", "  argon2: true", "  better-sqlite3: true",
+    "overrides:",
+    ...Object.entries(packed).map(([name, path]) => `  ${JSON.stringify(name)}: ${JSON.stringify(path)}`),
+    "",
+  ].join("\n"));
   await write("app/layout.tsx", 'import type { ReactNode } from "react";\nexport default function Layout({ children }: { children: ReactNode }) { return <html><body>{children}</body></html>; }\n');
   await write("app/page.tsx", 'export default function Page() { return <main>Reserbase consumer</main>; }\n');
   const nextConfig = 'export default { poweredByHeader: false, serverExternalPackages: ["typeorm"] };\n';

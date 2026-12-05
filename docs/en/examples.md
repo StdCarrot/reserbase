@@ -17,7 +17,7 @@ The Clinic example carries specialty, practitioner, and visit type forward to a 
 
 ## Run the reservation tests
 
-Use Node.js `^22.13.0 || >=24.11.0` and pnpm `10.34.5` from a repository checkout. Install dependencies and run one example:
+Use Node.js `^22.13.0 || >=24.11.0` and pnpm `11.29.1` from a repository checkout. Install dependencies and run one example:
 
 ```bash
 pnpm install --frozen-lockfile

@@ -3,6 +3,7 @@ packages:
   - "apps/*"
   - "examples/*"
   - "benchmarks/*"
+pmOnFail: error
 allowBuilds:
   argon2: true
   better-sqlite3: true

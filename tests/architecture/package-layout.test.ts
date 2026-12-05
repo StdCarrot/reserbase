@@ -294,7 +294,7 @@ test("uses an isolated Node 22-compatible root test toolchain", async () => {
     ),
   ) as { engines?: { node?: string }; version?: string };
 
-  expect(rootManifest.packageManager).toBe("pnpm@10.34.5");
+  expect(rootManifest.packageManager).toBe("pnpm@11.29.1");
   expect(rootManifest.devDependencies?.vite).toBe("catalog:");
   expect(viteManifest.version).toBe("6.4.5");
   expect(viteManifest.engines?.node).toContain(">=22.0.0");

@@ -9,7 +9,7 @@ import { executeVerificationCommand } from "./verification-process.mjs";
 
 const minimumNode = "22.13.0";
 const minimumAbi = "127";
-const pnpmVersion = "10.34.5";
+const pnpmVersion = "11.29.1";
 const memoryMiB = 1152;
 
 const nativeProbe = `
