@@ -757,6 +757,8 @@ describe("CalDAV database behavior matrix", () => {
       }
     }
   }, 120_000);
+
+  // Each live fixture applies the full migration set before exercising the final migration.
   test.each(matrixTargets)("migrates and retains a legacy collection on $name", async (target) => {
     const fixture = await createDatabaseFixture(target.fixtureDialect);
     let dataSource: DataSource | undefined;
@@ -818,6 +820,6 @@ describe("CalDAV database behavior matrix", () => {
         await fixture.dispose();
       }
     }
-  });
+  }, 30_000);
 
 });

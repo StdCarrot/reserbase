@@ -1,6 +1,6 @@
 # Install Reserbase in a Next.js application
 
-Use Node.js 22.13.0 or later in the 22.x line, or Node.js 24.11.0 or later. The commands below use pnpm 11.29.1. The Next.js adapter has peers Next.js `^16.4.5`, React `^19.2.0`, and React DOM `^19.2.0`. Select matching Reserbase package versions from the same distribution. The repository [Quick Start](docs/en/quick-start.md) covers working directly from source.
+Use Node.js 22.24.0 or later in the 22.x line, or Node.js 24.11.0 or later. The commands below use pnpm 11.29.1. The Next.js adapter has peers Next.js `^16.4.5`, React `^19.2.0`, and React DOM `^19.2.0`. Select matching Reserbase package versions from the same distribution. The repository [Quick Start](docs/en/quick-start.md) covers working directly from source.
 
 If a different pnpm version is on your path, open a shell with the pinned version. Run the pnpm commands below in that shell.
 
@@ -27,21 +27,21 @@ done
 
 Run the installer from the Next.js host root, with its `package.json` and exactly one App Router directory at `app/` or `src/app/`. The installer generates TypeScript files. Install `typescript`, `@types/node`, `@types/react`, and `@types/react-dom` as development dependencies, including in a host otherwise written in JavaScript.
 
-Install `@reserbase/admin`, `@reserbase/cli`, `@reserbase/core`, `@reserbase/next`, `@reserbase/server`, and `@reserbase/typeorm` as direct dependencies of the host. The generated administration route imports `@reserbase/admin` at build time. Install TypeORM `^1.1.0` and the supported driver for the chosen dialect. Use `pg` `^8.22.0` for PostgreSQL, `mysql2` `^3.23.1` for MySQL, or `better-sqlite3` `^12.11.1` for SQLite.
+Install `@reserbase/admin`, `@reserbase/cli`, `@reserbase/core`, `@reserbase/next`, `@reserbase/server`, and `@reserbase/typeorm` as direct dependencies of the host. The generated administration route imports `@reserbase/admin` at build time. Install TypeORM `^1.1.4` and the supported driver for the chosen dialect. Use `pg` `^8.22.0` for PostgreSQL, `mysql2` `^3.23.1` for MySQL, or `better-sqlite3` `^13.2.0` for SQLite.
 
 Use `file:` paths for the Reserbase archives in the host's `package.json`, such as `"@reserbase/cli": "file:../packs/reserbase-cli-0.0.0.tgz"`. At the pnpm project root, map the Reserbase package names to the same archive paths under `overrides` in `pnpm-workspace.yaml`. Include the transitive packages `@reserbase/auth`, `@reserbase/caldav`, `@reserbase/notifications`, and `@reserbase/payments` so their references also resolve to the local distribution. Keep the host's existing dependencies and overrides.
 
-Before installing, merge the native build approvals into `pnpm-workspace.yaml`. Include `better-sqlite3` when using SQLite.
+Before installing, configure native builds in `pnpm-workspace.yaml`. Allow `argon2` when using Reserbase password authentication. The SQLite driver ships native prebuilds for Linux, macOS, and Windows on x64 and arm64. On those platforms, set `better-sqlite3: false` to use the shipped addon without running a build script.
 
 ```yaml
 allowBuilds:
   argon2: true
-  better-sqlite3: true
+  better-sqlite3: false
 ```
 
-Install the platform's native build toolchain if a prebuilt binary is unavailable. Run `pnpm install` from the host root.
+Run `pnpm install` from the host root.
 
-The default password adapter uses Argon2 0.44.0 for compatibility with Node.js 22.13.0. Deployments can retain existing password hashes created with Argon2 0.45.1 or 0.45.2.
+The default password adapter uses Argon2 0.44.0. Deployments can retain existing password hashes created with Argon2 0.45.1 or 0.45.2.
 
 Add `"typeorm"` to `serverExternalPackages` in the host's Next.js configuration. Keep existing entries and other Next.js settings. This lets TypeORM resolve the installed database driver at runtime. In a new `next.config.mjs` the setting is:
 

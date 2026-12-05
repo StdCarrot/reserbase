@@ -23,7 +23,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
   },
   "engines": {
-    "node": "^22.13.0 || >=24.11.0"
+    "node": "^22.24.0 || >=24.11.0"
   },
   "dependencies": {
     "@reserbase/core": "workspace:*"
@@ -37,10 +37,10 @@
     "typeorm": "catalog:"
   },
   "peerDependencies": {
-    "better-sqlite3": "^12.11.1",
+    "better-sqlite3": "^13.2.0",
     "mysql2": "^3.23.1",
     "pg": "^8.22.0",
-    "typeorm": "^1.1.0"
+    "typeorm": "^1.1.4"
   },
   "peerDependenciesMeta": {
     "better-sqlite3": {

@@ -27,6 +27,6 @@ for (const name of direct) manifest.dependencies["@reserbase/" + name] = archive
 await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 await writeFile(new URL("../pnpm-workspace.yaml", import.meta.url), [
   "pmOnFail: error",
-  "allowBuilds:", "  argon2: true", "  better-sqlite3: true",
+  "allowBuilds:", "  argon2: true", "  better-sqlite3: false",
   "overrides:", ...names.map((name) => `  "@reserbase/${name}": ${JSON.stringify(archives[name])}`), "",
 ].join("\n"));

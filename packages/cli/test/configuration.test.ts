@@ -38,8 +38,8 @@ async function fixture() {
     ["next", "16.4.5"],
     ["react", "19.2.0"],
     ["react-dom", "19.2.0"],
-    ["typeorm", "1.1.0"],
-    ["better-sqlite3", "12.11.1"],
+    ["typeorm", "1.1.4"],
+    ["better-sqlite3", "13.2.0"],
   ]) {
     const directory = join(root, "node_modules", name);
     await mkdir(directory, { recursive: true });
@@ -104,8 +104,6 @@ test("checks required environment names and supported installed versions without
       }))),
     },
   });
-  await expect(compatibility(root, { nodeVersion: "22.13.0" })).resolves.toMatchObject({ ok: true });
-  await expect(compatibility(root, { nodeVersion: "23.12.0" })).resolves.toMatchObject({ ok: false });
   await writeFile(join(root, "node_modules", "next", "package.json"), JSON.stringify({
     name: "next", version: "16.4.4",
   }));
@@ -119,6 +117,23 @@ test("checks required environment names and supported installed versions without
   await expect(compatibility(root)).resolves.toMatchObject({ ok: false });
 });
 
+test.each([
+  ["22.13.0", false],
+  ["22.23.0", false],
+  ["22.24.0", true],
+  ["22.24.1", true],
+  ["23.12.0", false],
+  ["24.10.0", false],
+  ["24.11.0", true],
+  ["26.9.0", true],
+])("reports Node.js %s support as %s", async (nodeVersion, supported) => {
+  const root = await fixture();
+  await expect(compatibility(root, { nodeVersion })).resolves.toMatchObject({
+    ok: supported,
+    node: { supported, version: nodeVersion },
+  });
+});
+
 test("rejects a host missing the administration package imported by generated routes", async () => {
   const root = await fixture();
   await rm(join(root, "node_modules", "@reserbase", "admin"), { recursive: true });
@@ -130,6 +145,18 @@ test("rejects a host missing the administration package imported by generated ro
   await expect(check(root, {
     env: { BOOKING_DB_FILE: "path", BOOKING_SECRET: "configured" },
   })).resolves.toMatchObject({ ok: false, missingEnvironment: [], compatibility: expected });
+});
+
+test.each([
+  ["typeorm", "1.1.0"],
+  ["better-sqlite3", "12.11.1"],
+])("rejects the previous %s baseline %s", async (name, version) => {
+  const root = await fixture();
+  await writeFile(join(root, "node_modules", name, "package.json"), JSON.stringify({ name, version }));
+  await expect(compatibility(root)).resolves.toMatchObject({
+    ok: false,
+    packages: expect.arrayContaining([{ name, status: "UNSUPPORTED", version }]),
+  });
 });
 
 test("rejects mismatched installed Reserbase package versions", async () => {

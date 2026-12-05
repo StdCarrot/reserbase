@@ -541,7 +541,7 @@ describe("Stage 4.1 exit verification", () => {
         "RESERBASE_STAGE4_1_CLIENT_EVIDENCE=/client-evidence/manifest.json",
         "--env",
         "RESERBASE_STAGE4_1_COMMIT=0123456789abcdef0123456789abcdef01234567",
-        "node:22.13.0-bookworm",
+        "node:22.24.0-bookworm",
         "sh",
         "-euc",
         [
@@ -549,14 +549,14 @@ describe("Stage 4.1 exit verification", () => {
           "cp -a /source /workspace",
           "cd /workspace",
           "npm install --global pnpm@11.29.1",
-          'test "$(node --version)" = "v22.13.0"',
+          'test "$(node --version)" = "v22.24.0"',
           'test "$(pnpm --version)" = "11.29.1"',
           "pnpm install --frozen-lockfile",
           "pnpm verify:stage-4-1 --minimum-source",
         ].join("\n"),
       ],
       command: "docker",
-      label: "Run Stage 4.1 minimum source verification on Node.js 22.13.0",
+      label: "Run Stage 4.1 minimum source verification on Node.js 22.24.0",
     });
     expect(minimum.arguments.join(" ")).not.toMatch(
       /agent-browser|--profile|--actual/u,
@@ -2048,7 +2048,7 @@ describe("Stage 4.2 exit verification", () => {
       "RESERBASE_STAGE4_2_SOURCE_ROOT=/source",
       "RESERBASE_MYSQL_PASSWORD",
       "RESERBASE_POSTGRES_PASSWORD",
-      "node:22.13.0-bookworm",
+      "node:22.24.0-bookworm",
     ]));
     expect(minimum.arguments.join("\n")).not.toMatch(
       /mysql-secret-value|postgres-secret-value/u,
@@ -2068,6 +2068,39 @@ describe("Stage 4.2 exit verification", () => {
       /client-evidence|RESERBASE_STAGE4_2_CLIENT_EVIDENCE/iu,
     );
     expect(minimum.arguments).not.toContain("--rm");
+  });
+
+  test.each([
+    ["v22.13.0", false],
+    ["v22.24.0", true],
+    ["v23.12.0", false],
+    ["v24.11.0", true],
+  ])("validates Node.js %s runtime evidence with supported=%s", async (version, supported) => {
+    const state = {
+      trackedDiff: Buffer.alloc(0),
+      trackedObjectIds: Buffer.alloc(0),
+      untrackedPaths: Buffer.alloc(0),
+    };
+    const result = runStage42Commands([{
+      arguments: ["--version"],
+      command: "node",
+      evidence: { name: "node", type: "version" },
+      label: "Record Node.js version",
+    }], {
+      dependencies: {
+        captureState: async () => state,
+        execute: async () => ({ exitCode: 0, signal: null, stderr: "", stdout: version }),
+        signals: { subscribe: () => () => undefined },
+        writeStderr: () => undefined,
+        writeStdout: () => undefined,
+      },
+      repositoryRoot,
+    });
+    if (supported) {
+      await expect(result).resolves.toMatchObject({ runtimeVersions: { node: version } });
+    } else {
+      await expect(result).rejects.toThrow("outside the supported range");
+    }
   });
 
   test("inspects minimum OOM state before proving exact container absence", async () => {

@@ -16,7 +16,7 @@ describe("Stage 5 minimum-runtime verification", () => {
     expect(command.arguments).toEqual(expect.arrayContaining([
       "/temporary/source:/source:ro",
       "RESERBASE_STAGE4_2_SOURCE_ROOT=/source",
-      "node:22.13.0-bookworm",
+      "node:22.24.0-bookworm",
     ]));
     expect(command.arguments.at(-1)).toContain(
       "pnpm verify:stage-5 --minimum-source",

@@ -166,7 +166,7 @@ export async function verifyPublicContents(source) {
   assert(/major versions[\s\S]*minor versions[\s\S]*patch versions/iu.test(release) && /compatib/iu.test(release),
     "Public versioning and compatibility rules are required");
   const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-  assert.equal(manifest.engines.node, "^22.13.0 || >=24.11.0");
+  assert.equal(manifest.engines.node, "^22.24.0 || >=24.11.0");
   return { source, publicRefs, documents: markdown.length, links: await verifyLinks(markdown), notice: true, license: "Apache-2.0" };
 }
 
@@ -220,14 +220,14 @@ async function runtimeProof(output, source, packages) {
   requireEvidenceKeys(["current", "minimum"], reports.map(({ runtime }) => runtime));
   assert(reports.every((row) => row.exitCode === 0 && row.cleanupDiagnostics?.length === 0
     && row.files && row.tests && row.source?.commit === source.commit && row.source.digest === source.digest), "Runtime evidence is incomplete");
-  assert(reports[0].version?.startsWith(process.version + " ") && /^v22\.13\.0 linux \S+ ABI 127 SQLite /u.test(reports[1].version),
+  assert(reports[0].version?.startsWith(process.version + " ") && /^v22\.24\.0 linux \S+ ABI 127 SQLite /u.test(reports[1].version),
     "Runtime/version evidence is incomplete");
   const min = records.find((row) => row.type === "runtime" && row.state === "container");
   assert(min?.exitCode === 0 && min.memory === 1152 * 1024 ** 2 && min.oomKilled === false
     && records.some((row) => row.type === "runtime" && row.runtime === "minimum" && row.state === "removed"),
   "Minimum runtime did not complete its owned container lifecycle");
   const packedConsumer = reports[1].packedConsumer;
-  assert.equal(packedConsumer?.runtime, "v22.13.0", "Missing minimum-runtime packed consumer");
+  assert.equal(packedConsumer?.runtime, "v22.24.0", "Missing minimum-runtime packed consumer");
   assert.deepEqual(packedConsumer.archives, packages.archives.map(({ filename, sha256 }) => ({ filename, sha256 })));
   assert.deepEqual(packedConsumer.consumer, packages.consumer, "Minimum-runtime packed consumer verification differs");
   return { sha256, runtimes: reports.map(({ runtime, version, files, tests }) => ({ runtime, version, files, tests })), packedConsumer };

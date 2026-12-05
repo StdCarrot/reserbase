@@ -23,7 +23,7 @@
     "typecheck:test": "tsc -p tsconfig.test.json"
   },
   "engines": {
-    "node": "^22.13.0 || >=24.11.0"
+    "node": "^22.24.0 || >=24.11.0"
   },
   "dependencies": {
     "@reserbase/core": "workspace:*"

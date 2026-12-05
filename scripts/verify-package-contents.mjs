@@ -14,12 +14,12 @@ import { verifyBookingDemo } from "./verify-docs-demo.mjs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const packages = ["admin", "auth", "caldav", "cli", "core", "next", "notifications",
   "payments", "sdk", "server", "testing", "typeorm"];
-const engine = "^22.13.0 || >=24.11.0";
+const engine = "^22.24.0 || >=24.11.0";
 const peers = {
   admin: { react: "^19.2.0", "react-dom": "^19.2.0" },
-  auth: { typeorm: "^1.1.0" },
+  auth: { typeorm: "^1.1.4" },
   next: { next: "^16.4.5", react: "^19.2.0", "react-dom": "^19.2.0" },
-  typeorm: { "better-sqlite3": "^12.11.1", mysql2: "^3.23.1", pg: "^8.22.0", typeorm: "^1.1.0" },
+  typeorm: { "better-sqlite3": "^13.2.0", mysql2: "^3.23.1", pg: "^8.22.0", typeorm: "^1.1.4" },
 };
 
 function command(file, args, cwd = root, env = process.env) {
@@ -137,7 +137,7 @@ async function runConsumer(scratch, tarballs) {
   }));
   await write("pnpm-workspace.yaml", [
     "pmOnFail: error",
-    "allowBuilds:", "  argon2: true", "  better-sqlite3: true",
+    "allowBuilds:", "  argon2: true", "  better-sqlite3: false",
     "overrides:",
     ...Object.entries(packed).map(([name, path]) => `  ${JSON.stringify(name)}: ${JSON.stringify(path)}`),
     "",
@@ -191,6 +191,7 @@ async function runConsumer(scratch, tarballs) {
     assert.equal(typeof createReserbaseClient, "function");
     const db = new SQLite(process.env.RESERBASE_DATABASE_PATH, { readonly: true });
     try {
+      assert.equal(db.prepare("SELECT sqlite_version() AS version").get().version, "3.54.1");
       assert.equal(db.prepare("SELECT COUNT(*) AS count FROM migrations").get().count, ${migration.packageMigrationCount});
     } finally { db.close(); }
   `], host, env);
@@ -274,7 +275,7 @@ async function main() {
       .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort(), packages);
     const version = JSON.parse(await readFile(join(root, "packages/core/package.json"), "utf8")).version;
     if (minimumArchives !== undefined) {
-      assert.equal(process.version, "v22.13.0");
+      assert.equal(process.version, "v22.24.0");
       const tarballs = {};
       const archives = [];
       for (const name of packages) {

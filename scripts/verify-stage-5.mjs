@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
-const minimumNodeVersion = "22.13.0";
+const minimumNodeVersion = "22.24.0";
 const pnpmVersion = "11.29.1";
 const postgresMemoryLimit = "384m";
 const mysqlMemoryLimit = "512m";

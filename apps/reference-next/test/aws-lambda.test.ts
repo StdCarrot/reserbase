@@ -37,6 +37,9 @@ type LambdaProofResult = {
     readonly cwd: string;
     readonly modules: string;
     readonly node: string;
+    readonly sqliteVersion: string;
+    readonly sqlitePackage: string;
+    readonly sqliteBinding: string;
   };
   readonly secondHealth: {
     readonly body: string;
@@ -62,15 +65,23 @@ const generatedConfigPath = resolve(
   generatedFunctionRoot,
   "apps/reference-next/open-next.config.mjs",
 );
-const requiredNativeArtifacts = [
-  "node_modules/better-sqlite3/package.json",
-  "node_modules/better-sqlite3/lib/index.js",
-  "node_modules/bindings/package.json",
-  "node_modules/file-uri-to-path/package.json",
-  "node_modules/better-sqlite3/build/Release/better_sqlite3.node",
-] as const;
-
 const nativeLambdaProof = String.raw`
+import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const handlerUrl = new URL(process.argv[1]);
+const require = createRequire(new URL("apps/reference-next/package.json", handlerUrl));
+const functionRoot = realpathSync(fileURLToPath(new URL(".", handlerUrl)));
+const Database = require("better-sqlite3");
+const database = new Database(":memory:");
+const sqliteVersion = database.prepare("SELECT sqlite_version() AS version").get().version;
+database.close();
+const sqlitePackage = relative(functionRoot, dirname(require.resolve("better-sqlite3/package.json")));
+const sqliteBinding = Object.keys(require.cache).map((file) => relative(functionRoot, file))
+  .find((file) => file.startsWith(sqlitePackage + "/prebuilds/") && file.endsWith(".node"));
+
 const generated = await import(process.argv[1]);
 const generatedConfig = await import(process.argv[2]);
 
@@ -141,6 +152,9 @@ process.stdout.write(JSON.stringify({
     cwd: process.cwd(),
     modules: process.versions.modules,
     node: process.version,
+    sqliteVersion,
+    sqlitePackage,
+    sqliteBinding,
   },
   secondHealth: healthProof(secondHealth),
 }));
@@ -162,18 +176,12 @@ describe("OpenNext AWS Lambda artifact", () => {
       const configModule = await import(pathToFileURL(compiledConfigPath).href) as {
         default: {
           default: {
-            install?: {
-              packages?: string[];
-            };
+            runtime?: string;
           };
         };
       };
 
-      expect(configModule.default.default.install?.packages).toEqual([
-        "better-sqlite3@12.11.1",
-        "bindings@1.5.0",
-        "file-uri-to-path@1.0.0",
-      ]);
+      expect(configModule.default.default.runtime).toBe("node");
     } finally {
       await rm(temporaryRoot, { force: true, recursive: true });
     }
@@ -205,12 +213,6 @@ describe("OpenNext AWS Lambda artifact", () => {
       const isolatedArtifacts = (await readdir(isolatedFunctionRoot, {
         recursive: true,
       })).map((path) => path.replaceAll("\\", "/"));
-      const nativeArtifactStats = await Promise.all(
-        requiredNativeArtifacts.map((path) => lstat(resolve(
-          isolatedFunctionRoot,
-          path,
-        ))),
-      );
       const { stderr, stdout } = await execFileAsync(
         process.execPath,
         [
@@ -247,10 +249,6 @@ describe("OpenNext AWS Lambda artifact", () => {
       });
       expect(result.anonymousHealth.statusCode).toBe(404);
       expect(result.anonymousHealth.cacheControl.split(/,\s*/u)).toContain("no-store");
-      expect(isolatedArtifacts).toEqual(expect.arrayContaining(
-        [...requiredNativeArtifacts],
-      ));
-      expect(nativeArtifactStats.every((stats) => stats.isFile())).toBe(true);
       expect(result.cacheOverrides).toMatchObject({
         cdnInvalidation: "dummy",
         incrementalCache: "dummy",
@@ -278,11 +276,25 @@ describe("OpenNext AWS Lambda artifact", () => {
         : process.version.startsWith("v24.")
           ? "137"
           : process.versions.modules;
-      expect(result.runtime).toEqual({
+      const platform = process.platform === "linux" ? "linux(?:musl)?" : process.platform;
+      expect(result.runtime).toMatchObject({
         cwd: await realpath(resolve(isolatedFunctionRoot, "apps/reference-next")),
         modules: expectedModuleAbi,
         node: process.version,
+        sqliteVersion: "3.54.1",
+        sqliteBinding: expect.stringMatching(new RegExp(
+          `/better-sqlite3/prebuilds/${platform}-${process.arch}\\.node$`,
+        )),
       });
+      const nativeArtifacts = [
+        `${result.runtime.sqlitePackage}/package.json`,
+        `${result.runtime.sqlitePackage}/lib/index.js`,
+        result.runtime.sqliteBinding,
+      ];
+      expect(isolatedArtifacts).toEqual(expect.arrayContaining(nativeArtifacts));
+      for (const path of nativeArtifacts) {
+        expect((await lstat(resolve(isolatedFunctionRoot, path))).isFile()).toBe(true);
+      }
 
       expect(result.page.statusCode).toBe(200);
       expect(result.page.body).toContain("Reserbase reference host");

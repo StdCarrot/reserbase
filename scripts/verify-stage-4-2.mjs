@@ -26,7 +26,7 @@ import {
 import { executeVerificationCommand } from "./verification-process.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
-const minimumNodeVersion = "22.13.0";
+const minimumNodeVersion = "22.24.0";
 const pnpmVersion = "11.29.1";
 const stage41GateCommit = "100c54897edfb1ae86b30083f3591ce44ca6c42a";
 const stage4OperationBaselineCommit = "fe780218c25a083e06976a3bdb2d2d357564d248";
@@ -771,7 +771,7 @@ function assertVersion(name, output) {
     if (match === null) fail("Stage 4.2 Node.js version output is invalid.");
     const major = Number(match[1]);
     const minor = Number(match[2]);
-    if (!((major === 22 && minor >= 13) || (major === 24 && minor >= 11) || major > 24)) {
+    if (!((major === 22 && minor >= 24) || (major === 24 && minor >= 11) || major > 24)) {
       fail(`Stage 4.2 Node.js version is outside the supported range: ${value}.`);
     }
   } else if (name === "pnpm" && value !== pnpmVersion) {

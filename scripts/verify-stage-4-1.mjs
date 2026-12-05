@@ -22,7 +22,7 @@ import {
 import { executeVerificationCommand } from "./verification-process.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
-const minimumNodeVersion = "22.13.0";
+const minimumNodeVersion = "22.24.0";
 const pnpmVersion = "11.29.1";
 const stage4BaselineCommit = "fe780218c25a083e06976a3bdb2d2d357564d248";
 export const STAGE41_IMPLEMENTATION_TASK_COMMITS = Object.freeze([

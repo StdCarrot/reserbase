@@ -27,7 +27,7 @@
     "test": "pnpm --filter @reserbase/example-shared^... --workspace-concurrency=1 --if-present run build && vitest run --config vitest.config.ts"
   },
   "engines": {
-    "node": "^22.13.0 || >=24.11.0"
+    "node": "^22.24.0 || >=24.11.0"
   },
   "dependencies": {
     "@reserbase/auth": "workspace:*",

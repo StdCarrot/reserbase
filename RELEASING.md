@@ -4,7 +4,7 @@ The repository uses `0.0.0` as a workspace version. Use the same release version
 
 Use major versions for incompatible public changes, minor versions for compatible additions, and patch versions for compatible fixes. Review REST and generated SDK compatibility, exported package entry points, host configuration, peer ranges, and migration and persisted-data compatibility when selecting a version. An upgrade can need a separate migration even when the public API is compatible. Describe deployment order, required host changes, and rollback limits for affected versions.
 
-Evaluate the release from its exact source. Verify the database matrix, current and minimum runtime, representative apps, browser and protocol behavior, and benchmark inputs and results. The release gate installs the same package archives into clean downstream hosts on the current runtime and Node.js 22.13.0. SDK verification compares the candidate OpenAPI contract against the retained previous public contract. Update that baseline only after reviewing compatibility and versioning evidence.
+Evaluate the release from its exact source. Verify the database matrix, current and minimum runtime, representative apps, browser and protocol behavior, and benchmark inputs and results. The release gate installs the same package archives into clean downstream hosts on the current runtime and Node.js 22.24.0. SDK verification compares the candidate OpenAPI contract against the retained previous public contract. Update that baseline only after reviewing compatibility and versioning evidence.
 
 ```sh
 pnpm verify:package-contents

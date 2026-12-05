@@ -441,13 +441,13 @@ function minimumCommand(sourceDirectory, containerName, environment) {
     "cp -a /source /workspace",
     "cd /workspace",
     "npm install --global pnpm@11.29.1",
-    "test \"$(node --version)\" = \"v22.13.0\"",
+    "test \"$(node --version)\" = \"v22.24.0\"",
     "test \"$(pnpm --version)\" = \"11.29.1\"",
     "pnpm install --frozen-lockfile",
     "pnpm verify:stage-4:source",
   ].join("\n");
   return Object.freeze({
-    label: "Run source-only Stage 4 verification on Node.js 22.13.0",
+    label: "Run source-only Stage 4 verification on Node.js 22.24.0",
     command: "docker",
     arguments: [
       "run",
@@ -465,7 +465,7 @@ function minimumCommand(sourceDirectory, containerName, environment) {
       "--env",
       "RESERBASE_POSTGRES_HOST=host.docker.internal",
       ...forwardedDatabaseEnvironment(environment),
-      "node:22.13.0-bookworm",
+      "node:22.24.0-bookworm",
       "sh",
       "-euc",
       sourceVerification,

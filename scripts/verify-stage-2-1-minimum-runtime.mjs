@@ -146,6 +146,7 @@ export function minimumRuntimeDockerCommand(
     "set -eu",
     "cp -a /source /workspace",
     "cd /workspace",
+    "test \"$(node --version)\" = \"v22.24.0\"",
     "npm install --global pnpm@11.29.1",
     "test \"$(pnpm --version)\" = \"11.29.1\"",
     "node --version",
@@ -154,7 +155,7 @@ export function minimumRuntimeDockerCommand(
     "pnpm verify:stage-2-1:source",
   ].join("\n");
   return Object.freeze({
-    label: "Run source-only verification in Node.js 22.13.0",
+    label: "Run source-only verification in Node.js 22.24.0",
     command: "docker",
     arguments: [
       "run",
@@ -170,7 +171,7 @@ export function minimumRuntimeDockerCommand(
       "--env",
       "RESERBASE_POSTGRES_HOST=host.docker.internal",
       ...containerEnvironment(environment),
-      "node:22.13.0-bookworm",
+      "node:22.24.0-bookworm",
       "sh",
       "-euc",
       containerScript,

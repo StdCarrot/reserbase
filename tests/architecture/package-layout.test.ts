@@ -14,10 +14,19 @@ const expectedWorkspaceEntries = [...expectedWorkspacePackages];
 const publicPackageEntries = expectedWorkspaceEntries.filter(([, directory]) =>
   directory.startsWith("packages/"),
 );
-const expectedNodeRuntimeRange = "^22.13.0 || >=24.11.0";
+const expectedNodeRuntimeRange = "^22.24.0 || >=24.11.0";
 const runtimeManifestEntries: readonly (readonly [string, string])[] = [
   ["reserbase", "."],
   ...expectedWorkspaceEntries,
+  ["@reserbase/example-academy", "examples/academy"],
+  ["@reserbase/example-auto-service", "examples/auto-service"],
+  ["@reserbase/example-clinic", "examples/clinic"],
+  ["@reserbase/example-meeting-room", "examples/meeting-room"],
+  ["@reserbase/example-museum", "examples/museum"],
+  ["@reserbase/example-salon", "examples/salon"],
+  ["@reserbase/example-shared", "examples/shared"],
+  ["@reserbase/reference-benchmark", "benchmarks/reference"],
+  ["reserbase-booking-demo", "docs/en/booking-demo"],
 ];
 const execFileAsync = promisify(execFile);
 
@@ -124,12 +133,10 @@ async function expectedPackageArchivePaths(packageRoot: string) {
   const sourcePaths = (await readdir(sourceRoot, { recursive: true }))
     .filter((path) => path.endsWith(".ts") || path.endsWith(".tsx"))
     .map((path) => `src/${path.replaceAll("\\", "/")}`);
-  const licensePaths = (await readdir(packageRoot))
-    .filter((path) => /^licen[cs]e(?:\..+)?$/i.test(path));
 
   return [
     ...expectedDistPaths(sourcePaths),
-    ...licensePaths,
+    "LICENSE",
     "NOTICE",
     "package.json",
   ].sort();
@@ -337,7 +344,7 @@ test("publishes TypeORM as one required host peer", async () => {
     const manifest = await readManifest(packageName, directory);
 
     expect(manifest?.dependencies?.typeorm).toBeUndefined();
-    expect(manifest?.peerDependencies?.typeorm).toBe("^1.1.0");
+    expect(manifest?.peerDependencies?.typeorm).toBe("^1.1.4");
     expect(manifest?.peerDependenciesMeta?.typeorm).toBeUndefined();
     expect(manifest?.devDependencies?.typeorm).toBe("catalog:");
   }
@@ -410,18 +417,6 @@ test("pins the reference host build dependency closure", async () => {
       outputFileTracingIncludes?: Record<string, string[]>;
     };
   };
-  const openNextConfigModule = await import(pathToFileURL(resolve(
-    repositoryRoot,
-    "apps/reference-next/open-next.config.ts",
-  )).href) as {
-    default: {
-      default?: {
-        install?: {
-          packages?: string[];
-        };
-      };
-    };
-  };
   const workspaceConfig = await readFile(
     resolve(repositoryRoot, "pnpm-workspace.yaml"),
     "utf8",
@@ -430,29 +425,15 @@ test("pins the reference host build dependency closure", async () => {
     resolve(repositoryRoot, "pnpm-lock.yaml"),
     "utf8",
   );
-  const nativePackageSpecs = [
-    "better-sqlite3@12.11.1",
-    "bindings@1.5.0",
-    "file-uri-to-path@1.0.0",
-  ];
 
   expect(host?.scripts?.prebuild).toBe(
     "pnpm --filter @reserbase/reference-next^... build",
   );
   expect(nextConfigModule.default.outputFileTracingIncludes).toEqual({
-    "/*": [
-      "./node_modules/better-sqlite3/**/*",
-      "./node_modules/bindings/**/*",
-      "./node_modules/file-uri-to-path/**/*",
-    ],
+    "/*": ["./node_modules/better-sqlite3/**/*"],
   });
-  expect(openNextConfigModule.default.default?.install?.packages).toEqual(
-    nativePackageSpecs,
-  );
-  expect(workspaceConfig).toContain("better-sqlite3: 12.11.1");
-  for (const packageSpec of nativePackageSpecs) {
-    expect(lockfile).toContain(`  ${packageSpec}:`);
-  }
+  expect(workspaceConfig).toContain("better-sqlite3: 13.2.0");
+  expect(lockfile).toContain("  better-sqlite3@13.2.0:");
 });
 
 describe("workspace dependency boundaries", () => {

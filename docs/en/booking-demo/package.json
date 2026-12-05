@@ -3,14 +3,17 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.29.1",
+  "engines": {
+    "node": "^22.24.0 || >=24.11.0"
+  },
   "scripts": {
     "build": "next build"
   },
   "dependencies": {
-    "better-sqlite3": "12.11.1",
+    "better-sqlite3": "13.2.0",
     "next": "16.4.5",
     "react": "19.2.0",
     "react-dom": "19.2.0",
-    "typeorm": "1.1.0"
+    "typeorm": "1.1.4"
   }
 }

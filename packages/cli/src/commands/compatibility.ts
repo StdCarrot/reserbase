@@ -32,11 +32,11 @@ const dependencies = [
   { packageName: "next", version: [16, 4, 5] },
   { packageName: "react", version: [19, 2, 0] },
   { packageName: "react-dom", version: [19, 2, 0] },
-  { packageName: "typeorm", version: [1, 1, 0] },
+  { packageName: "typeorm", version: [1, 1, 4] },
 ] as const satisfies readonly VersionRequirement[];
 
 const drivers = {
-  sqlite: { packageName: "better-sqlite3", version: [12, 11, 1] },
+  sqlite: { packageName: "better-sqlite3", version: [13, 2, 0] },
   postgres: { packageName: "pg", version: [8, 22, 0] },
   mysql: { packageName: "mysql2", version: [3, 23, 1] },
 } as const satisfies Record<string, VersionRequirement>;
@@ -89,7 +89,7 @@ export async function checkCompatibility(
 ): Promise<CompatibilityReport> {
   const version = versionParts(nodeVersion);
   const supported = version !== undefined && (
-    (version[0] === 22 && meetsMinimum(version, [22, 13, 0]))
+    (version[0] === 22 && meetsMinimum(version, [22, 24, 0]))
     || meetsMinimum(version, [24, 11, 0])
   );
   const warnsAboutOidc = supported && nodeVersion === process.versions.node

@@ -22,7 +22,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --jsx react-jsx --strict --skipLibCheck --types vite/client test/*.test.ts test/*.test.tsx"
   },
   "engines": {
-    "node": "^22.13.0 || >=24.11.0"
+    "node": "^22.24.0 || >=24.11.0"
   },
   "dependencies": {
     "@reserbase/core": "workspace:*",
