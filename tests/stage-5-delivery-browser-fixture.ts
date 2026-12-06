@@ -29,6 +29,7 @@ export const STAGE_5_DELIVERY_BROWSER_FIXTURE = Object.freeze({
   organizationId: "stage-five-browser-organization",
   administratorPrincipalId: "stage-five-browser-admin",
   readOnlyPrincipalId: "stage-five-browser-reader",
+  waitlistParticipantPrincipalId: "stage-five-browser-waitlist-customer",
   waitlistEntryId: "stage-five-browser-waitlist",
   occurrenceId: "stage-five-browser-occurrence",
   paymentBookingId: "stage-five-browser-payment-booking",
@@ -56,6 +57,8 @@ const readOnlyPermissions = Object.freeze([
   "reserbase.provider.read",
   "reserbase.dead-letter.read",
 ]);
+
+const waitlistParticipantPermissions = Object.freeze(["reserbase.booking.create"]);
 
 function fixtureDataSource(databasePath: string) {
   const configuration = createReserbaseDataSourceConfiguration(
@@ -94,6 +97,7 @@ export async function seedStage5DeliveryBrowserFixture(
       administratorPermissions,
     );
     const readOnly = context(fixture.readOnlyPrincipalId, readOnlyPermissions);
+    const waitlistParticipant = context(fixture.waitlistParticipantPrincipalId, waitlistParticipantPermissions);
     const tenancy = createTypeOrmTenancyRepositories(dataSource);
     await tenancy.systemOrganizations.insert({
       organizationId: fixture.organizationId,
@@ -103,6 +107,7 @@ export async function seedStage5DeliveryBrowserFixture(
     await dataSource.getRepository("ReserbasePrincipal").insert([
       { principalId: fixture.administratorPrincipalId, kind: "principal" },
       { principalId: fixture.readOnlyPrincipalId, kind: "principal" },
+      { principalId: fixture.waitlistParticipantPrincipalId, kind: "principal" },
       { principalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID, kind: "principal" },
     ]);
     await tenancy.memberships.insert(administrator, {
@@ -118,6 +123,14 @@ export async function seedStage5DeliveryBrowserFixture(
       membershipId: "stage-five-browser-reader-membership",
       permissionIds: readOnlyPermissions,
       principalId: fixture.readOnlyPrincipalId,
+      roles: ["CUSTOMER"],
+      state: "ACTIVE",
+    });
+    await tenancy.memberships.insert(waitlistParticipant, {
+      assignedScopeNodeIds: [],
+      membershipId: "stage-five-browser-waitlist-customer-membership",
+      permissionIds: waitlistParticipantPermissions,
+      principalId: fixture.waitlistParticipantPrincipalId,
       roles: ["CUSTOMER"],
       state: "ACTIVE",
     });
@@ -219,10 +232,10 @@ export async function seedStage5DeliveryBrowserFixture(
     });
     const seededAt = new Date().toISOString();
     await createTypeOrmWaitlistRepository(dataSource).insert(
-      readOnly,
+      waitlistParticipant,
       createWaitlistEntry({
         createdAt: seededAt,
-        createdByPrincipalId: fixture.readOnlyPrincipalId,
+        createdByPrincipalId: fixture.waitlistParticipantPrincipalId,
         eligibility: { status: "ELIGIBLE" },
         offerExpiresAt: null,
         organizationId: fixture.organizationId,
@@ -389,6 +402,9 @@ export async function readStage5DeliveryBrowserDurableState(
       .findOneByOrFail({ templateId: fixture.notificationTemplateId });
     const webhook = await dataSource.getRepository("ReserbaseWebhookSubscription")
       .findOneByOrFail({ subscriptionId: fixture.webhookSubscriptionId });
+    const retirements = await dataSource.getRepository("ReserbaseWebhookSecretRetirement")
+      .findBy({ organizationId: fixture.organizationId, subscriptionId: fixture.webhookSubscriptionId });
+    const retiredReferences = new Set(retirements.map(({ reference }) => reference));
     const payment = await dataSource.getRepository("ReserbasePaymentIntent")
       .findOneByOrFail({ paymentIntentId: intentIds.paymentIntentId });
     const refund = await dataSource.getRepository("ReserbaseRefundIntent")
@@ -406,6 +422,7 @@ export async function readStage5DeliveryBrowserDurableState(
         reservedQuantity: occurrence.reservedQuantity,
       },
       promotedBookings: promotedBookings.map((booking) => ({
+        createdByPrincipalId: booking.createdByPrincipalId,
         status: booking.status,
         partySize: booking.partySize,
         metadata: JSON.parse(booking.metadata),
@@ -418,8 +435,9 @@ export async function readStage5DeliveryBrowserDurableState(
         state: webhook.state,
         currentSecretVersion: webhook.currentSecretVersion,
         previousSecretVersion: webhook.previousSecretVersion,
-        hasCurrentSecretReference: webhook.currentSecretReference.length > 0,
         hasPreviousSecretReference: webhook.previousSecretReference !== null,
+        queuedRetirementCount: retiredReferences.size,
+        retainsQueuedSecretReference: retiredReferences.has(webhook.currentSecretReference),
       },
       payment: { state: payment.state },
       refund: { state: refund.state },

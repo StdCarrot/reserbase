@@ -154,6 +154,7 @@ async function seedDatabase({
   credentialProtectionKey,
   databasePath,
   profileId,
+  profileInstants,
   publicOrigin,
 }) {
   const [auth, core, persistence, typeorm] = await Promise.all([
@@ -231,6 +232,28 @@ async function seedDatabase({
       state: "ACTIVE",
       visibility: "ORGANIZATION",
     });
+    const [createStart, createEnd, updateStart, updateEnd] = profileInstants.map(({ runtimeIso }) => runtimeIso);
+    const schedule = persistence.createTypeOrmScheduleRepository(dataSource);
+    await schedule.replace(context, core.createScheduleOwnerReference({
+      kind: "OFFERING",
+      ownerId: "offering-1",
+    }), core.createSchedule({
+      bookingHorizonMinutes: 2 * 365 * 24 * 60,
+      cleanupBufferMinutes: 0,
+      duration: { kind: "FIXED", minutes: 60 },
+      exceptions: [{
+        localDate: createStart.slice(0, 10),
+        intervals: [
+          { startTime: createStart.slice(11, 16), endTime: createEnd.slice(11, 16) },
+          { startTime: updateStart.slice(11, 16), endTime: updateEnd.slice(11, 16) },
+        ],
+      }],
+      leadTimeMinutes: 0,
+      rules: [],
+      setupBufferMinutes: 0,
+      startIncrementMinutes: 60,
+      timeZone: "UTC",
+    }));
     const credentials = auth.createExchangeCredentialService({
       audience: `${publicOrigin}/api/reserbase/v1`,
       credentialProtectionKey,
@@ -456,10 +479,12 @@ async function prepareProfile(profile, directory) {
   const port = await reservePort();
   const origin = `http://127.0.0.1:${String(port)}`;
   const credentialProtectionKey = randomBytes(32);
+  const profileInstants = createProfileRuntimeInstants();
   const credentials = await seedDatabase({
     credentialProtectionKey,
     databasePath,
     profileId: profile.profileId,
+    profileInstants,
     publicOrigin: origin,
   });
   return Object.freeze({
@@ -468,6 +493,7 @@ async function prepareProfile(profile, directory) {
     databasePath,
     origin,
     port,
+    profileInstants,
   });
 }
 
@@ -476,12 +502,12 @@ async function runPreparedProfile(profile, setup, host, api) {
     credentials,
     databasePath,
     origin,
+    profileInstants,
   } = setup;
   const credential = Buffer.from(
     `${credentials.organizationId}/${credentials.principalId}`
       + `:${credentials.applicationPassword}`,
   ).toString("base64");
-  const profileInstants = createProfileRuntimeInstants();
   const templates = {
     basePath: "/reserbase/dav",
     collectionHref: `/reserbase/dav/calendars/${credentials.principalId}/bookings/`,

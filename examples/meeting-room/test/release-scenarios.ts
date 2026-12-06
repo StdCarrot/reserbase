@@ -174,7 +174,8 @@ async function meetingRoomHttp(ctx: ReleaseScenarioContext, host: Host, actors: 
       assert.equal(allocation.targetId, id.room);
       assert.equal(Number(allocation.quantity), 1);
       const before = await counts(host);
-      const invalid = await book("13:10", 409, 45);
+      const invalid = await book("13:10", 422, 45);
+      assert.equal(invalid.code, "SCHEDULE_NOT_AVAILABLE");
       const persistedState = await counts(host);
       assert.deepEqual(persistedState, before);
       return { publicState: { accepted: confirmed.status, rejected: invalid.code }, persistedState };

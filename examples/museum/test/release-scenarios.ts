@@ -210,8 +210,8 @@ async function unlimitedFlexible(context: ReleaseScenarioContext) {
   const second = await order(context, flexibleAdmission("open-gallery-entry", 75, date, 10), { actor: "companion" });
   assert.equal(second.status, 201, JSON.stringify(second.body));
   const outside = await order(context, flexibleAdmission("open-gallery-entry", 1, date, 8));
-  assert.equal(outside.status, 409, JSON.stringify(outside.body));
-  assert(["INVENTORY_CAPACITY_CONFLICT", "SCHEDULE_NOT_AVAILABLE", "RESOURCE_ASSIGNMENT_CONFLICT"].includes(outside.body.code));
+  assert.equal(outside.status, 422, JSON.stringify(outside.body));
+  assert.equal(outside.body.code, "SCHEDULE_NOT_AVAILABLE");
   const rows = await dataSource.getRepository("ReserbaseBookingAllocation").findBy({
     organizationId: museumOrganizationId, targetId: "open-gallery-entry-gate",
   });

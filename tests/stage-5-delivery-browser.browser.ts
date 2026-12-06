@@ -212,7 +212,8 @@ function createBrowserCommands(input: Readonly<{
       const secret = value?.secret;
       const created = sessionStorage.getItem("stage5CreateSecret");
       if (typeof secret === "string") sessionStorage.setItem("stage5RotateSecret", secret);
-      return { evidence: { caseId: "WEBHOOK-ROTATE", status: typeof secret === "string" && secret !== created && value.resource.signingVersion === 2 ? 200 : 500 } };
+      const overlap = Date.parse(value?.resource.previousSigningValidUntil ?? "");
+      return { evidence: { caseId: "WEBHOOK-ROTATE", status: typeof secret === "string" && secret !== created && value.resource.signingVersion === 2 && overlap > Date.now() ? 200 : 500 } };
     })()`,
   ]);
   fillQuery(commands, "webhookSubscription.read", {
@@ -237,7 +238,7 @@ function createBrowserCommands(input: Readonly<{
   });
   commands.push(evidence(
     "WEBHOOK-DISABLE",
-    "document.body.innerText.includes('\"state\": \"DISABLED\"')",
+    "document.body.innerText.includes('\"state\": \"DISABLED\"') && document.body.innerText.includes('\"previousSigningValidUntil\": null')",
   ));
 
   openPage(commands, input.origin, "payments");
@@ -513,6 +514,7 @@ try {
     || durable.occurrence.capacity !== 1
     || durable.occurrence.reservedQuantity !== 1
     || durable.promotedBookings.length !== 1
+    || durable.promotedBookings[0]?.createdByPrincipalId !== STAGE_5_DELIVERY_BROWSER_FIXTURE.waitlistParticipantPrincipalId
     || durable.promotedBookings[0]?.status !== "CONFIRMED"
     || durable.promotedBookings[0]?.partySize !== 1
     || durable.promotedBookings[0]?.metadata.waitlistEntryId
@@ -521,9 +523,10 @@ try {
     || durable.template.lifecycleState !== "INACTIVE"
     || durable.webhook.state !== "DISABLED"
     || durable.webhook.currentSecretVersion !== 2
-    || durable.webhook.previousSecretVersion !== 1
-    || !durable.webhook.hasCurrentSecretReference
-    || !durable.webhook.hasPreviousSecretReference
+    || durable.webhook.previousSecretVersion !== null
+    || durable.webhook.hasPreviousSecretReference
+    || durable.webhook.queuedRetirementCount !== 2
+    || durable.webhook.retainsQueuedSecretReference
     || durable.payment.state !== "CAPTURED"
     || durable.refund.state !== "DISPATCH_PENDING"
     || durable.deadLetter.state !== "AVAILABLE"

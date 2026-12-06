@@ -70,8 +70,9 @@ const executeFile = promisify(execFile);
 beforeAll(async () => {
   await executeFile("pnpm", ["--filter", "@reserbase/testing", "build"], {
     cwd: resolve(import.meta.dirname, ".."),
+    timeout: 60_000,
   });
-});
+}, 120_000);
 
 test("keeps TypeScript and verifier ownership protocol variables in parity", () => {
   expect({
