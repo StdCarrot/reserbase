@@ -123,11 +123,11 @@ async function fixture() {
 
 describe("delivery administration operations", () => {
   test.each([
-    { subject: "Update {{ malformed }}" },
-    { subject: "Subject\nAdditional header" },
-    { subject: "x".repeat(256) },
-    { text: "Unknown value {{unavailable}}" },
-  ])("rejects an invalid SMTP template before publishing", async (invalid) => {
+    ["a malformed placeholder", { subject: "Update {{ malformed }}" }],
+    ["a subject line break", { subject: "Subject\nAdditional header" }],
+    ["an oversized subject", { subject: "x".repeat(256) }],
+    ["an unsupported event field", { text: "Unknown value {{unavailable}}" }],
+  ] as const)("rejects an SMTP template with %s before publishing", async (_issue, invalid) => {
     const current = await fixture();
     await expect(current.service.notificationTemplate.put(context("organization-a"), {
       templateId: "booking-en",
