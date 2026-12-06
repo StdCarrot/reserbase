@@ -126,6 +126,9 @@ async function managerCanManageScope(
   if (context.principal.kind !== "principal") {
     return false;
   }
+  if (permissionId !== undefined && !context.permissions.some((grant) => grant.permissionId === permissionId)) {
+    return false;
+  }
 
   const rows = await manager.createQueryBuilder()
     .select("membership.roles", "membership_roles")

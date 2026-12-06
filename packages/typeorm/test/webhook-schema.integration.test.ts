@@ -191,7 +191,7 @@ describe("migration 20 webhook persistence", () => {
   );
 
   test.each<MatrixVariant>(variants)(
-    "enforces scoped frozen recovery and bounded metadata on %s",
+    "keeps scoped delivery identity across cutover and retains bounded metadata on %s",
     async (variant) => {
       const fixture = await createDatabaseFixture(fixtureDialect(variant));
       const databaseNamespace = namespace(variant, fixture.namespaceDatabaseName);
@@ -242,7 +242,7 @@ describe("migration 20 webhook persistence", () => {
           ...planned,
           organizationId: "organization-b",
         })).rejects.toMatchObject({ code: "WEBHOOK_EVENT_SCOPE_MISMATCH" });
-        await repository.prepare(planned);
+        await expect(repository.prepare(planned)).resolves.toMatchObject(planned);
         await repository.update(scope("organization-a"), {
           subscriptionId: "subscription-live",
           endpointUrl: "https://hooks.example.test/changed",
@@ -258,18 +258,30 @@ describe("migration 20 webhook persistence", () => {
           eventId: "webhook-live-event",
           subscriptionId: "subscription-live",
         };
-        await repository.beginAttempt(identity);
+        const currentDestination = "https://hooks.example.test/changed";
+        const retry = {
+          ...identity,
+          endpointUrl: currentDestination,
+          eventType: planned.eventType,
+          eventCreatedAt: planned.eventCreatedAt,
+          attemptCount: 1,
+        };
+        await expect(repository.beginAttempt(identity)).resolves.toMatchObject(retry);
         await expect(repository.markFailed(
           identity,
           createWebhookFailureMetadata("WEBHOOK_RESPONSE_RETRYABLE"),
           {
             responseStatus: 503,
-            responseContentType: "text/plain",
+            responseContentType: "Text/Plain; Charset=UTF-8",
             responseBytes: 65_536,
             durationMilliseconds: 60_000,
           },
         )).resolves.toMatchObject({
-          endpointUrl: "https://hooks.example.test/original",
+          ...retry,
+          responseStatus: 503,
+          responseContentType: "text/plain",
+          responseBytes: 65_536,
+          durationMilliseconds: 60_000,
           failureCode: "WEBHOOK_RESPONSE_RETRYABLE",
         });
 

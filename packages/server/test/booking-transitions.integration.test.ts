@@ -2742,6 +2742,66 @@ test("retains the previous resource allocation and queues capacity released by r
   })]);
 });
 
+test.each(["CONFIRMED", "HOLD"] as const)("retains 64 prior allocations when rescheduling a %s booking", async (status) => {
+  const { audit, customer, dataSource, requirements } = await createFixture();
+  const service = server.createBookingService({ dataSource });
+  const serviceOfferingId = "offering-on-demand";
+  const requirementIds = Array.from({ length: 64 }, (_, index) => `allocation-rule-${String(index).padStart(2, "0")}`);
+  await dataSource.getRepository("ReserbaseResource").update({
+    organizationId: customer.organizationId, resourceId: "resource-a",
+  }, { capacityValue: 64 });
+  await requirements.replace(customer, assignmentPolicy("ASSIGN_AT_HOLD"), requirementIds.map((requirementId) => (
+    requirement(requirementId, {
+      targetKind: "RESOURCE", targetId: "resource-a", deferredPoolCapacity: null, eligibleResourceIds: [],
+    })
+  )));
+  if (status === "HOLD") {
+    await typeormAdapter.createTypeOrmTenancyRepositories(dataSource).policyAssignments.put(customer, {
+      owner: { organizationId: customer.organizationId, kind: "OFFERING", ownerId: serviceOfferingId },
+      policyKey: "holdMinutes", value: { state: "VALUE", value: 120 },
+    });
+  }
+  const created = await service.createPublic(customer, {
+    serviceOfferingId,
+    requestedTime: { kind: "ON_DEMAND", startInstant: "2026-07-20T10:00:00.000Z", endInstant: "2026-07-20T11:00:00.000Z", timeZone: "UTC" },
+    partySize: 1, participantIds: [], resourceSelections: [], idempotencyKey: "create-full-allocation-set",
+  });
+  expect(created.payload).toMatchObject({ status });
+  const { bookingId, allocationIds } = created.payload as { bookingId: string; allocationIds: readonly string[] };
+  expect(allocationIds).toHaveLength(64);
+
+  const change = {
+    bookingId, resourceSelections: [], idempotencyKey: "move-full-allocation-set",
+    requestedTime: { kind: "ON_DEMAND" as const, startInstant: "2026-07-20T11:00:00.000Z", endInstant: "2026-07-20T12:00:00.000Z", timeZone: "UTC" },
+  };
+  const moved = await service.reschedulePublic(customer, change);
+  expect(moved.payload).toMatchObject({ status, startInstant: "2026-07-20T11:00:00.000Z" });
+  await expect(service.reschedulePublic(customer, change)).resolves.toEqual(moved);
+
+  const entries = await audit.list(customer);
+  const [rescheduled] = entries.filter(({ action }) => action === "booking.rescheduled");
+  const historyIds = rescheduled?.changeSummary.previousAllocationAuditEntryIds as readonly string[];
+  expect(historyIds).toHaveLength(3);
+  const history = historyIds.flatMap((auditEntryId) => {
+    const entry = entries.find((candidate) => candidate.auditEntryId === auditEntryId);
+    expect(entry).toMatchObject({
+      action: "booking.allocation.history", target: { type: "booking", id: bookingId },
+      changeSummary: { sourceAuditEntryId: rescheduled!.auditEntryId },
+    });
+    return entry?.changeSummary.previousAllocations as readonly Allocation[];
+  });
+  expect(history).toHaveLength(64);
+  expect(history.map(({ bookingAllocationId }) => bookingAllocationId).sort()).toEqual([...allocationIds].sort());
+  expect(history.map(({ resourceRequirementId }) => resourceRequirementId).sort()).toEqual(requirementIds);
+  for (const item of history) {
+    expect(item).toMatchObject({
+      targetKind: "RESOURCE", targetId: "resource-a", quantity: 1, timeZone: "UTC",
+      allocationStartInstant: "2026-07-20T10:00:00.000Z", allocationEndInstant: "2026-07-20T11:00:00.000Z",
+    });
+  }
+  expect(entries.filter(({ action }) => action === "booking.allocation.history")).toHaveLength(3);
+});
+
 test("publishes occurrences only for fixed inventory offerings", async () => {
   const fixture = await createFixture();
   const repository = typeormAdapter.createTypeOrmPublicOccurrenceRepository(fixture.dataSource);

@@ -24,15 +24,19 @@ function claimPersistenceInput(): IdempotencyStoreClaimInput {
   });
 }
 
-function claimContext() {
-  return createOrganizationOperationScope(requireOrganizationContext({
+function repositoryContext() {
+  return requireOrganizationContext({
     principal: { kind: "principal", principalId: "principal-one" },
     organizationId: "organization-one",
     locale: "en",
     timeZone: "UTC",
     permissions: Object.freeze([]),
     requestId: "request-one",
-  }));
+  });
+}
+
+function claimContext() {
+  return createOrganizationOperationScope(repositoryContext());
 }
 
 function uniqueCollision(dialect: ClaimTestDialect): Error {
@@ -135,10 +139,12 @@ function createClaimReadFixture(
 }
 
 describe("repository persistence foundations", () => {
-  test("constructs only selected tenancy and public-tenancy repositories once", () => {
-    const getRepository = vi.fn((_target: unknown) => Object.freeze({}));
+  test("caches selected tenancy adapters and opens the service repository on its first read", async () => {
+    const findOneBy = vi.fn(async () => null);
+    const getRepository = vi.fn((_target: unknown) => Object.freeze({ findOneBy }));
     const dataSource = {
       getRepository,
+      manager: { getRepository },
       isInitialized: true,
       options: { type: "better-sqlite3" },
     } as unknown as DataSource;
@@ -148,30 +154,54 @@ describe("repository persistence foundations", () => {
 
     expect(getRepository).not.toHaveBeenCalled();
     expect(tenancy.services).toBe(tenancy.services);
+    expect(getRepository).not.toHaveBeenCalled();
     expect(publicTenancy.scopes).toBe(publicTenancy.scopes);
+    expect(getRepository).toHaveBeenCalledExactlyOnceWith("ReserbaseScopeNode");
+    await expect(tenancy.services.findById(repositoryContext(), "service-one")).resolves.toBeNull();
     expect(getRepository.mock.calls.map(([target]) => target)).toEqual([
-      "ReserbaseService",
       "ReserbaseScopeNode",
+      "ReserbaseService",
     ]);
+    expect(findOneBy).toHaveBeenCalledExactlyOnceWith({ organizationId: "organization-one", serviceId: "service-one" });
   });
 
-  test("opens only the selected public catalog repository", async () => {
-    const queryBuilder = {
-      getMany: vi.fn(async () => []),
-      orderBy: vi.fn(),
-      take: vi.fn(),
-      where: vi.fn(),
+  test("loads the selected public catalog page and its assignments in one read snapshot", async () => {
+    const resource = {
+      organizationId: "organization-one", resourceId: "resource-one", primaryScopeNodeId: "scope-one",
+      displayName: "Resource one", ownerKind: "ORGANIZATION", capacityState: "UNLIMITED", state: "ACTIVE",
     };
-    queryBuilder.where.mockReturnValue(queryBuilder);
-    queryBuilder.orderBy.mockReturnValue(queryBuilder);
-    queryBuilder.take.mockReturnValue(queryBuilder);
-    const getRepository = vi.fn((_target: unknown) => ({
-      createQueryBuilder: vi.fn(() => queryBuilder),
+    const pageQuery = {
+      getMany: vi.fn(async () => [resource]),
+      orderBy: vi.fn().mockReturnThis(),
+      take: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+    };
+    const resourceQuery = {
+      select: vi.fn().mockReturnThis(),
+      addSelect: vi.fn().mockReturnThis(),
+      from: vi.fn().mockReturnThis(),
+      leftJoin: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+      andWhere: vi.fn().mockReturnThis(),
+      orderBy: vi.fn().mockReturnThis(),
+      getRawAndEntities: vi.fn(async () => ({
+        entities: [resource], raw: [{ assignment_scope_node_id: "scope-two" }],
+      })),
+    };
+    const getTransactionalRepository = vi.fn((_target: string) => ({
+      createQueryBuilder: vi.fn(() => pageQuery),
     }));
+    const manager = {
+      getRepository: getTransactionalRepository,
+      createQueryBuilder: vi.fn(() => resourceQuery),
+    } as unknown as EntityManager;
+    const transaction = vi.fn(async (_isolation: string, action: (manager: EntityManager) => Promise<unknown>) => action(manager));
+    const getRepository = vi.fn();
     const dataSource = {
       getRepository,
       isInitialized: true,
-      options: { type: "better-sqlite3" },
+      options: { type: "postgres" },
+      transaction,
     } as unknown as DataSource;
     const catalog = createTypeOrmPublicCatalogRepository(dataSource);
 
@@ -179,10 +209,15 @@ describe("repository persistence foundations", () => {
     await expect(catalog.listResources(
       claimContext(),
       createPublicCursorQuery({}),
-    )).resolves.toMatchObject({ items: [] });
-    expect(getRepository.mock.calls.map(([target]) => target)).toEqual([
-      "ReserbaseResource",
-    ]);
+    )).resolves.toMatchObject({
+      items: [{ resourceId: "resource-one", additionalScopeNodeIds: ["scope-two"] }], nextCursor: null,
+    });
+    expect(transaction).toHaveBeenCalledExactlyOnceWith("REPEATABLE READ", expect.any(Function));
+    expect(getTransactionalRepository).toHaveBeenCalledExactlyOnceWith("ReserbaseResource");
+    expect(getRepository).not.toHaveBeenCalled();
+    expect(pageQuery.where).toHaveBeenCalledExactlyOnceWith("resource.organizationId = :organizationId", { organizationId: "organization-one" });
+    expect(resourceQuery.where).toHaveBeenCalledExactlyOnceWith("resource.organizationId = :organizationId", { organizationId: "organization-one" });
+    expect(resourceQuery.andWhere).toHaveBeenCalledExactlyOnceWith("resource.resourceId = :resourceId", { resourceId: "resource-one" });
   });
 
   test("reads PostgreSQL wall time independently of the transaction start", async () => {

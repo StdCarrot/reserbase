@@ -27,13 +27,14 @@ afterEach(async () => {
 function context(
   organizationId: string,
   principalId: string,
+  permissionIds: readonly string[] = [],
 ): TrustedOrganizationContext {
   const requestContext: ReserbaseRequestContext = Object.freeze({
     principal: Object.freeze({ kind: "principal", principalId }),
     organizationId,
     locale: "en",
     timeZone: "UTC",
-    permissions: Object.freeze([]),
+    permissions: Object.freeze(permissionIds.map((permissionId) => Object.freeze({ permissionId }))),
     requestId: `request-${organizationId}-${principalId}`,
   });
   return requireOrganizationContext(requestContext);
@@ -415,12 +416,14 @@ describe("TypeORM scope hierarchy repository", () => {
     const fixture = await createFixture();
     await createTree(fixture);
     const { hierarchy, repositories, managerA, adminA } = fixture;
+    const permissionIds = ["reserbase.membership.manage", "reserbase.scope.manage"];
+    const authorizedManager = context("organization-a", "manager-a", permissionIds);
     await repositories.memberships.insert(adminA, {
       membershipId: "manage-region",
       principalId: "manager-a",
       roles: ["MANAGER"],
       assignedScopeNodeIds: ["region"],
-      permissionIds: ["reserbase.membership.manage", "reserbase.scope.manage"],
+      permissionIds,
       state: "ACTIVE",
     });
     await repositories.memberships.insert(adminA, {
@@ -431,17 +434,38 @@ describe("TypeORM scope hierarchy repository", () => {
       permissionIds: [],
       state: "ACTIVE",
     });
-    await expect(repositories.memberships.update(managerA, "region-customer", {
-      roles: ["EMPLOYEE"], assignedScopeNodeIds: ["region"], permissionIds: [],
-    }, true)).resolves.toMatchObject({ roles: ["EMPLOYEE"] });
+    const validGrant = { roles: ["MANAGER"] as const, assignedScopeNodeIds: ["location"], permissionIds: ["reserbase.scope.manage"] };
+    await expect(repositories.memberships.update(managerA, "region-customer", validGrant, true))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    await expect(repositories.memberships.update(authorizedManager, "region-customer", validGrant, true))
+      .resolves.toMatchObject(validGrant);
+    await expect(repositories.memberships.update(authorizedManager, "region-customer", {
+      ...validGrant, roles: ["EMPLOYEE"],
+    }, true)).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    await expect(repositories.memberships.update(authorizedManager, "region-customer", {
+      ...validGrant, assignedScopeNodeIds: ["sibling"],
+    }, true)).rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
 
-    await hierarchy.createScope(adminA, {
+    const child = {
       scopeNodeId: "managed-destination", displayName: "Managed destination",
-      kind: "REGION", parentScopeNodeId: "region", state: "ACTIVE",
-    });
+      kind: "REGION" as const, parentScopeNodeId: "region", state: "ACTIVE" as const,
+    };
+    await expect(hierarchy.createScope(managerA, child, true))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    await expect(hierarchy.createScope(authorizedManager, child, true)).resolves.toMatchObject(child);
     await expect(hierarchy.moveScope(managerA, "location", "managed-destination", true))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    await expect(hierarchy.moveScope(authorizedManager, "location", "managed-destination", true))
       .resolves.toMatchObject({ parentScopeNodeId: "managed-destination" });
-    await expect(hierarchy.moveScope(managerA, "location", null, true))
+    await expect(hierarchy.moveScope(authorizedManager, "location", "sibling", true))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    await expect(hierarchy.moveScope(authorizedManager, "location", null, true))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+
+    await repositories.memberships.update(adminA, "manage-region", {
+      roles: ["MANAGER"], assignedScopeNodeIds: ["region"], permissionIds: ["reserbase.membership.manage"],
+    });
+    await expect(hierarchy.moveScope(authorizedManager, "location", "region", true))
       .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
   });
 });

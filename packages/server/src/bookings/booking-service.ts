@@ -51,7 +51,7 @@ import {
 } from "@reserbase/typeorm";
 import type { DataSource, EntityManager } from "typeorm";
 
-import { createAuditService } from "../audit/audit-service.js";
+import { createAuditService, type AuditService } from "../audit/audit-service.js";
 import { createIdempotencyService } from "../idempotency/idempotency-service.js";
 import {
   projectCalDavBookingInTransaction,
@@ -286,6 +286,39 @@ function outcome(booking: Booking, creating: boolean) {
 
 function digestIdentifiers(values: readonly string[]) {
   return createHash("sha256").update(JSON.stringify([...values].sort()), "utf8").digest("hex");
+}
+
+async function previousAllocationAuditSummary(
+  audit: AuditService,
+  context: TrustedOrganizationContext,
+  sourceAuditEntryId: string,
+  previous: Booking | null,
+  booking: Booking,
+) {
+  if (previous === null || JSON.stringify(previous.allocations) === JSON.stringify(booking.allocations)) return {};
+  const previousAllocations = previous.allocations.map((allocation) => ({ ...allocation }));
+  // Each allocation uses nine JSON nodes, and the main audit can include 64 resulting IDs.
+  const inlineAllocationLimit = 20;
+  if (previousAllocations.length <= inlineAllocationLimit) return { previousAllocations };
+
+  const allocationsPerEntry = 24;
+  const previousAllocationAuditEntryIds: string[] = [];
+  for (let start = 0; start < previousAllocations.length; start += allocationsPerEntry) {
+    const auditEntryId = createHash("sha256")
+      .update(JSON.stringify(["booking.allocation.history", sourceAuditEntryId, start]))
+      .digest("hex");
+    await audit.append(context, {
+      auditEntryId,
+      action: "booking.allocation.history",
+      target: { type: "booking", id: booking.bookingId },
+      changeSummary: {
+        sourceAuditEntryId,
+        previousAllocations: previousAllocations.slice(start, start + allocationsPerEntry),
+      },
+    });
+    previousAllocationAuditEntryIds.push(auditEntryId);
+  }
+  return { previousAllocationAuditEntryIds };
 }
 
 type MutationPlan = Readonly<{
@@ -738,13 +771,13 @@ export function createBookingService(config: Readonly<{
             const audit = createAuditService({
               store: createTypeOrmAuditRepository(dataSource, manager),
             });
+            const allocationHistory = await previousAllocationAuditSummary(audit, context, plan.auditEntryId, previous, booking);
             await audit.append(context, createAuditAppendInput({
               auditEntryId: plan.auditEntryId,
               action: plan.action,
               target: { type: "booking", id: booking.bookingId },
               changeSummary: {
-                ...(previous === null || JSON.stringify(previous.allocations) === JSON.stringify(booking.allocations)
-                  ? {} : { previousAllocations: previous.allocations.map((allocation) => ({ ...allocation })) }),
+                ...allocationHistory,
                 allocationIds: booking.allocations.map(
                   ({ bookingAllocationId }) => bookingAllocationId,
                 ),
