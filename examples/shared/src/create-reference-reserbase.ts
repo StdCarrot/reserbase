@@ -109,6 +109,7 @@ export interface ReferenceReserbaseConfig {
   readonly checkReadiness: ReserbaseConfig["readinessProbe"]["check"];
   readonly migrationDiagnostics?: ReserbaseServerConfig<DataSource>["migrationDiagnostics"];
   readonly diagnostics?: ReserbaseServerConfig<DataSource>["diagnostics"];
+  readonly rateLimit?: ReserbaseServerConfig<DataSource>["rateLimit"];
   readonly operationalProbeToken?: string;
   readonly identityConfiguration: ReturnType<typeof resolveReferenceIdentityConfiguration>;
   readonly credentialProtectionKey: Uint8Array;
@@ -426,6 +427,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     },
     publicMountPaths,
     diagnostics: config.diagnostics,
+    rateLimit: config.rateLimit,
     operationalProbeAccess: createOperationalProbeBearerAccess(config.operationalProbeToken),
     decorateResponse(response) {
       response.headers.set(

@@ -63,6 +63,7 @@ function databaseUrl(env: NodeJS.ProcessEnv, dialect: "postgres" | "mysql") {
 interface AcceptanceFixtureModule {
   readonly configureDataSource?: (dataSource: DataSource) => void;
   readonly configureHost?: (host: ExampleProductionHost) => void;
+  readonly admissionLimit?: number;
 }
 
 function resolveAcceptanceFixture(
@@ -88,15 +89,16 @@ function resolveAcceptanceFixture(
   if (typeof fixture !== "object" || fixture === null) {
     throw new TypeError("The example fixture module is invalid.");
   }
-  const { configureDataSource, configureHost } = fixture as AcceptanceFixtureModule;
+  const { configureDataSource, configureHost, admissionLimit } = fixture as AcceptanceFixtureModule;
   if (
     (configureDataSource !== undefined && typeof configureDataSource !== "function")
     || (configureHost !== undefined && typeof configureHost !== "function")
-    || (configureHost === undefined && configureDataSource === undefined)
+    || (admissionLimit !== undefined && !Number.isSafeInteger(admissionLimit))
+    || (configureHost === undefined && configureDataSource === undefined && admissionLimit === undefined)
   ) {
-    throw new TypeError("The example fixture must export configureDataSource or configureHost.");
+    throw new TypeError("The example fixture must export a valid configureDataSource, configureHost, or admissionLimit.");
   }
-  return { configureDataSource, configureHost };
+  return { configureDataSource, configureHost, admissionLimit };
 }
 
 export interface ExampleProductionHost extends ReferenceReserbaseHost {
@@ -192,6 +194,8 @@ export function createExampleProductionHost(config: ExampleProductionHostConfig)
     schedulingCancellationReasons: config.schedulingCancellationReasons,
     browserSession: ["academy", "museum", "salon"].includes(config.scenario),
     diagnostics: config.diagnostics,
+    rateLimit: fixture?.admissionLimit === undefined
+      ? undefined : { admission: { limit: fixture.admissionLimit } },
     renderer: config.renderer,
     requestContext: { sessionCookieName: "__Host-reserbase_session" },
   });

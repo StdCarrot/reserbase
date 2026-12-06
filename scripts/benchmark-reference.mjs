@@ -202,6 +202,8 @@ async function benchmark(engine, context) {
       ...variables,
       RESERBASE_DATABASE_URL: url("database", config.port),
       RESERBASE_OPERATIONAL_PROBE_TOKEN: probeToken,
+      RESERBASE_EXAMPLE_ACCEPTANCE: "1",
+      RESERBASE_EXAMPLE_FIXTURE_MODULE: "/workspace/benchmarks/reference/admission-fixture.mjs",
     });
     docker("run", "-d", "--name", app, "--network", owner, ...label,
       "--cpus", String(config.appCpus), "--memory", String(config.memoryBytes), "--memory-swap", String(config.memoryBytes),

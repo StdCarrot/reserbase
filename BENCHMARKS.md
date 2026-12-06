@@ -33,6 +33,8 @@ The p95 values use the nearest rank of client dispatch-to-response timings. Avai
 
 Run both engines sequentially on a Docker host with Linux cgroup v2. Choose a new evidence directory under an existing parent directory.
 
+The loopback benchmark fixture sets the shared pre-authentication admission budget to 6,500 requests per 60 seconds to accommodate the 100-request-per-second workload. The authenticated rate limit and booking contention checks still apply. The published measurements predate the shared admission limiter.
+
 ```sh
 pnpm benchmark:reference /tmp/reserbase-reference-run
 node --experimental-strip-types benchmarks/reference/report.ts compare \
