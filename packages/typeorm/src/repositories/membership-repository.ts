@@ -10,19 +10,18 @@ import {
   type TrustedOrganizationContext,
   type UpdateOrganizationMembershipInput,
 } from "@reserbase/core";
-import { In, type DataSource, type EntityManager, type ObjectLiteral } from "typeorm";
+import { type DataSource, type EntityManager, type ObjectLiteral } from "typeorm";
 
 import { membershipScopeAssignmentEntityName } from "../entities/membership-scope-assignment.js";
 import { membershipEntityName } from "../entities/membership.js";
 import { principalEntityName } from "../entities/principal.js";
-import { scopeAncestryEntityName } from "../entities/scope-ancestry.js";
 import { scopeNodeEntityName } from "../entities/scope-node.js";
+import { exactIdentityComparison } from "./exact-identity.js";
+import { coversLinkedScopes } from "./live-operation-authority.js";
 import { requireOrganizationLock } from "./scope-hierarchy-repository.js";
 import {
   normalizeForeignKeyFailure,
   requireDistinctIdentifiers,
-  requireGlobalRelation,
-  requireTenantRelations,
   tenantIdentity,
   tenantRecordNotFound,
 } from "./repository-errors.js";
@@ -32,6 +31,7 @@ async function findMembership(
   manager: EntityManager,
   where: Readonly<{ organizationId: string; membershipId: string }>,
 ): Promise<OrganizationMembership | null> {
+  const exact = (left: string, right: string) => exactIdentityComparison(manager.connection, left, right);
   const result = await manager.createQueryBuilder()
     .select("membership")
     .addSelect("assignment.scopeNodeId", "assignment_scope_node_id")
@@ -39,11 +39,10 @@ async function findMembership(
     .leftJoin(
       membershipScopeAssignmentEntityName,
       "assignment",
-      "assignment.organizationId = membership.organizationId "
-        + "AND assignment.membershipId = membership.membershipId",
+      `${exact("assignment.organizationId", "membership.organizationId")} AND ${exact("assignment.membershipId", "membership.membershipId")}`,
     )
-    .where("membership.organizationId = :organizationId", where)
-    .andWhere("membership.membershipId = :membershipId", where)
+    .where(exact("membership.organizationId", ":organizationId"), where)
+    .andWhere(exact("membership.membershipId", ":membershipId"), where)
     .orderBy("assignment.scopeNodeId", "ASC")
     .getRawAndEntities();
   const row = result.entities[0];
@@ -69,19 +68,18 @@ async function validateRelations(
   manager: EntityManager,
   membership: OrganizationMembership,
 ): Promise<void> {
-  await requireGlobalRelation(
-    manager,
-    principalEntityName,
-    "principalId",
-    membership.principalId,
-  );
-  await requireTenantRelations(
-    manager,
-    scopeNodeEntityName,
-    membership.organizationId,
-    "scopeNodeId",
-    membership.assignedScopeNodeIds,
-  );
+  const { organizationId, principalId, assignedScopeNodeIds } = membership;
+  const exact = (left: string, right: string) => exactIdentityComparison(manager.connection, left, right);
+  const principal = await manager.getRepository(principalEntityName).createQueryBuilder("principal")
+    .where(exact("principal.principalId", ":principalId"), { principalId }).getExists();
+  if (!principal) throw tenantRecordNotFound();
+  if (assignedScopeNodeIds.length === 0) return;
+  const scopes = await manager.getRepository(scopeNodeEntityName).createQueryBuilder("scope")
+    .where(exact("scope.organizationId", ":organizationId"), { organizationId })
+    .andWhere("scope.scopeNodeId IN (:...assignedScopeNodeIds)", { assignedScopeNodeIds })
+    .getMany();
+  const scopeIds = new Set(scopes.map(({ scopeNodeId }) => scopeNodeId));
+  if (!assignedScopeNodeIds.every((id) => scopeIds.has(id))) throw tenantRecordNotFound();
 }
 
 async function replaceAssignments(
@@ -110,10 +108,14 @@ async function authorizeMembershipChange(
 ) {
   if (context.principal.kind !== "principal") throw membershipDenial();
   const { organizationId } = context;
-  const actor = await manager.getRepository(membershipEntityName).findOneBy({
-    organizationId, principalId: context.principal.principalId, state: "ACTIVE",
-  });
-  const current = typeof actor?.membershipId === "string"
+  const exact = (left: string, right: string) => exactIdentityComparison(manager.connection, left, right);
+  const actor = await manager.getRepository(membershipEntityName).createQueryBuilder("actor")
+    .innerJoin(principalEntityName, "principal", exact("principal.principalId", "actor.principalId"))
+    .where(exact("actor.organizationId", ":organizationId"), { organizationId })
+    .andWhere(exact("actor.principalId", ":principalId"), { principalId: context.principal.principalId })
+    .orderBy("actor.membershipId", "ASC")
+    .getOne();
+  const current = typeof actor?.membershipId === "string" && actor.state === "ACTIVE"
     ? await findMembership(manager, { organizationId, membershipId: actor.membershipId })
     : null;
   const permissions = new Set(context.permissions.map(({ permissionId }) => permissionId));
@@ -128,12 +130,7 @@ async function authorizeMembershipChange(
       && (!permissions.has(permission) || !current.permissionIds.includes(permission)))
   ))) throw membershipDenial();
   const scopes = [...new Set(targets.flatMap((target) => target.assignedScopeNodeIds))];
-  const ancestry = await manager.getRepository(scopeAncestryEntityName).findBy({
-    organizationId,
-    ancestorScopeNodeId: In([...current.assignedScopeNodeIds]),
-    descendantScopeNodeId: In(scopes),
-  });
-  if (new Set(ancestry.map(({ descendantScopeNodeId }) => descendantScopeNodeId)).size !== scopes.length) {
+  if (!await coversLinkedScopes(manager, organizationId, [current.membershipId], scopes)) {
     throw membershipDenial();
   }
 }
@@ -248,9 +245,9 @@ export function createMembershipRepository(
       };
       return access.write(async (manager) => {
         await requireOrganizationLock(manager, where.organizationId, lock, authorize);
+        const existing = await findMembership(manager, where);
+        if (existing === null) throw authorize ? membershipDenial() : tenantRecordNotFound();
         if (authorize) {
-          const existing = await findMembership(manager, where);
-          if (existing === null) throw membershipDenial();
           await authorizeMembershipChange(manager, context, existing, null);
         }
         const result = await manager.getRepository(membershipEntityName).update(

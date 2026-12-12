@@ -562,6 +562,11 @@ async function claimCandidate(
 
 interface TypeOrmWaitlistRepository extends WaitlistRepository {
   insertConfigured(context: TrustedOrganizationContext, entry: WaitlistEntry): Promise<WaitlistEntry>;
+  findById(
+    context: TrustedOrganizationContext,
+    waitlistEntryId: string,
+    options?: Readonly<{ lockForUpdate?: boolean }>,
+  ): Promise<WaitlistEntry | null>;
   acceptOffer(
     context: TrustedOrganizationContext,
     waitlistEntryId: string,
@@ -653,15 +658,23 @@ export function createTypeOrmWaitlistRepository(
       return insertEntry(context, entry, true);
     },
 
-    async findById(context, waitlistEntryId) {
+    async findById(context, waitlistEntryId, options) {
       const actor = requireActor(context);
-      const row = await readManager.getRepository<WaitlistEntryRecord>(
+      const manager = options?.lockForUpdate
+        ? requireActiveTransactionManager(dataSource, readManager)
+        : readManager;
+      const row = await manager.getRepository<WaitlistEntryRecord>(
         waitlistEntryEntityName,
       )
-        .findOneBy({
-          organizationId: actor.organizationId,
-          waitlistEntryId: requireIdentifier(waitlistEntryId),
-        }) as WaitlistEntryRecord | null;
+        .findOne({
+          where: {
+            organizationId: actor.organizationId,
+            waitlistEntryId: requireIdentifier(waitlistEntryId),
+          },
+          lock: options?.lockForUpdate && locksRows(manager)
+            ? { mode: "pessimistic_write" }
+            : undefined,
+        });
       return row === null ? null : entryFor(row);
     },
 

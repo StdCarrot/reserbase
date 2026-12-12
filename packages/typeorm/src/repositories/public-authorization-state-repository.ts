@@ -134,13 +134,17 @@ async function coveredScopeIds(
   if (ancestorIds.length === 0 || scopeIds.length === 0) {
     return new Set<string>();
   }
+  const exact = (left: string, right: string) => exactIdentityComparison(dataSource, left, right);
   const rows = await dataSource.getRepository<ScopeAncestryRecord>(
     scopeAncestryEntityName,
-  ).findBy({
-    organizationId: activeOrganizationId,
-    ancestorScopeNodeId: In(ancestorIds),
-    descendantScopeNodeId: In(scopeIds),
-  });
+  ).createQueryBuilder("ancestry")
+    .innerJoin(scopeNodeEntityName, "ancestor",
+      `${exact("ancestor.organizationId", "ancestry.organizationId")} AND ${exact("ancestor.scopeNodeId", "ancestry.ancestorScopeNodeId")}`)
+    .innerJoin(scopeNodeEntityName, "descendant",
+      `${exact("descendant.organizationId", "ancestry.organizationId")} AND ${exact("descendant.scopeNodeId", "ancestry.descendantScopeNodeId")}`)
+    .where(exact("ancestry.organizationId", ":organizationId"), { organizationId: activeOrganizationId })
+    .andWhere("ancestry.ancestorScopeNodeId IN (:...ancestorIds)", { ancestorIds })
+    .andWhere("ancestry.descendantScopeNodeId IN (:...scopeIds)", { scopeIds }).getMany();
   return new Set(rows.flatMap((row) => (
     row.organizationId === activeOrganizationId
     && ancestorIds.includes(row.ancestorScopeNodeId)
@@ -243,10 +247,12 @@ export function createTypeOrmPublicAuthorizationStateRepository(
 
     async findOfferingScope(scope, serviceOfferingId) {
       return runDatabaseOperation(dataSource, async () => (
-        (await dataSource.getRepository<ServiceOfferingRecord>(serviceOfferingEntityName).findOne({
-          where: { organizationId: organizationId(scope), serviceOfferingId: requireIdentifier(serviceOfferingId) },
-          select: { scopeNodeId: true },
-        }))?.scopeNodeId ?? null
+        (await dataSource.getRepository<ServiceOfferingRecord>(serviceOfferingEntityName).createQueryBuilder("offering")
+          .select("offering.scopeNodeId")
+          .where(exact("offering.organizationId", ":organizationId"), { organizationId: organizationId(scope) })
+          .andWhere(exact("offering.serviceOfferingId", ":serviceOfferingId"), {
+            serviceOfferingId: requireIdentifier(serviceOfferingId),
+          }).getOne())?.scopeNodeId ?? null
       ));
     },
 
@@ -254,15 +260,16 @@ export function createTypeOrmPublicAuthorizationStateRepository(
       const ownerOrganizationId = organizationId(scope);
       const bookingId = requireIdentifier(suppliedBookingId);
       return runDatabaseOperation(dataSource, async () => {
-        const booking = await dataSource.getRepository(bookingEntityName).findOne({
-          where: { organizationId: ownerOrganizationId, bookingId },
-          select: { scopeNodeId: true },
-        });
+        const booking = await dataSource.getRepository(bookingEntityName).createQueryBuilder("booking")
+          .select("booking.scopeNodeId")
+          .where(exact("booking.organizationId", ":organizationId"), { organizationId: ownerOrganizationId })
+          .andWhere(exact("booking.bookingId", ":bookingId"), { bookingId }).getOne();
         if (booking === null) return null;
-        const allocations = await dataSource.getRepository(bookingAllocationEntityName).find({
-          where: { organizationId: ownerOrganizationId, bookingId, targetKind: "RESOURCE" },
-          select: { targetId: true },
-        });
+        const allocations = await dataSource.getRepository(bookingAllocationEntityName).createQueryBuilder("allocation")
+          .select("allocation.targetId")
+          .where(exact("allocation.organizationId", ":organizationId"), { organizationId: ownerOrganizationId })
+          .andWhere(exact("allocation.bookingId", ":bookingId"), { bookingId })
+          .andWhere("allocation.targetKind = 'RESOURCE'").getMany();
         return {
           scopeNodeId: requireIdentifier(booking.scopeNodeId),
           resourceIds: identifiers(allocations.map(({ targetId }) => requireIdentifier(targetId))),
@@ -306,15 +313,25 @@ export function createTypeOrmPublicAuthorizationStateRepository(
       return runDatabaseOperation(dataSource, async () => {
         switch (target.kind) {
           case "SERVICE": {
-            if (!await dataSource.getRepository(serviceEntityName).existsBy({ organizationId, serviceId: id })) return null;
+            const exists = await dataSource.getRepository(serviceEntityName).createQueryBuilder("service")
+              .where(exact("service.organizationId", ":organizationId"), { organizationId })
+              .andWhere(exact("service.serviceId", ":serviceId"), { serviceId: id }).getExists();
+            if (!exists) return null;
             const offerings = await dataSource.getRepository<ServiceOfferingRecord>(serviceOfferingEntityName)
-              .find({ where: { organizationId, serviceId: id }, select: { scopeNodeId: true } });
+              .createQueryBuilder("offering").select("offering.scopeNodeId")
+              .where(exact("offering.organizationId", ":organizationId"), { organizationId })
+              .andWhere(exact("offering.serviceId", ":serviceId"), { serviceId: id }).getMany();
             return identifiers(offerings.map(({ scopeNodeId }) => scopeNodeId));
           }
           case "RESOURCE_POOL": {
-            if (!await dataSource.getRepository(resourcePoolEntityName).existsBy({ organizationId, resourcePoolId: id })) return null;
+            const exists = await dataSource.getRepository(resourcePoolEntityName).createQueryBuilder("pool")
+              .where(exact("pool.organizationId", ":organizationId"), { organizationId })
+              .andWhere(exact("pool.resourcePoolId", ":resourcePoolId"), { resourcePoolId: id }).getExists();
+            if (!exists) return null;
             const members = await dataSource.getRepository(resourcePoolMembershipEntityName)
-              .findBy({ organizationId, resourcePoolId: id });
+              .createQueryBuilder("poolMember")
+              .where(exact("poolMember.organizationId", ":organizationId"), { organizationId })
+              .andWhere(exact("poolMember.resourcePoolId", ":resourcePoolId"), { resourcePoolId: id }).getMany();
             const resources = await resourcesWithScopes(dataSource, organizationId,
               members.map(({ resourceId }) => requireIdentifier(resourceId)));
             return resources.length === members.length
@@ -345,12 +362,15 @@ export function createTypeOrmPublicAuthorizationStateRepository(
       const activeOrganizationId = organizationId(scope);
       const resourceIds = identifiers(suppliedResourceIds);
       if (resourceIds.length === 0) return true;
-      return runDatabaseOperation(dataSource, async () => (
-        await dataSource.getRepository(resourceEntityName).countBy({
+      return runDatabaseOperation(dataSource, async () => {
+        const rows = await dataSource.getRepository<ResourceRecord>(resourceEntityName).findBy({
           organizationId: activeOrganizationId,
           resourceId: In(resourceIds),
-        }) === resourceIds.length
-      ));
+        });
+        const exactIds = new Set(rows.filter((row) => row.organizationId === activeOrganizationId)
+          .map(({ resourceId }) => resourceId));
+        return resourceIds.every((id) => exactIds.has(id));
+      });
     },
 
     async isEveryResourceWithin(scope, ancestorScopeNodeIds, suppliedResourceIds) {
@@ -384,10 +404,7 @@ export function createTypeOrmPublicAuthorizationStateRepository(
       const activeOrganizationId = organizationId(scope);
       const normalizedPrincipalId = requireIdentifier(principalId);
       const resourceIds = identifiers(suppliedResourceIds);
-      const membership = await publicTenancy.memberships.findByPrincipalId(
-        scope,
-        normalizedPrincipalId,
-      );
+      const membership = await findExactMembership(scope, normalizedPrincipalId);
       if (membership === null || membership.state !== "ACTIVE") return false;
       return runDatabaseOperation(dataSource, async () => {
         const resources = await resourcesWithScopes(
@@ -437,10 +454,9 @@ export function createTypeOrmPublicAuthorizationStateRepository(
       return runDatabaseOperation(dataSource, async () => {
         const row = await dataSource.getRepository<BookingRecord>(
           bookingEntityName,
-        ).findOneBy({
-          organizationId: activeOrganizationId,
-          bookingId: normalizedBookingId,
-        });
+        ).createQueryBuilder("booking")
+          .where(exact("booking.organizationId", ":organizationId"), { organizationId: activeOrganizationId })
+          .andWhere(exact("booking.bookingId", ":bookingId"), { bookingId: normalizedBookingId }).getOne();
         return row !== null && (
           row.createdByPrincipalId === normalizedPrincipalId
           || parseParticipantIds(row.participantIds).includes(normalizedPrincipalId)

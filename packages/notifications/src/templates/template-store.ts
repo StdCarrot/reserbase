@@ -28,17 +28,41 @@ const localeText: Readonly<Record<BundledLocale, Readonly<{
   fr: Object.freeze({ subject: "Mise à jour de réservation {{aggregateId}}", text: "Votre réservation {{aggregateId}} a été mise à jour." }),
 });
 
+const waitlistOfferText = Object.freeze({
+  en: {
+    subject: "A place is available for your booking",
+    text: "We are holding a place for booking {{bookingId}}. Accept the waitlist offer before it expires and complete any remaining booking requirements.",
+  },
+  ko: {
+    subject: "예약 가능한 자리가 생겼습니다",
+    text: "예약 {{bookingId}}에 자리를 임시로 확보했습니다. 제안이 만료되기 전에 대기자 명단에서 제안을 수락하고 남은 예약 절차를 완료해 주세요.",
+  },
+  ja: {
+    subject: "予約に空きが出ました",
+    text: "予約 {{bookingId}} の枠を仮押さえしました。期限までにウェイティングリストからの案内を承諾し、残りの予約手続きを完了してください。",
+  },
+  de: {
+    subject: "Ein Platz für Ihre Buchung ist frei",
+    text: "Wir halten einen Platz für Ihre Buchung {{bookingId}} frei. Nehmen Sie das Wartelistenangebot vor Ablauf an und schließen Sie die weiteren Buchungsschritte ab.",
+  },
+  fr: {
+    subject: "Une place est disponible pour votre réservation",
+    text: "Nous retenons une place pour votre réservation {{bookingId}}. Acceptez l’offre de la liste d’attente avant son expiration et terminez les démarches restantes.",
+  },
+});
+
 function catalog(locale: BundledLocale) {
   const templates: Record<string, BundledTemplate> = {};
   for (const eventType of BOOKING_NOTIFICATION_EVENT_TYPES) {
+    const content = eventType === "waitlist.offered" ? waitlistOfferText[locale] : localeText[locale];
     templates[eventType] = Object.freeze({
       templateId: `bundled.${eventType}.${locale}`,
       eventType,
       locale,
       revision: 1,
       lifecycleState: "ACTIVE",
-      subject: localeText[locale].subject,
-      text: localeText[locale].text,
+      subject: content.subject,
+      text: content.text,
       html: null,
     });
   }

@@ -7,9 +7,12 @@ import { expect, test } from "vitest";
 
 import { createPaymentSagaService } from "../src/payments/payment-service.js";
 
-test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1")(
-  "retains a capture without advancing a hold that expires while inventory is locked",
-  async () => {
+test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1").each([
+  { observeCapture: true, description: "retains a capture without advancing" },
+  { observeCapture: false, description: "rejects a fresh payment intent on" },
+])(
+  "$description a hold that expires while inventory is locked",
+  async ({ observeCapture }) => {
     const fixture = await createDatabaseFixture("postgres");
     const source = fixture.createDataSource(database.createReserbaseDataSourceConfiguration(
       database.createDatabaseNamespace({ dialect: "postgres", schema: "capture_race" }),
@@ -132,16 +135,16 @@ test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1")(
       );
       await expect(book("hold", true)).resolves.toMatchObject({ status: "HOLD" });
       const saga = createPaymentSagaService({ dataSource: source });
-      const createdIntent = await saga.paymentIntent.create(context, {
+      const request = {
         bookingId: "hold",
         idempotencyKey: "create-hold-payment",
-      });
-      const { paymentIntentId } = createdIntent.payload as { paymentIntentId: string };
-      const event: core.PaymentProviderEvent = {
+      };
+      const receipt = observeCapture ? await saga.paymentIntent.create(context, request) : null;
+      const event: core.PaymentProviderEvent | null = receipt === null ? null : {
         eventId: "external-capture",
         organizationId: context.organizationId,
         intentKind: "PAYMENT",
-        reserbaseIntentId: paymentIntentId,
+        reserbaseIntentId: (receipt.payload as { paymentIntentId: string }).paymentIntentId,
         kind: "CAPTURED",
         amountMinor: 2500,
         currency: "USD",
@@ -150,7 +153,7 @@ test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1")(
       };
 
       const blocker = source.createQueryRunner();
-      let capture: ReturnType<typeof saga.reconcileProviderEvent> | undefined;
+      let payment: Promise<core.ApplicationResult> | undefined;
       try {
         await blocker.startTransaction();
         await blocker.manager.getRepository("ReserbaseInventoryGuard")
@@ -158,8 +161,10 @@ test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1")(
           .setLock("pessimistic_write").getOneOrFail();
         const [backend] = await blocker.query("SELECT pg_backend_pid() AS pid") as { pid: number }[];
         expect(backend?.pid).toBeTypeOf("number");
-        capture = saga.reconcileProviderEvent(context, event);
-        void capture.catch(() => undefined);
+        payment = event === null
+          ? saga.paymentIntent.create(context, request)
+          : saga.reconcileProviderEvent(context, event);
+        void payment.catch(() => undefined);
         // Observe the server's actual lock wait before advancing the expiration boundary.
         const waitUntil = performance.now() + 2_000;
         let blockedBeforeExpiry = false;
@@ -185,11 +190,16 @@ test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1")(
       } finally {
         if (blocker.isTransactionActive) await blocker.rollbackTransaction();
         await blocker.release();
-        await capture?.catch(() => undefined);
+        await payment?.catch(() => undefined);
       }
-      await expect(capture).resolves.toMatchObject({ payload: { state: "CAPTURED" } });
-      await expect(saga.reconcileProviderEvent(context, event))
-        .resolves.toMatchObject({ payload: { state: "CAPTURED" } });
+      if (event === null) {
+        await expect(payment).rejects.toMatchObject({ code: "PAYMENT_NOT_REQUIRED" });
+        await expect(source.getRepository("ReserbasePaymentIntent").count()).resolves.toBe(0);
+      } else {
+        await expect(payment).resolves.toMatchObject({ payload: { state: "CAPTURED" } });
+        await expect(saga.reconcileProviderEvent(context, event))
+          .resolves.toMatchObject({ payload: { state: "CAPTURED" } });
+      }
       await expect(source.getRepository("ReserbaseBooking").findOneBy({ bookingId: "hold" }))
         .resolves.toMatchObject({
           status: "HOLD",
@@ -197,7 +207,7 @@ test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1")(
         });
       await expect(source.getRepository("ReserbaseOutboxRecord").countBy({
         eventType: "payment.captured",
-      })).resolves.toBe(1);
+      })).resolves.toBe(observeCapture ? 1 : 0);
       await expect(book("replacement", false)).resolves.toMatchObject({ status: "CONFIRMED" });
       await expect(book("over-capacity", false)).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
     } finally {

@@ -241,6 +241,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
   }
   const restRouter = config.operations === undefined
       && config.extensionRegistry === undefined
+      && config.restContextPolicy?.read === undefined
     ? undefined
     : createRestRouter({
         core: { resolveRequestContext },
@@ -251,6 +252,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
         publicMountPaths: config.publicMountPaths,
         cors: config.cors,
         rateLimit,
+        ...(config.restContextPolicy === undefined ? {} : { contextPolicy: config.restContextPolicy }),
         initializeDataSource,
       });
   const authRoutes = config.auth === undefined

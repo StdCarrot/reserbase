@@ -14,7 +14,6 @@ import {
   type OutboxAppendInput,
   type OutboxAdministrationStore,
   type OutboxAttempt,
-  type OutboxClaimInput,
   type OutboxClaimedRecord,
   type OutboxLeaseIdentity,
   type OutboxRecord,
@@ -46,6 +45,9 @@ const MAX_BATCH_SIZE = 100;
 const MAX_LEASE_SECONDS = 3_600;
 const MAX_DELAY_SECONDS = 7 * 24 * 3_600;
 const ATTEMPT_START_DEADLINE = Symbol("outbox attempt start deadline");
+
+type TypeOrmOutboxRepository = OutboxStore & OutboxAdministrationStore
+  & Required<Pick<OutboxStore, "claimWithResult">>;
 
 function boundedText(value: unknown, label: string, maximum: number) {
   if (typeof value !== "string" || value.trim().length === 0 || Array.from(value).length > maximum) {
@@ -222,13 +224,13 @@ async function recordAttemptStart(
 export function createTypeOrmOutboxRepository(
   dataSource: DataSource,
   suppliedManager?: EntityManager,
-): OutboxStore & OutboxAdministrationStore {
+): TypeOrmOutboxRepository {
   if (!dataSource.isInitialized) throw new TypeError("The supplied DataSource must be initialized.");
   const manager = suppliedManager === undefined
     ? undefined
     : requireActiveTransactionManager(dataSource, suppliedManager);
 
-  return Object.freeze<OutboxStore & OutboxAdministrationStore>({
+  const outbox: TypeOrmOutboxRepository = {
     readDiagnostics(signal) {
       return manager === undefined
         ? runDatabaseOperation(dataSource, () => readDeliveryDiagnostics(dataSource.manager, signal))
@@ -288,7 +290,12 @@ export function createTypeOrmOutboxRepository(
         : operation(requireActiveTransactionManager(dataSource, manager));
     },
 
-    async claim(suppliedInput: OutboxClaimInput) {
+    async claim(suppliedInput) {
+      const result = await outbox.claimWithResult(suppliedInput);
+      return result.claimed;
+    },
+
+    async claimWithResult(suppliedInput) {
       const batchSize = positiveInteger(suppliedInput.batchSize, "Outbox claim batch size", MAX_BATCH_SIZE);
       const jobId = boundedText(suppliedInput.jobId, "Outbox claim job identifier", 128);
       const hostAttemptLimit = positiveInteger(suppliedInput.attemptLimit, "Outbox host attempt limit", 100);
@@ -335,6 +342,7 @@ export function createTypeOrmOutboxRepository(
               : 0)
         )).slice(0, batchSize);
         const claimed: OutboxClaimedRecord[] = [];
+        let deadLettered = 0;
         for (const row of eligible) {
           const effectiveAttemptLimit = Math.min(
             Number(row.attemptLimit),
@@ -344,12 +352,13 @@ export function createTypeOrmOutboxRepository(
             row.state === "AVAILABLE"
             && Number(row.cycleAttemptCount) >= effectiveAttemptLimit
           ) {
-            await activeManager.getRepository<OutboxRecordRow>(
+            const transition = await activeManager.getRepository<OutboxRecordRow>(
               outboxRecordEntityName,
             ).update(
               { eventId: row.eventId, state: "AVAILABLE" },
               { state: "DEAD_LETTER" },
             );
+            deadLettered += transition.affected ?? 0;
             continue;
           }
           if (row.state === "LEASED") {
@@ -377,7 +386,7 @@ export function createTypeOrmOutboxRepository(
               },
             );
             if (exhausted) {
-              await activeManager.getRepository<OutboxRecordRow>(
+              const transition = await activeManager.getRepository<OutboxRecordRow>(
                 outboxRecordEntityName,
               ).update(
                 {
@@ -393,6 +402,7 @@ export function createTypeOrmOutboxRepository(
                   leaseExpiresAt: null,
                 },
               );
+              deadLettered += transition.affected ?? 0;
               continue;
             }
           }
@@ -414,7 +424,7 @@ export function createTypeOrmOutboxRepository(
             attemptNumber: deferAttempt ? attemptNumber + 1 : attemptNumber,
           }));
         }
-        return Object.freeze(claimed);
+        return Object.freeze({ claimed: Object.freeze(claimed), deadLettered });
       };
       return manager === undefined
         ? writeTransaction(dataSource, operation, "READ COMMITTED")
@@ -619,5 +629,6 @@ export function createTypeOrmOutboxRepository(
         ? runDatabaseOperation(dataSource, () => operation(dataSource.manager))
         : operation(requireActiveTransactionManager(dataSource, manager));
     },
-  });
+  };
+  return Object.freeze(outbox);
 }

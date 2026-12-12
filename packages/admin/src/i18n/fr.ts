@@ -8,6 +8,8 @@ export const FRENCH_ADMIN_CATALOG = Object.freeze({
   "admin.navigation": "Administration",
   "admin.empty": "Aucune section d’administration n’est disponible.",
   "admin.pageUnavailable": "Cette page d’administration n’est pas disponible.",
+  "admin.sessionChanged": "Votre session de navigation a changé.",
+  "admin.reload": "Recharger l’administration",
   "admin.loading": "Chargement des données d’administration…",
   "admin.errorCodeLabel": "Code d’erreur",
   "admin.requestLabel": "Requête",

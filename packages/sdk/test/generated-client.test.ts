@@ -8,6 +8,7 @@ import {
   createReserbaseClient,
   type ApiCredentialResource,
   type ApplicationPasswordResource,
+  type AvailabilityReadInput,
   type OAuthClientResource,
   type OneTimeSecretIssuance,
   type WebhookSubscriptionResource,
@@ -36,6 +37,31 @@ describe("generated v1 client", () => {
     await expect(client.bookingRead({ path: { bookingId: "." } })).rejects.toThrow(TypeError);
     await expect(client.bookingRead({ path: { bookingId: "booking/one" } })).rejects.toThrow(TypeError);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test("requires availability inputs on the typed and generic client paths", async () => {
+    const requests: Request[] = [];
+    const fetch = vi.fn(async (request: Request) => {
+      requests.push(request);
+      return Response.json([]);
+    });
+    const client = createReserbaseClient({ baseUrl: "https://example.test/v1", fetch });
+    expectTypeOf(client.availabilityRead).parameters.toEqualTypeOf<[AvailabilityReadInput]>();
+    expectTypeOf<AvailabilityReadInput["query"]>().toEqualTypeOf<{
+      readonly serviceOfferingId: string;
+      readonly startLocalDate: string;
+      readonly endLocalDate: string;
+      readonly durationMinutes: number;
+      readonly displayTimeZone?: string;
+    }>();
+    await expect(client.invoke("availability.read")).rejects.toThrow("Query field serviceOfferingId is required.");
+    await expect(client.invoke("availability.read", { query: { serviceOfferingId: "offering" } }))
+      .rejects.toThrow("Query field startLocalDate is required.");
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(client.availabilityRead({ query: {
+      serviceOfferingId: "offering", startLocalDate: "2030-08-01", endLocalDate: "2030-08-02", durationMinutes: 60,
+    } })).resolves.toEqual([]);
+    expect(new URL(requests[0]!.url).searchParams.get("durationMinutes")).toBe("60");
   });
 
   test("requires valid JSON with the declared media type in application successes", async () => {

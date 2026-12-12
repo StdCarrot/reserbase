@@ -220,13 +220,16 @@ describe("bounded leased job runtime", () => {
   test("dead-letters an available event before dispatch when the host attempt limit is lowered", async () => {
     const dataSource = await fixture();
     await append(dataSource, "lowered-host-limit", 3);
-    let calls = 0;
+    const dispatched: string[] = [];
     const runner = createJobRunner({
       outboxStore: createTypeOrmOutboxRepository(dataSource),
       registry: createJobRegistry([{
         jobId: "test.delivery",
-        run() {
-          calls += 1;
+        run(event) {
+          dispatched.push(event.eventId);
+          if (event.eventId === "permanent-failure") {
+            throw new JobPermanentError("REJECTED", "permanent failure");
+          }
           throw new JobTransientError("TEMPORARY", "retry later");
         },
       }]),
@@ -237,9 +240,20 @@ describe("bounded leased job runtime", () => {
       { eventId: "lowered-host-limit" },
       { availableAt: new Date("2000-01-01T00:00:00.000Z") },
     );
-    await expect(runner.runOnce({ jobId: "test.delivery", batchSize: 1, attemptLimit: 1, deadlineMilliseconds: 5_000, leaseDurationSeconds: 30, leaseOwner: "worker-lowered" }))
-      .resolves.toMatchObject({ claimed: 0, succeeded: 0, retried: 0 });
-    expect(calls).toBe(1);
+    await append(dataSource, "permanent-failure");
+    const loweredLimit = {
+      jobId: "test.delivery",
+      batchSize: 2,
+      attemptLimit: 1,
+      deadlineMilliseconds: 5_000,
+      leaseDurationSeconds: 30,
+      leaseOwner: "worker-lowered",
+    };
+    await expect(runner.runOnce(loweredLimit))
+      .resolves.toMatchObject({ claimed: 1, succeeded: 0, retried: 0, deadLettered: 2 });
+    await expect(runner.runOnce(loweredLimit))
+      .resolves.toMatchObject({ claimed: 0, deadLettered: 0 });
+    expect(dispatched).toEqual(["lowered-host-limit", "permanent-failure"]);
     await expect(dataSource.getRepository("ReserbaseOutboxRecord").findOneByOrFail({ eventId: "lowered-host-limit" }))
       .resolves.toMatchObject({ state: "DEAD_LETTER", attemptCount: 1, cycleAttemptCount: 1 });
   });
@@ -308,8 +322,13 @@ describe("bounded leased job runtime", () => {
       { state: "LEASED" },
       { leaseExpiresAt: new Date("2000-01-01T00:00:00.000Z") },
     );
-    await expect(runner.runOnce({ ...input, leaseOwner: "recovery" })).resolves.toMatchObject({ succeeded: 1 });
+    await expect(runner.runOnce({ ...input, leaseOwner: "recovery" })).resolves.toMatchObject({
+      claimed: 1, succeeded: 1, deadLettered: 1,
+    });
     expect(calls).toEqual(["a-timeout", "b-tail"]);
+    await expect(store.listAttempts("a-timeout")).resolves.toMatchObject([{
+      attemptNumber: 1, outcome: "DEAD_LETTER", errorCode: "LEASE_EXPIRED",
+    }]);
     await expect(store.listAttempts("b-tail")).resolves.toMatchObject([{ attemptNumber: 1, outcome: "SUCCEEDED" }]);
   });
 

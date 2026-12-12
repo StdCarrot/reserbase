@@ -92,6 +92,17 @@ describe("Stage 5 public delivery registry", () => {
     )))).toThrow(
       "Stage 5 server delivery operation waitlist.readOwn is incomplete.",
     );
+    for (const operationId of ["paymentIntent.create", "paymentIntent.cancel"]) {
+      for (const permissionAlternatives of [
+        [["reserbase.payment.create"]],
+        [["reserbase.payment.manage"]],
+        [["reserbase.payment.create", "reserbase.payment.manage"]],
+      ]) {
+        expect(() => assertStage5ServerDeliveryContracts(actual.map((entry) => (
+          entry.operationId === operationId ? { ...entry, permissionAlternatives } : entry
+        )))).toThrow(`Stage 5 server delivery operation ${operationId} is incomplete.`);
+      }
+    }
     expect(() => assertStage5ServerDeliveryContracts(actual.map((entry) => (
       entry.operationId === "providerState.list"
         ? { ...entry, scope: "UNSCOPED" }

@@ -33,7 +33,9 @@ describe("host installation", () => {
     expect(await readdir(root)).toEqual(["app", "package.json"]);
     await applyInstallation(root, proposal.review);
     const route = await readFile(join(root, "app/api/reserbase/v1/[[...path]]/route.ts"), "utf8");
+    const admin = await readFile(join(root, "app/admin/reserbase/[[...path]]/page.tsx"), "utf8");
     expect(route).toContain('runtime = "nodejs"');
+    expect(admin).toContain("csrfCookieName={csrfCookieName}");
     expect((await planInstallation(root)).diff).toBe("");
   });
 

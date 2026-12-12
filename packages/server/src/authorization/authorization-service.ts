@@ -35,6 +35,7 @@ export type {
 
 export interface PublicAuthorizationTarget {
   readonly scopeNodeIds?: readonly string[];
+  readonly scopeMoveToRoot?: true;
   readonly resourceIds?: readonly string[];
   readonly catalogTarget?: PublicCatalogAuthorizationTarget;
   readonly bookingId?: string;
@@ -262,6 +263,7 @@ function snapshotCatalogTarget(
 function snapshotTarget(value: unknown): PublicAuthorizationTarget {
   const target = snapshotRecord(value, "Public authorization target", [
     "scopeNodeIds",
+    "scopeMoveToRoot",
     "resourceIds",
     "catalogTarget",
     "bookingId",
@@ -282,11 +284,15 @@ function snapshotTarget(value: unknown): PublicAuthorizationTarget {
     && record.kind !== "REFUND_INTENT") {
     return invalid("Record scope target", "has an invalid kind");
   }
+  if (target.scopeMoveToRoot !== undefined && target.scopeMoveToRoot !== true) {
+    return invalid("Top-level scope move target", "is invalid");
+  }
   return Object.freeze({
     scopeNodeIds: snapshotIdentifiers(
       target.scopeNodeIds,
       "Public authorization scope identifiers",
     ),
+    scopeMoveToRoot: target.scopeMoveToRoot,
     resourceIds: snapshotIdentifiers(
       target.resourceIds,
       "Public authorization resource identifiers",
@@ -550,9 +556,13 @@ const managerReadProjections = new Set([
   ...queryAuthorizedProjections,
   "scope.read", "resource.read", "resourcePool.read", "service.read", "serviceOffering.read", "occurrence.read",
 ]);
+const linkedCatalogProjections = new Set([
+  "resourcePool.list", "resourcePool.read", "service.list", "service.read",
+]);
 
 const requiredRecordScopes = new Map<string, PublicRecordScopeTarget["kind"]>([
   ["waitlist.promote", "WAITLIST_ENTRY"],
+  ["paymentIntent.cancel", "PAYMENT_INTENT"],
   ["paymentIntent.reconcile", "PAYMENT_INTENT"],
   ["refundIntent.createFull", "PAYMENT_INTENT"],
   ["refundIntent.createPartial", "PAYMENT_INTENT"],
@@ -633,6 +643,12 @@ async function organizationAlternativeMatches(
       if (requiredRecordScopes.has(operationId) && requiredRecordScopes.get(operationId) !== target.recordScopeTarget?.kind) {
         return false;
       }
+      if (operationId === "paymentIntent.create") {
+        if (target.bookingId === undefined) return false;
+        const booking = await state.findBookingAuthorityTarget?.(scope, target.bookingId);
+        if (booking == null) return false;
+        target = { ...target, scopeNodeIds: [...(target.scopeNodeIds ?? []), booking.scopeNodeId] };
+      }
       if (queryAuthorizedProjections.has(operationId)) {
         return membership.roles.some((role) => alternative.authority.kind === "SCOPE"
           && alternative.authority.roles.includes(role)
@@ -644,10 +660,11 @@ async function organizationAlternativeMatches(
         membership,
         alternative.authority,
         target,
-        (operationId === "scope.create" || operationId === "policy.readResolved" || operationId === "service.create"
+        (operationId === "scope.move" && target.scopeMoveToRoot === true)
+        || ((operationId === "scope.create" || operationId === "policy.readResolved" || operationId === "service.create"
           || operationId === "resourcePool.create")
           && (target.scopeNodeIds ?? []).length === 0 && (target.resourceIds ?? []).length === 0
-          && target.catalogTarget === undefined,
+          && target.catalogTarget === undefined),
       );
     case "RESOURCE":
       if (operationId.startsWith("booking.") || operationId.startsWith("bookingSeries.") && operationId !== "bookingSeries.create") {
@@ -823,6 +840,9 @@ export function createPublicAuthorizationService(config: Readonly<{
             return createOrganizationOperationScope(organizationContext!, {
               kind: "MANAGER_SUBTREE", permissionId: alternative.permissionIds[0]!,
             });
+          }
+          if (linkedCatalogProjections.has(definition.operationId) && !membership.roles.includes("ORG_ADMIN")) {
+            return createOrganizationOperationScope(organizationContext!, { kind: "LINKED_CATALOG" });
           }
           return organizationScope;
         }

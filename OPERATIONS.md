@@ -54,9 +54,15 @@ Replacing an active authenticator requires proof of the existing factor. A fresh
 
 OAuth consent accepts a matching interactive password or external sign-in session. Resource bearer credentials cannot submit account-security or consent forms. A custom interaction service must implement `resolveInteractiveSession` if it supplies these forms. A custom renderer for the bundled routes must submit the sign-in factor as `verificationCode`, accept `accountProof` for existing-factor proof on TOTP setup, and return the setup `challenge` unmodified with the new authenticator code at confirmation.
 
+The reference and example host compositions accept same-origin sign-in links through `externalProviders`. The host owns each provider's start and callback routes, binds the state to the initiating browser, and verifies the provider response before calling `externalSignIn.complete`. Pass the configured provider identifier and callback URI to `externalSignIn.begin` and `externalSignIn.complete`. The `authorize` callback checks the linked principal's eligibility, including host suspension, and selects any organization from trusted host state. The composition requires an active membership for that organization. Accounts subject to local TOTP use the password sign-in flow. The host callback applies the session cookie, rotates the CSRF proof, and validates the return destination.
+
 Creating an API credential or CalDAV application password requires a verified first-party interactive session and current management authority in the selected organization. Move scripts that issued credentials with a bearer token to an authorized first-party session. A bearer token with the applicable permissions can still list or revoke credentials. The default identity adapter attests the session. A host-owned adapter supplies `authenticationMethod: "interactive"` through trusted server context after verifying the session.
 
 User authorizations for organization-scoped REST or CalDAV access require a verified active organization. The grant binds that organization to the account and client at consent. Code exchange and refresh preserve the original organization and check that its membership remains active. To access another organization or continue organization access from a grant issued before binding was introduced, select the intended organization in the host and complete authorization again. OpenID Connect sign-in without a resource and Client Credentials continue to work without an active organization. The upgrade uses the existing protocol storage.
+
+REST and CalDAV resource access tokens are signed JWTs. An OpenID Connect grant requested without a resource can issue an opaque access token for UserInfo. REST and CalDAV reject that token.
+
+The reference and example hosts use permission version zero by default. An embedding host can supply `permissionVersion` to use a shared version source for interactive sessions, API credential exchange, and OAuth resource JWT issuance and verification across REST and CalDAV. Resolve the current version from the principal and optional organization. For tenantless Client Credentials, the principal identifier is the OAuth client identifier. Use a stable, nonnegative signed 32-bit value and advance it to invalidate existing sessions and JWTs for that context. Membership, resource permissions, and credential revocation remain live checks.
 
 Disabling an OAuth client immediately invalidates its existing organization-bound resource access tokens when using the built-in verifier. The verifier checks the current client and organization membership on each request.
 
@@ -70,7 +76,11 @@ Run the job with `kind: "MAINTENANCE"`, `jobId: "maintenance.audit-retention"`, 
 
 Monitor job outcomes, outbox lag and dead letters, payment and refund reconciliation age, and inventory retries. Use the authorized dead-letter operations to inspect the failure, repair its cause, and explicitly replay the event when safe. Check effects against the downstream provider before replaying an ambiguous result. The bundled payment provider is for deterministic examples and tests. Configure a production provider if the host moves funds.
 
+The TypeORM outbox reports dead letters created while claiming work, including exhausted leases and available events already at the configured attempt limit. A run's `deadLettered` count includes these transitions and any dead letters created while finalizing failed attempts. Custom outbox stores can report claim-time transitions through `claimWithResult`.
+
 Verified captures remain recorded even if the booking has closed. When a captured payment and a booking rejection both exist, the payment service records any refund due under the stored policy once, regardless of which event arrived first.
+
+After a booking hold expires, the payment worker cancels an intent locally when the attempt history verifies the create job is on its first attempt and the intent has no provider observation or unresolved result. An earlier attempt or provider observation requires reconciliation with the existing intent identifier. A lookup miss leaves the provider outcome unresolved.
 
 For a previously captured and rejected booking missing its policy refund request, run an authorized `paymentIntent.reconcile` with a fresh idempotency key so a confirmed capture can enqueue the request. The reference worker can also recover the request when an existing `booking.rejected` dead letter is replayed. If a manual refund reserved the refundable balance and later failed, verify its final outcome with the provider and use `refundIntent.createFull` for the remaining amount if due under the stored policy.
 
@@ -82,7 +92,7 @@ Restrict webhook worker egress to approved HTTPS destinations. The bundled webho
 
 Use implicit TLS with a trusted relay certificate for SMTP authentication. The built-in transport supports plaintext SMTP without credentials for trusted relays.
 
-The TypeORM audit-retention job redacts SMTP recipient identifiers, addresses and rendered messages after 30 days for delivered, dead-lettered and terminal render-failure records. Configure `notificationSnapshotRetentionSeconds` on the maintenance repository to change the window. The job retains stable delivery identities and outcomes. A replay can send to eligible recipients whose snapshots still exist.
+The TypeORM audit-retention job redacts SMTP recipient identifiers, addresses and rendered messages after 30 days for delivered, dead-lettered and terminal render-failure records. The render-failure window starts when the recipient's failure is recorded, regardless of when the outbox event finishes. Configure `notificationSnapshotRetentionSeconds` on the maintenance repository to change the window. The job retains stable delivery identities and outcomes. A replay can send to eligible recipients whose snapshots still exist.
 
 When composing webhook administration, supply an `issuanceTransaction` that binds the subscription repository and audit store to the same database transaction. Pass the repository created by `createTypeOrmBookingDeliveryProgressRepository` as the booking delivery handler's `progress` to checkpoint completed effects across retries.
 

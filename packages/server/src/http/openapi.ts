@@ -302,7 +302,7 @@ function operationObject(
     ...route.queryKeys.map((name) => parameter(
       name,
       "query",
-      bookingHost && definition.operationId === "availability.read" && name !== "displayTimeZone",
+      route.requiredQueryKeys?.includes(name) ?? false,
       name === "limit" && route.adapter === "CURSOR" ? cursorLimitSchema : publicFieldSchema(name),
     )),
     ...(definition.organizationContextRequired && !bookingHost && organizationContext === "HOST_RESOLVED"
@@ -671,7 +671,7 @@ export function findOpenApiBreakingChanges(
   return Object.freeze(issues);
 }
 
-/** Compare with the retained contract after correcting its documented cursor bound. */
+/** Compare with the retained contract after correcting its request metadata. */
 export function findRetainedOpenApiBreakingChanges(
   baseline: unknown,
   candidate: unknown,
@@ -679,14 +679,20 @@ export function findRetainedOpenApiBreakingChanges(
   const supportedBaseline = structuredClone(baseline);
   const priorOperations = indexOperations(supportedBaseline);
   for (const route of CORE_ROUTES) {
-    if (route.adapter !== "CURSOR") continue;
     const parameters = priorOperations.get(route.operationId)?.operation.parameters;
     if (!Array.isArray(parameters)) continue;
     for (const parameterValue of parameters) {
       const parameter = record(parameterValue);
-      if (parameter?.in === "query" && parameter.name === "limit"
+      if (parameter?.in !== "query") continue;
+      if (route.adapter === "CURSOR" && parameter.name === "limit"
         && isDeepStrictEqual(parameter.schema, publicFieldSchema("limit"))) {
         parameter.schema = cursorLimitSchema;
+      }
+      if (route.operationId === "availability.read" && parameter.required === false
+        && (parameter.name === "serviceOfferingId" || parameter.name === "startLocalDate"
+          || parameter.name === "endLocalDate" || parameter.name === "durationMinutes")
+        && isDeepStrictEqual(parameter.schema, publicFieldSchema(parameter.name))) {
+        parameter.required = true;
       }
     }
   }

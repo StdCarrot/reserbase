@@ -152,6 +152,29 @@ describe("versioned REST API", () => {
     expect(second.bodyUsed).toBe(false);
   });
 
+  test("requires all availability query inputs before invoking the operation", async () => {
+    const operations = operationRegistry();
+    const instance = server({ operations });
+    const path = "https://example.test/api/reserbase/v1/availability";
+    const validQuery = new URLSearchParams({
+      serviceOfferingId: "offering-one",
+      startLocalDate: "2030-08-01",
+      endLocalDate: "2030-08-02",
+      durationMinutes: "60",
+    });
+    for (const field of validQuery.keys()) {
+      const incomplete = new URLSearchParams(validQuery);
+      incomplete.delete(field);
+      const response = await instance.handle(new Request(`${path}?${incomplete}`));
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ code: "REQUEST_VALIDATION_FAILED" });
+    }
+    expect(operations["availability.read"]).not.toHaveBeenCalled();
+
+    expect((await instance.handle(new Request(`${path}?${validQuery}`))).status).toBe(200);
+    expect(operations["availability.read"]).toHaveBeenCalledTimes(1);
+  });
+
   test("maps the complete operation catalog to one unique authorized route", () => {
     expect(CORE_ROUTES).toHaveLength(117);
     expect(new Set(CORE_ROUTES.map(({ operationId }) => operationId)))
@@ -485,7 +508,7 @@ describe("versioned REST API", () => {
           ? { recordScopeTarget: { kind: "PAYMENT_INTENT", id: candidate.input.paymentIntentId } }
           : "refundIntentId" in candidate.input
             ? { recordScopeTarget: { kind: "REFUND_INTENT", id: candidate.input.refundIntentId } }
-            : {},
+            : { bookingId: candidate.input.bookingId },
         arguments: [candidate.input],
       });
     }

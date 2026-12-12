@@ -219,6 +219,22 @@ function cancellationReason(value: unknown) {
   return value as string | null;
 }
 
+function requirePublicBookingInstant(value: unknown): UtcInstant {
+  const parts = typeof value === "string"
+    ? /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u.exec(value)
+    : null;
+  if (parts === null) {
+    return invalid("Booking instant", "must include an explicit UTC or numeric offset");
+  }
+  const [, dateTime, fraction = ""] = parts;
+  const local = requireUtcInstant(`${dateTime}.${fraction.padEnd(3, "0")}Z`);
+  const offset = parts[3]!;
+  if (offset === "Z") return local;
+  const minutes = Number(offset.slice(1, 3)) * 60 + Number(offset.slice(4));
+  const offsetMilliseconds = (offset[0] === "+" ? minutes : -minutes) * 60_000;
+  return requireUtcInstant(new Date(Date.parse(local) - offsetMilliseconds).toISOString());
+}
+
 export function createPublicRequestedTime(value: unknown): PublicRequestedTime {
   const kindSnapshot = snapshotRecord(
     value,
@@ -238,8 +254,8 @@ export function createPublicRequestedTime(value: unknown): PublicRequestedTime {
       const interval = snapshotRecord(snapshot.expectedInterval, "Expected occurrence interval", [
         "startInstant", "endInstant",
       ]);
-      const startInstant = requireUtcInstant(interval.startInstant);
-      const endInstant = requireUtcInstant(interval.endInstant);
+      const startInstant = requirePublicBookingInstant(interval.startInstant);
+      const endInstant = requirePublicBookingInstant(interval.endInstant);
       if (startInstant >= endInstant) {
         return invalid("Expected occurrence interval", "must be ordered");
       }
@@ -257,8 +273,8 @@ export function createPublicRequestedTime(value: unknown): PublicRequestedTime {
       "Public requested time",
       ["kind", "startInstant", "endInstant", "timeZone"],
     );
-    const startInstant = requireUtcInstant(snapshot.startInstant);
-    const endInstant = requireUtcInstant(snapshot.endInstant);
+    const startInstant = requirePublicBookingInstant(snapshot.startInstant);
+    const endInstant = requirePublicBookingInstant(snapshot.endInstant);
     if (startInstant >= endInstant) {
       return invalid("Public requested time", "range must be ordered");
     }

@@ -72,6 +72,7 @@ export interface CoreRouteDefinition {
   readonly optionalBodyKeys?: readonly string[];
   readonly bodyRequired: boolean;
   readonly queryKeys: readonly string[];
+  readonly requiredQueryKeys?: readonly string[];
   readonly numericQueryKeys: readonly string[];
   readonly adapter: CoreRouteAdapter;
   readonly identifierParameter?: string;
@@ -86,6 +87,7 @@ type RouteInput = Readonly<{
   optionalBodyKeys?: readonly string[];
   bodyRequired?: boolean;
   queryKeys?: readonly string[];
+  requiredQueryKeys?: readonly string[];
   numericQueryKeys?: readonly string[];
   identifierParameter?: string;
 }>;
@@ -102,6 +104,9 @@ function route(input: RouteInput): CoreRouteDefinition {
     }),
     bodyRequired: input.bodyRequired ?? false,
     queryKeys: Object.freeze([...(input.queryKeys ?? [])]),
+    ...(input.requiredQueryKeys === undefined ? {} : {
+      requiredQueryKeys: Object.freeze([...input.requiredQueryKeys]),
+    }),
     numericQueryKeys: Object.freeze([...(input.numericQueryKeys ?? [])]),
     ...(input.identifierParameter === undefined
       ? {}
@@ -299,6 +304,7 @@ const definitions = [
       "serviceOfferingId", "startLocalDate", "endLocalDate", "durationMinutes",
       "displayTimeZone",
     ],
+    requiredQueryKeys: ["serviceOfferingId", "startLocalDate", "endLocalDate", "durationMinutes"],
     numericQueryKeys: ["durationMinutes"],
   }),
   cursorRoute("occurrence.list", "/occurrences"),
@@ -863,8 +869,8 @@ export function coreRouteAuthorizationTarget(
     ...(definition.operationId === "scope.create" && typeof value?.parentScopeNodeId === "string"
       ? [value.parentScopeNodeId]
       : []),
-    ...(definition.operationId === "scope.move" && typeof value?.newParentScopeNodeId === "string"
-      ? [value.newParentScopeNodeId]
+    ...(definition.operationId === "scope.move" && typeof argument?.newParentScopeNodeId === "string"
+      ? [argument.newParentScopeNodeId]
       : []),
     ...(definition.identifierParameter === "scopeNodeId"
       ? [identifier(input, "scopeNodeId")]
@@ -877,12 +883,16 @@ export function coreRouteAuthorizationTarget(
   const operationId = definition.operationId;
   const target: Record<string, unknown> = {};
   if (scopeNodeIds.length > 0) target.scopeNodeIds = scopeNodeIds;
+  if (operationId === "scope.move" && argument?.newParentScopeNodeId === null) {
+    target.scopeMoveToRoot = true;
+  }
   if (selectedResourceIds.length > 0) target.resourceIds = selectedResourceIds;
   if (definition.identifierParameter === "occurrenceId" && operationId.startsWith("occurrence.")) {
     target.occurrenceId = identifier(input, "occurrenceId");
   }
-  if (operationId.startsWith("booking.")
-    && operationId !== "booking.create" && operationId !== "booking.list") {
+  if ((operationId.startsWith("booking.")
+    && operationId !== "booking.create" && operationId !== "booking.list")
+    || operationId === "paymentIntent.create") {
     target.bookingId = identifier(input, "bookingId");
   }
   if (operationId.startsWith("bookingSeries.")) {

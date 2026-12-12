@@ -14,6 +14,7 @@ import {
   CORE_OPERATION_CATALOG,
   type PublicOperationDefinition,
 } from "../operations/core-operation-catalog.js";
+import { canonicalMountPath } from "../canonical-mount-path.js";
 import type { PublicMountPaths } from "../public-mount-paths.js";
 import { apiErrorFromUnknown, HttpBoundaryError } from "./api-error.js";
 import {
@@ -311,7 +312,16 @@ export interface RestRouterConfig {
   readonly publicMountPaths: PublicMountPaths;
   readonly cors: ResolvedCorsConfig;
   readonly rateLimit: ResolvedRateLimitConfig & { readonly store: NonNullable<ResolvedRateLimitConfig["store"]> };
+  readonly contextPolicy?: RestContextPolicy;
   readonly initializeDataSource: () => Promise<void>;
+}
+
+export interface RestContextPolicy {
+  readonly check?: (request: Request, context: ReserbaseRequestContext) => void | Promise<void>;
+  readonly read?: Readonly<{
+    path: string;
+    result(context: ReserbaseRequestContext): unknown;
+  }>;
 }
 
 export interface RestRouter {
@@ -347,6 +357,13 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
   const enabledRoutes = compiledRoutes.filter(({ definition }) => (
     Object.hasOwn(config.operations ?? {}, definition.operationId)
   ));
+  const contextRead = config.contextPolicy?.read;
+  if (contextRead !== undefined && (
+    matches(canonicalMountPath(contextRead.path), enabledRoutes).length !== 0
+    || (config.extensionRegistry?.match(contextRead.path).length ?? 0) !== 0
+  )) {
+    throw new TypeError("The REST context read path collides with an operation.");
+  }
   return Object.freeze<RestRouter>({
     async handle(request: Request) {
       const url = new URL(request.url);
@@ -360,7 +377,8 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
         origin = corsOrigin(request, config.cors);
         const pathMatches = matches(path, enabledRoutes);
         const extensionMatches = config.extensionRegistry?.match(path) ?? [];
-        if (pathMatches.length === 0 && extensionMatches.length === 0) {
+        const readContext = request.method === "GET" && path === contextRead?.path;
+        if (!readContext && pathMatches.length === 0 && extensionMatches.length === 0) {
           throw endpointNotFound();
         }
         const allowedMethods = orderedMethods([
@@ -398,7 +416,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
         const selectedExtension = extensionMatches.find(({ method }) => (
           method === (isHead ? "GET" : request.method)
         ));
-        if (selected === undefined && selectedExtension === undefined) {
+        if (!readContext && selected === undefined && selectedExtension === undefined) {
           throw new HttpBoundaryError(
             "METHOD_NOT_ALLOWED",
             "The request method is not supported for this endpoint.",
@@ -431,6 +449,10 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
         await config.initializeDataSource();
         rateLimit = await limited(config, request, context);
         requireRateLimitAllowance(rateLimit);
+        if (readContext) {
+          return jsonResponse(await contextRead.result(context), 200, commonHeaders(requestId, origin, rateLimit));
+        }
+        await config.contextPolicy?.check?.(request, context);
         const operation = selected === undefined
           ? selectedExtension?.definition
           : definitionsById.get(selected.route.definition.operationId);
@@ -447,6 +469,11 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
             : selected.route.definition.numericQueryKeys,
           selectedExtension !== undefined,
         );
+        for (const name of selected?.route.definition.requiredQueryKeys ?? []) {
+          if (query[name] === undefined || query[name] === "") {
+            throw new TypeError(`Query field ${name} is required.`);
+          }
+        }
         const selectedMethod = selected === undefined
           ? selectedExtension!.method
           : selected.route.definition.method;

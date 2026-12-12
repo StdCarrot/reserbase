@@ -3954,7 +3954,7 @@
           {
             "name": "serviceOfferingId",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3963,7 +3963,7 @@
           {
             "name": "startLocalDate",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3972,7 +3972,7 @@
           {
             "name": "endLocalDate",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string",
               "minLength": 1
@@ -3981,7 +3981,7 @@
           {
             "name": "durationMinutes",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "integer",
               "minimum": 1,

@@ -228,6 +228,62 @@ describe("notification repository", () => {
     });
   });
 
+  test.each(["AVAILABLE", "COMPLETED"])("redacts terminal render failures while the outbox event is %s", async (state) => {
+    const { dataSource } = await fixture();
+    const repository = createTypeOrmNotificationRepository(dataSource);
+    const terminal = { ...delivery("recipient-a"), renderFailure: true } as const;
+    const retryable = delivery("recipient-b");
+    const identity = { organizationId: "organization-a", eventId: "event-1" };
+    await repository.preparePlan({ ...identity, deliveries: [terminal, retryable] });
+    await repository.beginAttempt(retryable);
+    await repository.markFailed(retryable, createNotificationSafeFailureMetadata("SMTP_CONNECTION_FAILED"));
+    if (state === "COMPLETED") {
+      const outbox = createTypeOrmOutboxRepository(dataSource);
+      const [claim] = await outbox.claim({
+        batchSize: 1, jobId: "delivery.booking-domain-event", attemptLimit: 3,
+        leaseDurationSeconds: 10, leaseOwner: "redaction-fixture-worker",
+      });
+      await outbox.complete(claim!);
+    }
+    const maintenance = createTypeOrmMaintenanceJobRepository(dataSource, {
+      actorPrincipalId: "maintenance-service",
+    });
+    const run = () => maintenance.deleteAuditAndIdempotencyRecords({
+      batchSize: 20, auditRetentionSeconds: 86_400, idempotencyRetentionSeconds: 86_400,
+    });
+    await expect(run()).resolves.toMatchObject({ affected: 0 });
+    await dataSource.getRepository("ReserbaseNotificationDelivery").update(
+      { eventId: identity.eventId },
+      { updatedAt: new Date("2000-01-01T00:00:00.000Z") },
+    );
+    await expect(run()).resolves.toMatchObject({ affected: 1 });
+    await expect(run()).resolves.toMatchObject({ affected: 0 });
+    const prepared = await repository.findPreparedPlan(identity);
+    expect(prepared).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        deliveryId: terminal.deliveryId,
+        messageId: terminal.messageId,
+        address: "",
+        redactedAt: expect.any(String),
+        failureCode: "SMTP_TEMPLATE_INVALID",
+        attemptCount: 0,
+      }),
+      expect.objectContaining({
+        deliveryId: retryable.deliveryId,
+        stableRecipientId: retryable.stableRecipientId,
+        address: retryable.address,
+        rendered: retryable.rendered,
+        failureCode: "SMTP_CONNECTION_FAILED",
+        attemptCount: 1,
+      }),
+    ]));
+    expect(JSON.stringify(prepared)).not.toContain(terminal.stableRecipientId);
+    if (state === "AVAILABLE") {
+      await expect(repository.beginAttempt(retryable)).resolves.toMatchObject({ attemptCount: 2 });
+      await expect(repository.markDelivered(retryable)).resolves.toMatchObject({ state: "DELIVERED" });
+    }
+  });
+
   test("prepares the complete plan atomically and freezes retries", async () => {
     const { dataSource } = await fixture();
     const repository = createTypeOrmNotificationRepository(dataSource);

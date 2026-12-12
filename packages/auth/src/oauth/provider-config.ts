@@ -15,6 +15,7 @@ import {
 import {
   oauthGrantLifetimeSeconds,
   type OAuthGrantLifecycle,
+  type OAuthPermissionVersionResolver,
 } from "./grant-binding.js";
 import { requirePkceForPublicClient } from "./grant-policy.js";
 
@@ -26,6 +27,7 @@ export interface OAuthProviderConfigurationInput {
   readonly jwks: JWKS;
   readonly interactionPath?: string;
   readonly grantLifecycle?: OAuthGrantLifecycle;
+  readonly permissionVersion?: OAuthPermissionVersionResolver;
   readonly resourceAudience: string;
   readonly resourceScopes: readonly string[];
 }
@@ -148,6 +150,7 @@ export function createOAuthProviderConfiguration(
     throw new TypeError("OAuth cookie path is invalid.");
   }
   const lifecycle = input.grantLifecycle;
+  const permissionVersion = input.permissionVersion ?? (async () => 0);
   async function requireActiveGrant(
     grantId: string | undefined,
     accountId: string,
@@ -274,7 +277,6 @@ export function createOAuthProviderConfiguration(
             clientId?: string;
             jti?: string;
           };
-          jwt.payload.permission_version = 0;
           jwt.payload.credential_id = candidate.jti ?? jwt.payload.jti;
           jwt.payload.sub ??= candidate.accountId ?? candidate.clientId;
           if (lifecycle !== undefined && token.kind === "AccessToken") {
@@ -288,6 +290,11 @@ export function createOAuthProviderConfiguration(
             jwt.payload.active_organization = binding.organizationId;
             jwt.payload.credential_type = "oauth_grant";
             jwt.payload.oauth_grant_id = token.grantId;
+          } else {
+            const principalId = jwt.payload.sub;
+            jwt.payload.permission_version = typeof principalId === "string"
+              ? await permissionVersion({ principalId })
+              : 0;
           }
           return jwt;
         },

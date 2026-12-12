@@ -185,6 +185,21 @@ describe("delivery administration operations", () => {
       .resolves.toBe(2);
   });
 
+  test("publishes a waitlist offer template with the booking identifier", async () => {
+    const current = await fixture();
+    await expect(current.service.notificationTemplate.put(context("organization-a"), {
+      templateId: "waitlist-offer-en",
+      eventType: "waitlist.offered",
+      locale: "en",
+      revision: 1,
+      lifecycleState: "ACTIVE",
+      subject: "A place is available",
+      text: "Accept the offer for booking {{bookingId}} before it expires.",
+      html: null,
+      idempotencyKey: "waitlist-template-put",
+    })).resolves.toMatchObject({ payload: { eventType: "waitlist.offered", revision: 1 } });
+  });
+
   test("shows bounded dead-letter history and replays only inside its organization", async () => {
     const current = await fixture();
     await current.outbox.append({

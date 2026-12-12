@@ -4,11 +4,16 @@ import {
   createAuthInteractionService,
   createDefaultIdentityService,
   createExchangeCredentialService,
+  createExternalIdentityService,
   createOAuthManagementStore,
   hasActiveOrganizationMembership,
   verifyBearerAccessToken,
-  type DefaultIdentityService,
+  type CreateAuthAdapterOptions,
   type DefaultAuthAdapter,
+  type DefaultIdentityService,
+  type ExternalIdentityService,
+  type ExternalProviderView,
+  type VerifiedExternalIdentity,
 } from "@reserbase/auth";
 import {
   createDavHeaderAuthenticator,
@@ -20,17 +25,18 @@ import {
   type ProbeResult,
   type ReserbaseConfig,
   type ReserbaseInstance,
+  type ReserbaseRequestContext,
 } from "@reserbase/core";
 import {
   createNextAuthInteractionRenderer,
   createNextReserbase,
-  prepareNextRequest,
   type NextRequestContextConfig,
   type NextProxy,
   type NextReserbaseInstance,
 } from "@reserbase/next";
 import {
   createOperationalProbeBearerAccess,
+  HttpBoundaryError,
   REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
   createPublicMountPaths,
   createReserbaseServer,
@@ -113,6 +119,8 @@ export interface ReferenceReserbaseConfig {
   readonly operationalProbeToken?: string;
   readonly identityConfiguration: ReturnType<typeof resolveReferenceIdentityConfiguration>;
   readonly credentialProtectionKey: Uint8Array;
+  readonly permissionVersion?: CreateAuthAdapterOptions["permissionVersion"];
+  readonly externalProviders?: readonly ExternalProviderView[];
   readonly extensionRegistry?: ExtensionRegistry;
   readonly preparePublicCreation?: PublicBookingCreationPreparation;
   readonly schedulingCancellationReasons?: ReadonlySet<string>;
@@ -133,6 +141,16 @@ export interface ReferenceReserbaseHost {
   readonly core: ReserbaseInstance;
   readonly coreConfig: ReserbaseConfig;
   readonly dataSource: DataSource;
+  readonly externalSignIn: {
+    begin: ExternalIdentityService["begin"];
+    complete(input: Readonly<{
+      authorize(input: Readonly<{ principalId: string }>): Promise<Readonly<{ organizationId?: string }> | undefined>;
+      providerId: string;
+      redirectUri: string;
+      state: string;
+      verifier: () => Promise<VerifiedExternalIdentity>;
+    }>): ReturnType<DefaultIdentityService["issueSession"]>;
+  };
   readonly resolveDeliveryRuntime: ReturnType<typeof createReferenceDeliveryComposition>["resolveRuntime"];
   readonly operations: AuthorizedCoreOperationServices;
   readonly publicMountPaths: PublicMountPaths;
@@ -148,7 +166,21 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
   const authIssuer = identityConfiguration.issuer;
   const authInteractionBasePath = identityConfiguration.interactionBasePath;
   const mfaRequiredOrganizationIds = identityConfiguration.mfaRequiredOrganizationIds;
+  const permissionVersion = config.permissionVersion ?? (async () => 0);
   const webhookSecrets = createReferenceWebhookSecretStore(credentialProtectionKey);
+  const requiresTotp: CreateAuthAdapterOptions["requiresTotp"] = mfaRequiredOrganizationIds === undefined
+    ? undefined : async (principalId, manager) => {
+      if (await manager.getRepository("ReserbasePrincipalSystemRole").existsBy({ principalId, role: "SYSTEM_ADMIN" })) {
+        return true;
+      }
+      const memberships = await manager.getRepository<OrganizationMembership>("ReserbaseMembership")
+        .createQueryBuilder("membership")
+        .innerJoin("ReserbaseOrganization", "organization", "organization.organizationId = membership.organizationId")
+        .where({ principalId, state: "ACTIVE", organizationId: In(mfaRequiredOrganizationIds) })
+        .andWhere("organization.state = :active", { active: "ACTIVE" })
+        .getMany();
+      return memberships.some(({ roles }) => roles.includes("ORG_ADMIN"));
+    };
   const createdAuthAdapter = createAuthAdapter({
     credentialProtectionKey,
     dataSource,
@@ -169,6 +201,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
       },
     },
     issuer: authIssuer,
+    permissionVersion,
     publicOrigin: identityConfiguration.publicOrigin,
     publicClients: [{
       clientId: "reserbase-reference-public",
@@ -176,20 +209,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     }],
     resourceAudience: identityConfiguration.resourceAudience,
     resourceScopes: ["api:read", "api:write", "calendar:read", "calendar:write"],
-    ...(mfaRequiredOrganizationIds === undefined ? {} : {
-      async requiresTotp(principalId, manager) {
-        if (await manager.getRepository("ReserbasePrincipalSystemRole").existsBy({ principalId, role: "SYSTEM_ADMIN" })) {
-          return true;
-        }
-        const memberships = await manager.getRepository<OrganizationMembership>("ReserbaseMembership")
-          .createQueryBuilder("membership")
-          .innerJoin("ReserbaseOrganization", "organization", "organization.organizationId = membership.organizationId")
-          .where({ principalId, state: "ACTIVE", organizationId: In(mfaRequiredOrganizationIds) })
-          .andWhere("organization.state = :active", { active: "ACTIVE" })
-          .getMany();
-        return memberships.some(({ roles }) => roles.includes("ORG_ADMIN"));
-      },
-    }),
+    requiresTotp,
   });
   const authAdapter = Object.freeze({
     ...createdAuthAdapter,
@@ -218,6 +238,43 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     await config.prepareIdentity?.(initialized, authAdapter.identity);
     return initialized;
   };
+  const externalIdentity = createExternalIdentityService({ credentialProtectionKey, dataSource });
+  const externalSignIn: ReferenceReserbaseHost["externalSignIn"] = {
+    async begin(input) {
+      await initializeReferenceCompositionDataSource();
+      return externalIdentity.begin(input);
+    },
+    async complete({ authorize, providerId, redirectUri, state, verifier }) {
+      await initializeReferenceCompositionDataSource();
+      const { principalId } = await externalIdentity.complete({
+        expectedTransaction: { providerId, redirectUri }, state, verifier,
+      });
+      const context = await authorize({ principalId });
+      if (context === undefined) throw new TypeError("The external identity cannot sign in.");
+      const { organizationId } = context;
+      if (organizationId !== undefined
+        && !await hasActiveOrganizationMembership(dataSource, principalId, organizationId)) {
+        throw new TypeError("The external identity has no active membership in this organization.");
+      }
+      if (requiresTotp !== undefined) {
+        const runner = dataSource.createQueryRunner("master");
+        try {
+          if (await requiresTotp(principalId, runner.manager)) {
+            throw new TypeError("The account requires local multi-factor authentication.");
+          }
+        } finally {
+          await runner.release();
+        }
+      }
+      return authAdapter.identity.issueSession({
+        expiresInSeconds: 12 * 60 * 60,
+        organizationId,
+        permissionVersion: await permissionVersion({ organizationId, principalId }),
+        principalId,
+        source: "EXTERNAL",
+      });
+    },
+  };
   const resolveOAuthManagement = retryableSingleFlight(async () => {
     await initializeReferenceCompositionDataSource();
     return createOAuthManagementStore({
@@ -231,7 +288,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
       credentialProtectionKey,
       dataSource,
       issuer: authIssuer,
-      permissionVersion: async () => 0,
+      permissionVersion,
       repository: createTypeOrmExchangeCredentialRepository(dataSource, manager),
     })
   );
@@ -299,9 +356,10 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
   } satisfies ReserbaseConfig);
   const core = createReserbase(coreConfig);
   const authInteractionService = createAuthInteractionService({
+    externalProviders: config.externalProviders,
     identity: authAdapter.identity,
     interactionBasePath: authInteractionBasePath,
-    permissionVersion: async () => 0,
+    permissionVersion,
   });
   const caldavAuthenticate = createDavHeaderAuthenticator({
     async verifyApplicationPassword(input) {
@@ -327,7 +385,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
           credentialProtectionKey,
           dataSource,
           issuer: authIssuer,
-          permissionVersion: async () => 0,
+          permissionVersion,
         });
         const scopes = verified.scope.split(" ").filter((scope): scope is
           "calendar:read" | "calendar:write" => (
@@ -351,6 +409,14 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
       }
     },
   });
+  function browserSessionGeneration(context: ReserbaseRequestContext) {
+    return context.principal.kind === "principal" && context.sessionId !== undefined
+      ? createHmac("sha256", credentialProtectionKey).update(JSON.stringify([
+          "example-browser-session", context.sessionId, context.principal.principalId, context.organizationId,
+        ])).digest("base64url")
+      : "anonymous";
+  }
+
   const server = createReserbaseServer({
     core,
     dataSource,
@@ -428,6 +494,22 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     publicMountPaths,
     diagnostics: config.diagnostics,
     rateLimit: config.rateLimit,
+    ...(config.browserSession ? {
+      restContextPolicy: {
+        read: {
+          path: CUSTOMER_SESSION_PATH,
+          result: (context) => ({ generation: browserSessionGeneration(context) }),
+        },
+        check(request, context) {
+          const supplied = request.headers.get(CUSTOMER_SESSION_HEADER);
+          if (supplied !== null && supplied !== browserSessionGeneration(context)) {
+            throw new HttpBoundaryError("BROWSER_SESSION_CHANGED", "The browser session changed.", 409, {
+              headers: { [CUSTOMER_SESSION_HEADER]: "changed" },
+            });
+          }
+        },
+      },
+    } : {}),
     operationalProbeAccess: createOperationalProbeBearerAccess(config.operationalProbeToken),
     decorateResponse(response) {
       response.headers.set(
@@ -455,7 +537,6 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     },
   });
   const initialNext = createNextReserbase({ server, requestContext: config.requestContext });
-  const browserSessionPath = `${publicMountPaths.apiPath}${CUSTOMER_SESSION_PATH}`;
   const next = Object.freeze({
     ...initialNext,
     GET: normalizeOrigin(initialNext.GET),
@@ -474,30 +555,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
   };
 
   function normalizeOrigin(method: (request: Request) => Promise<Response>) {
-    return async (request: Request) => {
-      const normalized = withReferencePublicOrigin(request, identityConfiguration.publicOrigin);
-      const sessionProbe = normalized.method === "GET" && new URL(normalized.url).pathname === browserSessionPath;
-      const supplied = normalized.headers.get(CUSTOMER_SESSION_HEADER);
-      if (config.browserSession && (sessionProbe || supplied !== null)) {
-        const read = new Request(normalized.url, { headers: normalized.headers });
-        const context = await core.resolveRequestContext(prepareNextRequest(read, initialNext.requestContext).request);
-        const generation = context.principal.kind === "principal" && context.sessionId !== undefined
-          ? createHmac("sha256", credentialProtectionKey).update(JSON.stringify([
-              "example-browser-session", context.sessionId, context.principal.principalId, context.organizationId,
-            ])).digest("base64url")
-          : "anonymous";
-        const headers = { "cache-control": "no-store", "x-request-id": context.requestId };
-        if (sessionProbe) return Response.json({ generation }, { headers });
-        if (supplied !== generation) {
-          return Response.json({
-            code: "BROWSER_SESSION_CHANGED",
-            message: "The browser session changed.",
-            requestId: context.requestId,
-          }, { status: 409, headers: { ...headers, [CUSTOMER_SESSION_HEADER]: "changed" } });
-        }
-      }
-      return method(normalized);
-    };
+    return (request: Request) => method(withReferencePublicOrigin(request, identityConfiguration.publicOrigin));
   }
 
   return Object.freeze({
@@ -506,6 +564,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     core,
     coreConfig,
     dataSource,
+    externalSignIn: Object.freeze(externalSignIn),
     resolveDeliveryRuntime: delivery.resolveRuntime,
     operations,
     publicMountPaths,

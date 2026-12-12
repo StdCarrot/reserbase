@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { requireUtcInstant } from "@reserbase/core";
 
 import {
   createPublicBookingApproveCommand,
@@ -102,6 +103,31 @@ describe("public booking command DTOs", () => {
     expect(() => createPublicBookingCreateCommand(new Proxy({}, {}))).toThrow(
       /plain data/i,
     );
+  });
+
+  test("normalizes offset-bearing requested times before they enter the booking domain", () => {
+    const interval = {
+      startInstant: "2026-07-31T23:30:00-09:30",
+      endInstant: "2026-08-01T19:00:00.00+09:00",
+    };
+    const reschedule = (time: unknown) => createPublicBookingRescheduleCommand({
+      bookingId: "booking-1", requestedTime: time, resourceSelections: [], idempotencyKey: "key",
+    }).requestedTime;
+    expect(reschedule({ ...requestedTime, ...interval })).toEqual(requestedTime);
+    expect(reschedule({
+      kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-1", expectedInterval: interval,
+    })).toEqual({
+      kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-1", expectedInterval: {
+        startInstant: requestedTime.startInstant, endInstant: requestedTime.endInstant,
+      },
+    });
+    expect(() => requireUtcInstant(interval.startInstant)).toThrow(TypeError);
+    for (const startInstant of [
+      "2026-08-01T09:00:00", "2026-02-30T09:00:00+09:00",
+      "2026-08-01T09:00:00+24:00", "2026-08-01T09:00:00.0001Z", "0001-01-01T00:00:00+01:00",
+    ]) {
+      expect(() => reschedule({ ...requestedTime, startInstant })).toThrow(TypeError);
+    }
   });
 
   test("classifies required and optional booking idempotency keys", () => {

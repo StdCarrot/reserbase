@@ -27,6 +27,7 @@ export interface JobRunResult {
   readonly claimed: number;
   readonly succeeded: number;
   readonly retried: number;
+  /** Includes transitions reported by the store during claim and while finalizing failed attempts. */
   readonly deadLettered: number;
   readonly timedOut: boolean;
 }
@@ -149,18 +150,25 @@ export function createJobRunner(config: Readonly<{
       const deadlineAt = suppliedAbsoluteDeadline === undefined
         ? createAbsoluteJobDeadline(input.deadlineMilliseconds)
         : requireAbsoluteJobDeadline(suppliedAbsoluteDeadline);
-      const startAttempt = config.outboxStore.startAttempt?.bind(config.outboxStore);
-      const claimed = await raceWithAbsoluteJobDeadline(() => config.outboxStore.claim({
+      const store = config.outboxStore;
+      const startAttempt = store.startAttempt?.bind(store);
+      const claimInput = {
         batchSize: input.batchSize,
         attemptLimit: input.attemptLimit,
         jobId: input.jobId,
         leaseDurationSeconds: input.leaseDurationSeconds,
         leaseOwner: input.leaseOwner,
         ...(startAttempt === undefined ? {} : { deferAttempt: true }),
-      }), deadlineAt);
+      };
+      const claimResult = await raceWithAbsoluteJobDeadline(async () => (
+        store.claimWithResult === undefined
+          ? { claimed: await store.claim(claimInput), deadLettered: 0 }
+          : store.claimWithResult(claimInput)
+      ), deadlineAt);
+      const { claimed } = claimResult;
       let succeeded = 0;
       let retried = 0;
-      let deadLettered = 0;
+      let deadLettered = claimResult.deadLettered;
       let timedOut = false;
       for (const claim of claimed) {
         if (Date.now() >= deadlineAt) { timedOut = true; break; }

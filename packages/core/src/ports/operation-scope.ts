@@ -29,6 +29,7 @@ export interface OrganizationOperationScope extends OperationScopeBase {
 
 export type OrganizationReadAccess =
   | Readonly<{ kind: "OFFERING_AUDIENCE"; serviceOfferingId: string }>
+  | Readonly<{ kind: "LINKED_CATALOG" }>
   | Readonly<{ kind: "MANAGER_SUBTREE"; permissionId: string }>;
 
 export type OperationScope =

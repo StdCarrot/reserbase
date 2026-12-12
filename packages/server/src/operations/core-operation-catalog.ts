@@ -960,14 +960,15 @@ const waitlistManage = authorization(alternative(
   { kind: "SCOPE", roles: MANAGER_ROLES, target: "TARGET_SCOPE" },
 ));
 const waitlistPromote = waitlistManage;
-const paymentCreate = authorization(alternative(
-  "reserbase.payment.create",
-  { kind: "ORGANIZATION", roles: ALL_ORGANIZATION_ROLES },
-));
-const paymentManage = authorization(alternative(
+const paymentManagement = alternative(
   "reserbase.payment.manage",
   { kind: "SCOPE", roles: MANAGER_ROLES, target: "TARGET_SCOPE" },
-));
+);
+const paymentCreateOrManage = authorization(alternative(
+  "reserbase.payment.create",
+  { kind: "ORGANIZATION", roles: ALL_ORGANIZATION_ROLES },
+), paymentManagement);
+const paymentManage = authorization(paymentManagement);
 const refundManage = authorization(alternative(
   "reserbase.refund.manage",
   { kind: "SCOPE", roles: MANAGER_ROLES, target: "TARGET_SCOPE" },
@@ -1633,10 +1634,10 @@ const CORE_OPERATION_DEFINITIONS = [
     authorization: webhookRead,
   }),
   defineCoreOperation("paymentIntent.create", {
-    authorization: paymentCreate, mutation: true, success: "ACCEPTED",
+    authorization: paymentCreateOrManage, mutation: true, success: "ACCEPTED",
   }),
   defineCoreOperation("paymentIntent.cancel", {
-    authorization: paymentCreate, mutation: true, success: "ACCEPTED",
+    authorization: paymentCreateOrManage, mutation: true, success: "ACCEPTED",
   }),
   defineCoreOperation("paymentIntent.reconcile", {
     authorization: paymentManage, mutation: true, success: "ACCEPTED",

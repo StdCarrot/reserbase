@@ -30,6 +30,7 @@ export function renderMeetingRoomAdministration(input: Readonly<{
       mountPath={mountPath}
       currentPath={currentPath}
       session={input.session}
+      csrfCookieName={meetingRoom.next.requestContext.csrfCookieName}
       csrfHeaderName={meetingRoom.next.requestContext.csrfHeaderName}
       availableOperations={meetingRoom.next.server.administrationOperationIds}
       {...(input.csrfToken === undefined ? {} : { csrfToken: input.csrfToken })}

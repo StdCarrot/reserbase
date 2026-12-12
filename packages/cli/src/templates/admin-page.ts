@@ -34,6 +34,7 @@ export default async function ReserbaseAdministration({ params }: {
     mountPath={administrationPath}
     currentPath={currentPath}
     session={session}
+    csrfCookieName={csrfCookieName}
     csrfHeaderName={csrfHeaderName}
     {...(csrfToken === undefined ? {} : { csrfToken })}
     availableOperations={instance.server.administrationOperationIds}

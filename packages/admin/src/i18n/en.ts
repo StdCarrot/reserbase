@@ -4,6 +4,8 @@ export const ENGLISH_ADMIN_CATALOG = Object.freeze({
   "admin.navigation": "Administration",
   "admin.empty": "No administration sections are available.",
   "admin.pageUnavailable": "This administration page is unavailable.",
+  "admin.sessionChanged": "Your browser session changed.",
+  "admin.reload": "Reload administration",
   "admin.loading": "Loading administration data…",
   "admin.errorCodeLabel": "Error code",
   "admin.requestLabel": "Request",

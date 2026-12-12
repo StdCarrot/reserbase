@@ -984,6 +984,18 @@ export interface BookingCreateInput extends OperationInput {
   readonly body?: JsonObject & { readonly extensionData?: JsonObject };
 }
 
+export type AvailabilityReadQuery = {
+  readonly serviceOfferingId: string;
+  readonly startLocalDate: string;
+  readonly endLocalDate: string;
+  readonly durationMinutes: number;
+  readonly displayTimeZone?: string;
+};
+
+export interface AvailabilityReadInput extends OperationInput {
+  readonly query: AvailabilityReadQuery;
+}
+
 export interface ReserbaseClientConfig {
   readonly baseUrl: string;
   readonly fetch?: typeof globalThis.fetch;
@@ -1226,6 +1238,7 @@ const responseSchemas: Readonly<Record<string, ResponseSchema>> =
 };
 const applicationContracts: Readonly<Record<CoreOperationId, Readonly<{
   queryFields: readonly string[];
+  requiredQueryFields?: readonly string[];
   schema: ResponseSchema | null;
 }>>> = {
   "apiCredential.create": {"queryFields":[],"schema":{"type":"object","additionalProperties":false,"required":["resource","secret"],"properties":{"resource":{"type":"object","additionalProperties":false,"required":["credentialId","organizationId","principalId","subjectKind","label","scopes","createdAt","expiresAt","lastUsedAt","revokedAt"],"properties":{"credentialId":{"type":"string","minLength":1},"organizationId":{"type":"string","minLength":1},"principalId":{"type":"string","minLength":1},"subjectKind":{"type":"string","enum":["USER","SERVICE_PRINCIPAL"]},"label":{"type":"string","minLength":1},"scopes":{"type":"array","items":{"type":"string"}},"createdAt":{"type":"string","format":"date-time"},"expiresAt":{"type":["string","null"],"format":"date-time"},"lastUsedAt":{"type":["string","null"],"format":"date-time"},"revokedAt":{"type":["string","null"],"format":"date-time"}}},"secret":{"type":"string","minLength":1,"maxLength":4096}}}},
@@ -1238,7 +1251,7 @@ const applicationContracts: Readonly<Record<CoreOperationId, Readonly<{
   "audit.read": {"queryFields":["serviceOfferingId"],"schema":{}},
   "authSession.list": {"queryFields":["cursor","limit","serviceOfferingId"],"schema":{}},
   "authSession.revoke": {"queryFields":[],"schema":null},
-  "availability.read": {"queryFields":["serviceOfferingId","startLocalDate","endLocalDate","durationMinutes","displayTimeZone"],"schema":{}},
+  "availability.read": {"queryFields":["serviceOfferingId","startLocalDate","endLocalDate","durationMinutes","displayTimeZone"],"requiredQueryFields":["serviceOfferingId","startLocalDate","endLocalDate","durationMinutes"],"schema":{}},
   "booking.approve": {"queryFields":[],"schema":{}},
   "booking.assign": {"queryFields":[],"schema":{}},
   "booking.cancel": {"queryFields":[],"schema":{}},
@@ -1503,6 +1516,11 @@ export class ReserbaseClient {
         url.searchParams.set(key, String(value));
       }
     }
+    for (const key of contract.requiredQueryFields ?? []) {
+      if (!url.searchParams.get(key)) {
+        throw new TypeError(`Query field ${key} is required.`);
+      }
+    }
     const headers = this.#requestHeaders(input.headers);
     if (input.organizationId !== undefined) {
       headers.set("x-organization-id", input.organizationId);
@@ -1580,7 +1598,7 @@ export class ReserbaseClient {
     return this.invoke("authSession.revoke", input);
   }
 
-  availabilityRead(input: OperationInput = {}) {
+  availabilityRead(input: AvailabilityReadInput) {
     return this.invoke("availability.read", input);
   }
 

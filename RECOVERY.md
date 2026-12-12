@@ -23,11 +23,17 @@ Keep the restored namespace and migration history together. Start the matching a
 
 Before reopening the host, check readiness, migration status, and booking and inventory invariants. Review pending outbox events, dead letters, and payment or refund intents against provider state. A database restore does not undo external effects, so reconcile ambiguous results before replaying jobs. Resume traffic and scheduling once the database, application, and provider state agree.
 
+## External webhook secret stores
+
+When a host uses an external webhook secret store, coordinate its recovery point and recovery access with the database backup. Include the current and still-valid previous signing references and key IDs for active subscriptions in the rehearsal. Compare the restored references and the pending retirement queue with the secret store before enabling delivery or retirement. A reference in the restored database can point to a secret retired after that database snapshot.
+
+Verify that each signing reference still in use resolves in the restored environment, and reconcile pending retirement against those live references. Recover a missing secret only if it remains trusted and the store can restore the matching reference. Otherwise rotate or reissue the subscription secret, update the recipient, and verify a signed test delivery before resuming the affected jobs. Rehearse using an isolated store and recipients. The reference store keeps its encrypted signing references in the database and uses the protection key below.
+
 ## Reference credential protection
 
 Restore the stable `RESERBASE_CREDENTIAL_PROTECTION_KEY` used when the persistent reference database was backed up. Verify credential use, webhook delivery, and the reference payment callback against isolated provider configuration. Keep the old key for backups that still depend on it.
 
-Changing the key requires a coordinated migration of protected data and a matching change to the reference payment callback signing configuration. Pause traffic and scheduled delivery, reconcile pending work, and migrate recoverable secrets through a host-owned key migration or reissue the affected credentials. Replace webhook secrets and update recipient configuration before resuming delivery.
+Changing the key requires a coordinated migration of protected data and a matching change to the reference payment callback signing configuration. Pause traffic and scheduled delivery, reconcile pending work, and migrate recoverable secrets through a host-owned key migration or reissue the affected credentials. Migrate the OAuth storage key guard together with the OAuth records protected by its key. If those records cannot be migrated, invalidate them and rebuild the guard for the new key as part of the same cutover. Either re-protect the OAuth signing keys under the new key while preserving their public keys and key IDs, or coordinate a signing-key rotation with the clients that verify them. Verify the published JWKS and test OAuth issuance and validation before restoring access. Replace webhook secrets and update recipient configuration before resuming delivery.
 
 If an older reference process used a process-local key that is no longer available, follow a reviewed recovery plan for the affected authentication persistence before restoring sign-in or OAuth authorization. Rebuild the OAuth storage key guard and recover or replace signing keys, then reauthorize clients and re-enroll or reissue affected credentials. Replace unavailable webhook secrets and reconcile the provider state before replaying delivery jobs.
 

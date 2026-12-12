@@ -325,11 +325,14 @@ export function createWaitlistPromotionService(config: Readonly<{
               const bookingId = waitlistOfferBookingId(context.organizationId, entry.waitlistEntryId);
               const bookings = createTypeOrmBookingTransitionRepository(dataSource, manager);
               const booking = await bookings.findById(context, bookingId);
-              const now = (await readDatabaseTime(manager)).toISOString();
-              if (entry.state !== "OFFERED" || entry.offerExpiresAt === null
+              // Booking and inventory locks precede the offer lock, as in expiry and withdrawal.
+              const offer = await waitlist.findById(context, entry.waitlistEntryId, { lockForUpdate: true });
+              const now = (await readDatabaseTime(manager, { wallClock: true })).toISOString();
+              if (offer?.state !== "OFFERED" || offer.offerExpiresAt === null
+                || offer.createdByPrincipalId !== entry.createdByPrincipalId
                 || booking?.status !== "HOLD" || booking.createdByPrincipalId !== entry.createdByPrincipalId
-                || booking.holdExpiresInstant !== entry.offerExpiresAt || now >= entry.offerExpiresAt
-                || !await waitlist.acceptOffer(context, entry.waitlistEntryId, entry.offerExpiresAt, now)) {
+                || booking.holdExpiresInstant !== offer.offerExpiresAt || now >= offer.offerExpiresAt
+                || !await waitlist.acceptOffer(context, offer.waitlistEntryId, offer.offerExpiresAt, now)) {
                 throw new StableError("WAITLIST_PROMOTION_CONFLICT", "The waitlist offer is unavailable.");
               }
               const accepted = await bookings.apply(context, releaseBookingHold(booking, now));

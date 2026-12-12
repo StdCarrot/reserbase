@@ -160,6 +160,12 @@ export interface OutboxClaimInput {
   readonly deferAttempt?: boolean;
 }
 
+export interface OutboxClaimResult {
+  readonly claimed: readonly OutboxClaimedRecord[];
+  /** Number of records moved to DEAD_LETTER during this claim. */
+  readonly deadLettered: number;
+}
+
 export interface OutboxLeaseIdentity {
   readonly eventId: string;
   readonly leaseOwner: string;
@@ -191,6 +197,8 @@ export interface OutboxDiagnosticsSnapshot {
 export interface OutboxStore {
   append(input: OutboxAppendInput): Promise<OutboxRecord>;
   claim(input: OutboxClaimInput): Promise<readonly OutboxClaimedRecord[]>;
+  /** Claim and report transitions from the same operation. */
+  claimWithResult?(input: OutboxClaimInput): Promise<OutboxClaimResult>;
   startAttempt?(claim: OutboxClaimedRecord, deadlineAt: number): Promise<OutboxClaimedRecord | null>;
   complete(input: OutboxLeaseIdentity): Promise<OutboxRecord>;
   retry(input: OutboxRetryInput): Promise<OutboxRecord>;

@@ -83,17 +83,15 @@ describe("authentication interaction service", () => {
       kind: "SIGN_IN",
       title: "Sign in",
     })).toThrow("provider view data is invalid");
-    expect(() => createAuthInteractionViewData({
-      action: "/signin",
-      csrfToken: "csrf",
-      externalProviders: [{
-        id: "unsafe",
-        label: "Unsafe",
-        href: "/provider\nredirect",
-      }],
-      kind: "SIGN_IN",
-      title: "Sign in",
-    })).toThrow("provider view data is invalid");
+    for (const href of ["/provider\nredirect", "/\t/other.example.test"]) {
+      expect(() => createAuthInteractionViewData({
+        action: "/signin",
+        csrfToken: "csrf",
+        externalProviders: [{ id: "unsafe", label: "Unsafe", href }],
+        kind: "SIGN_IN",
+        title: "Sign in",
+      })).toThrow("provider view data is invalid");
+    }
     expect(() => createAuthInteractionViewData({
       action: "/totp",
       csrfToken: "csrf",

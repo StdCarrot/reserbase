@@ -57,6 +57,8 @@ export interface TypeOrmPaymentRepository {
     paymentIntentId: string,
     options?: Readonly<{ resumeDispatch?: boolean }>,
   ): Promise<PaymentIntent>;
+  /** Requires the caller to hold the booking lock and establish that provider creation has never started. */
+  cancelUnstartedPayment(scope: OrganizationOperationScope, paymentIntentId: string): Promise<PaymentIntent | null>;
   markPaymentReconciling(scope: OrganizationOperationScope, paymentIntentId: string): Promise<PaymentIntent>;
   applyPaymentResult(scope: OrganizationOperationScope, input: PaymentProviderResultInput): Promise<PaymentIntent>;
   createRefund(scope: OrganizationOperationScope, input: RefundCreateInput): Promise<RefundIntent>;
@@ -235,11 +237,29 @@ export function createTypeOrmPaymentRepository(dataSource: DataSource, suppliedM
       });
     },
 
+    cancelUnstartedPayment(scope, paymentIntentId) {
+      const orgId = organizationId(scope); const id = requireIdentifier(paymentIntentId);
+      return writeTransaction(dataSource, suppliedManager, async (manager) => {
+        const row = await lockPayment(manager, orgId, id);
+        if (
+          (row.state !== "DISPATCH_PENDING" && row.state !== "CANCEL_PENDING")
+          || row.providerReference !== null
+          || Number(row.lastProviderSequence) !== 0
+        ) return null;
+        const now = await readDatabaseTime(manager, { wallClock: true });
+        row.state = "CANCELLED";
+        row.cancelledAt = now;
+        row.updatedAt = now;
+        await manager.getRepository<PaymentIntentRow>(paymentIntentEntityName).save(row, { transaction: false });
+        return paymentFromRow(row);
+      });
+    },
+
     markPaymentReconciling(scope, paymentIntentId) {
       const orgId = organizationId(scope); const id = requireIdentifier(paymentIntentId);
       return writeTransaction(dataSource, suppliedManager, async (manager) => {
         const row = await lockPayment(manager, orgId, id);
-        if (terminalPaymentState(row.state) || row.state === "CANCEL_PENDING") return paymentFromRow(row);
+        if (row.state !== "DISPATCH_PENDING") return paymentFromRow(row);
         const now = await readDatabaseTime(manager); row.state = "RECONCILING"; row.updatedAt = now;
         await manager.getRepository<PaymentIntentRow>(paymentIntentEntityName).save(row, { transaction: false });
         return paymentFromRow(row);
@@ -319,7 +339,7 @@ export function createTypeOrmPaymentRepository(dataSource: DataSource, suppliedM
       const orgId = organizationId(scope); const id = requireIdentifier(refundIntentId);
       return writeTransaction(dataSource, suppliedManager, async (manager) => {
         const row = await lockRefund(manager, orgId, id);
-        if (terminalRefundState(row.state)) return refundFromRow(row);
+        if (row.state !== "DISPATCH_PENDING") return refundFromRow(row);
         const now = await readDatabaseTime(manager); row.state = "RECONCILING"; row.updatedAt = now;
         await manager.getRepository<RefundIntentRow>(refundIntentEntityName).save(row, { transaction: false }); return refundFromRow(row);
       });

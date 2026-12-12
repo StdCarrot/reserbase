@@ -8,10 +8,11 @@ import {
   type AdminQuerySubmit,
   type CoreFormDefinition,
 } from "../forms/core-forms.js";
-import type {
-  AdminCapabilities,
-  AdminCapability,
-  AdminNavigationDefinition,
+import {
+  hasAdminPageCapability,
+  type AdminCapabilities,
+  type AdminCapability,
+  type AdminNavigationDefinition,
 } from "../navigation.js";
 import {
   ENGLISH_ADMIN_TRANSLATOR,
@@ -69,6 +70,13 @@ export interface CoreAdminPageDefinition extends AdminNavigationDefinition {
     bodyFields: CoreFormDefinition["fields"];
   }>;
 }
+
+const bookingListPage = {
+  id: "bookings", label: "Bookings", segment: "bookings",
+  capability: "bookingRead", alternativeCapability: "bookingManage",
+  description: "Bookings, lifecycle state, and committed assignments.",
+  queryOperation: "booking.list",
+} as const satisfies CoreAdminPageDefinition;
 
 const pages: readonly CoreAdminPageDefinition[] = [
   {
@@ -199,12 +207,7 @@ const pages: readonly CoreAdminPageDefinition[] = [
       ],
     },
   },
-  {
-    id: "bookings", label: "Bookings", segment: "bookings",
-    capability: "bookingRead", manageCapability: "bookingManage",
-    description: "Bookings, lifecycle state, and committed assignments.",
-    queryOperation: "booking.list",
-  },
+  bookingListPage,
   {
     id: "approvals", label: "Approvals", segment: "approvals",
     capability: "bookingApprove", description: "Pending booking approvals.",
@@ -272,8 +275,10 @@ export function coreAdminPageOperations(
   const add = (operation: CoreOperationId | undefined) => {
     if (operation !== undefined && (availableOperations?.has(operation) ?? true)) operations.add(operation);
   };
-  if (capabilities[page.capability] !== true) return operations;
-  add(page.queryOperation);
+  if (!hasAdminPageCapability(page, capabilities)) return operations;
+  if (page.queryOperation !== bookingListPage.queryOperation || hasAdminPageCapability(bookingListPage, capabilities)) {
+    add(page.queryOperation);
+  }
   const canManage = page.manageCapability === undefined || capabilities[page.manageCapability] === true;
   if (canManage) {
     add(page.form?.operationId);
@@ -320,7 +325,8 @@ export function CoreAdminPage(props: Readonly<{
   const translator = props.translator ?? ENGLISH_ADMIN_TRANSLATOR;
   const operations = coreAdminPageOperations(props.page, props.capabilities, props.availableOperations);
   const canManage = props.page.manageCapability === undefined || props.capabilities[props.page.manageCapability] === true;
-  const listCursors = props.state.status === "ready" && props.page.queryOperation !== undefined
+  const queryOperation = props.page.queryOperation;
+  const listCursors = props.state.status === "ready" && queryOperation !== undefined && operations.has(queryOperation)
     ? props.state.listCursors ?? [undefined]
     : undefined;
   const data = props.state.status === "ready" ? props.state.data : undefined;

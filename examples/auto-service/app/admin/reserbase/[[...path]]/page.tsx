@@ -39,6 +39,7 @@ export default async function VehicleAdministration({ params }: Readonly<{
       mountPath={administrationPath}
       currentPath={path.length ? `${administrationPath}/${path.join("/")}` : administrationPath}
       session={session}
+      csrfCookieName={requestContext.csrfCookieName}
       csrfHeaderName={requestContext.csrfHeaderName}
       {...(csrfToken === undefined ? {} : { csrfToken })}
       availableOperations={autoServiceComposition.server.administrationOperationIds}

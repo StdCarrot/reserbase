@@ -36,7 +36,7 @@ const identity = {
 };
 const environment = { requestId: "host-test", locale: "en", timeZone: "UTC" };
 
-async function seedBookingInventory(dataSource: DataSource) {
+async function seedBookingInventory(dataSource: DataSource, setupBufferMinutes = 0, cleanupBufferMinutes = 0) {
   const tenancy = createTypeOrmTenancyRepositories(dataSource);
   const context = requireOrganizationContext({ ...identity, ...environment });
   await dataSource.getRepository("ReserbasePrincipal").insert([customer, restrictedCustomer]);
@@ -115,10 +115,10 @@ async function seedBookingInventory(dataSource: DataSource) {
   const schedules = createTypeOrmScheduleRepository(dataSource);
   await schedules.replace(context, createScheduleOwnerReference({
     kind: "OFFERING", ownerId: "offering",
-  }), schedule);
+  }), createSchedule({ ...schedule, cleanupBufferMinutes }));
   await schedules.replace(context, createScheduleOwnerReference({
     kind: "RESOURCE", ownerId: "room",
-  }), schedule);
+  }), createSchedule({ ...schedule, setupBufferMinutes }));
   const owner = { organizationId, serviceOfferingId: "offering" };
   await createTypeOrmResourceRequirementRepository(dataSource).replace(
     context,
@@ -149,7 +149,7 @@ test("the booking host exposes an authorized and persistent booking lifecycle", 
   await dataSource.initialize();
   try {
     await dataSource.runMigrations();
-    await seedBookingInventory(dataSource);
+    await seedBookingInventory(dataSource, 15, 20);
     const start = await readDatabaseTime(dataSource.manager);
     start.setUTCDate(start.getUTCDate() + 7);
     const localDate = start.toISOString().slice(0, 10);
@@ -208,7 +208,9 @@ test("the booking host exposes an authorized and persistent booking lifecycle", 
       }));
       const value = await response.json() as AvailabilitySlot[];
       expect(response.status, JSON.stringify(value)).toBe(200);
-      return value.map((slot) => slot.startInstant);
+      return value.map(({ startInstant, allocationStartInstant, allocationEndInstant }) => ({
+        startInstant, allocationStartInstant, allocationEndInstant,
+      }));
     }
 
     async function post(path: string, body: object, key: string, bearer = authorization) {
@@ -224,7 +226,11 @@ test("the booking host exposes an authorized and persistent booking lifecycle", 
       return { status: response.status, value: await response.json() };
     }
 
-    expect(await readAvailability()).toEqual([startInstant, endInstant]);
+    const availableSlots = [
+      { startInstant, allocationStartInstant: `${localDate}T08:45:00.000Z`, allocationEndInstant: `${localDate}T10:20:00.000Z` },
+      { startInstant: endInstant, allocationStartInstant: `${localDate}T09:45:00.000Z`, allocationEndInstant: `${localDate}T11:20:00.000Z` },
+    ];
+    expect(await readAvailability()).toEqual(availableSlots);
     const booking = {
       serviceOfferingId: "offering",
       requestedTime: { kind: "ON_DEMAND", startInstant, endInstant, timeZone: "UTC" },
@@ -259,7 +265,13 @@ test("the booking host exposes an authorized and persistent booking lifecycle", 
     const missingFacts = await post("/bookings", booking, "create");
     expect(missingFacts.value.code).toBe("BOOKING_EXTENSION_UNSUPPORTED");
     const withFacts = { ...booking, extensionData: { fixture: "host-reference" } };
-    const created = await post("/bookings", withFacts, "create");
+    const created = await post("/bookings", {
+      ...withFacts,
+      requestedTime: {
+        kind: "ON_DEMAND", startInstant: `${localDate}T18:00:00+09:00`,
+        endInstant: `${localDate}T19:00:00.0+09:00`, timeZone: "UTC",
+      },
+    }, "create");
     expect(created.status, JSON.stringify(created.value)).toBe(201);
     expect(created.value).toMatchObject({ status: "CONFIRMED" });
     expect(await post("/bookings", withFacts, "create")).toEqual(created);
@@ -267,8 +279,17 @@ test("the booking host exposes an authorized and persistent booking lifecycle", 
     expect(await dataSource.query("SELECT booking_id FROM host_booking_facts")).toEqual([
       { booking_id: created.value.bookingId },
     ]);
-    expect(await readAvailability()).toEqual([endInstant]);
-    const rejected = await post("/bookings", withFacts, "capacity-attempt");
+    await expect(dataSource.getRepository("ReserbaseBookingAllocation").findOneByOrFail({
+      organizationId, bookingId: created.value.bookingId,
+    })).resolves.toMatchObject({
+      allocationStartAt: new Date(availableSlots[0]!.allocationStartInstant),
+      allocationEndAt: new Date(availableSlots[0]!.allocationEndInstant),
+    });
+    expect(await readAvailability()).toEqual([]);
+    const rejected = await post("/bookings", {
+      ...withFacts,
+      requestedTime: { kind: "ON_DEMAND", startInstant: endInstant, endInstant: `${localDate}T11:00:00.000Z`, timeZone: "UTC" },
+    }, "capacity-attempt");
     expect(rejected.status, JSON.stringify(rejected.value)).toBe(409);
     expect(diagnosticMetrics).toContainEqual(expect.objectContaining({
       name: "booking.conflict", value: 1, unit: "count",
@@ -284,7 +305,7 @@ test("the booking host exposes an authorized and persistent booking lifecycle", 
       reason: "Release the room",
     }, "cancel");
     expect(canceled.status, JSON.stringify(canceled.value)).toBe(200);
-    expect(await readAvailability()).toEqual([startInstant, endInstant]);
+    expect(await readAvailability()).toEqual(availableSlots);
   } finally {
     await dataSource.destroy();
   }
@@ -450,6 +471,40 @@ test("the booking host discovers and books co-timed fixed occurrences by ID", as
       dataSource.createQueryRunner = originalRunner;
     }
     expect(occurrenceOrder.slice(0, 2)).toEqual(["tour-a", "tour-b"]);
+
+    const moveOccurrence = async (days: number) => {
+      const moved = new Date(startInstant);
+      moved.setUTCDate(moved.getUTCDate() + days);
+      return occurrenceRepository.update(scope, "tour-a", {
+        serviceOfferingId: offeringId,
+        scopeNodeId: "location",
+        startInstant: moved.toISOString(),
+        endInstant: new Date(moved.getTime() + 60 * 60_000).toISOString(),
+        timeZone: "America/New_York",
+        capacityState: "FINITE",
+        capacity: 1,
+      });
+    };
+    const sameOccurrence = {
+      ...transfer,
+      requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "tour-a" },
+    } as const;
+    await moveOccurrence(45);
+    await expect(bookings.reschedulePublic(context, {
+      ...sameOccurrence, idempotencyKey: "ineligible-same-occurrence",
+    })).rejects.toMatchObject({ code: "OCCURRENCE_NOT_ELIGIBLE" });
+    const queries = createTypeOrmPublicBookingQueryRepository(dataSource);
+    await expect(queries.findById(scope, booking.bookingId)).resolves.toMatchObject({ occurrenceId: "tour-a", startInstant });
+    expect((await occurrenceRepository.findById(scope, "tour-a"))?.reservedQuantity).toBe(1);
+
+    const moved = await moveOccurrence(1);
+    await bookings.reschedulePublic(context, {
+      ...sameOccurrence, idempotencyKey: "eligible-same-occurrence",
+    });
+    await expect(queries.findById(scope, booking.bookingId)).resolves.toMatchObject({
+      occurrenceId: "tour-a", startInstant: moved.startInstant,
+    });
+    expect((await occurrenceRepository.findById(scope, "tour-a"))?.reservedQuantity).toBe(1);
   } finally {
     await dataSource.destroy();
   }
@@ -497,6 +552,13 @@ test("the booking host advertises only its enabled REST methods", async () => {
     "/bookings": { post: { operationId: "booking.create" } },
     "/bookings/{bookingId}/cancel": { post: { operationId: "booking.cancel" } },
   });
+  expect(host.openApiDocument).toHaveProperty(["paths", "/availability", "get", "parameters"], [
+    expect.objectContaining({ name: "serviceOfferingId", required: true }),
+    expect.objectContaining({ name: "startLocalDate", required: true }),
+    expect.objectContaining({ name: "endLocalDate", required: true }),
+    expect.objectContaining({ name: "durationMinutes", required: true }),
+    expect.objectContaining({ name: "displayTimeZone", required: false }),
+  ]);
   expect(host.openApiDocument).toHaveProperty([
     "paths", "/availability", "get", "responses", "200", "content", "application/json",
     "schema", "items", "properties", "occurrenceId",

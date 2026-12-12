@@ -30,8 +30,7 @@ function operations(document) {
         path,
         resultPolicy: operation["x-reserbase-result-policy"],
         operational: operation["x-reserbase-operational"] === true,
-        queryFields: (operation.parameters ?? []).filter(({ in: location }) => location === "query")
-          .map(({ name }) => name),
+        queryParameters: (operation.parameters ?? []).filter(({ in: location }) => location === "query"),
         responses: operation.responses,
         requestSchema: operation.requestBody?.content?.["application/json"]?.schema,
         successResponse: Object.entries(operation.responses ?? {})
@@ -139,6 +138,11 @@ function sdkSource(document, mountPathValidation) {
   const allEntries = operations(document);
   const entries = allEntries.filter(({ operational }) => !operational);
   const diagnostics = allEntries.filter(({ operational }) => operational);
+  const availabilityQueryFields = entries.find(({ operationId }) => (
+    operationId === "availability.read"
+  )).queryParameters.map(({ name, required, schema }) => (
+    `  readonly ${name}${required ? "" : "?"}: ${schemaType(schema)};`
+  )).join("\n");
   const bookingSchema = entries.find(({ operationId }) => operationId === "booking.create")?.requestSchema;
   if (
     bookingSchema?.properties?.extensionData?.type !== "object"
@@ -160,12 +164,14 @@ function sdkSource(document, mountPathValidation) {
       + `      input,\n    ) as Promise<${result}>;\n  }`;
   }).join("\n\n");
   const operational = operationalTypes(document);
-  const applicationContracts = entries.map(({ operationId, queryFields, successResponse }) => (
-    `  ${JSON.stringify(operationId)}: ${JSON.stringify({
-      queryFields,
+  const applicationContracts = entries.map(({ operationId, queryParameters, successResponse }) => {
+    const requiredQueryFields = queryParameters.filter(({ required }) => required).map(({ name }) => name);
+    return `  ${JSON.stringify(operationId)}: ${JSON.stringify({
+      queryFields: queryParameters.map(({ name }) => name),
+      ...(requiredQueryFields.length === 0 ? {} : { requiredQueryFields }),
       schema: successResponse?.content?.["application/json"]?.schema ?? null,
-    })},`
-  )).join("\n");
+    })},`;
+  }).join("\n");
   const publicEntries = entries.map(({
     operationId,
     method,
@@ -183,6 +189,10 @@ function sdkSource(document, mountPathValidation) {
     const oneTime = resultPolicy === "ONE_TIME_SECRET";
     if (oneTime && issuance === undefined) {
       throw new TypeError(`One-time SDK result is not typed: ${operationId}`);
+    }
+    if (operationId === "availability.read") {
+      return `  ${name}(input: AvailabilityReadInput) {\n`
+        + `    return this.invoke(${JSON.stringify(operationId)}, input);\n  }`;
     }
     const inputType = oneTime ? "OneTimeSecretOperationInput"
       : operationId === "booking.create" ? "BookingCreateInput" : "OperationInput";
@@ -257,6 +267,14 @@ export interface BookingCreateInput extends OperationInput {
   readonly body?: JsonObject & { readonly extensionData?: JsonObject };
 }
 
+export type AvailabilityReadQuery = {
+${availabilityQueryFields}
+};
+
+export interface AvailabilityReadInput extends OperationInput {
+  readonly query: AvailabilityReadQuery;
+}
+
 export interface ReserbaseClientConfig {
   readonly baseUrl: string;
   readonly fetch?: typeof globalThis.fetch;
@@ -304,6 +322,7 @@ const responseSchemas: Readonly<Record<string, ResponseSchema>> =
   ${JSON.stringify(document.components.schemas, null, 2)};
 const applicationContracts: Readonly<Record<CoreOperationId, Readonly<{
   queryFields: readonly string[];
+  requiredQueryFields?: readonly string[];
   schema: ResponseSchema | null;
 }>>> = {
 ${applicationContracts}
@@ -463,6 +482,11 @@ export class ReserbaseClient {
           throw new TypeError(\`Query field \${key} is invalid for this operation.\`);
         }
         url.searchParams.set(key, String(value));
+      }
+    }
+    for (const key of contract.requiredQueryFields ?? []) {
+      if (!url.searchParams.get(key)) {
+        throw new TypeError(\`Query field \${key} is required.\`);
       }
     }
     const headers = this.#requestHeaders(input.headers);

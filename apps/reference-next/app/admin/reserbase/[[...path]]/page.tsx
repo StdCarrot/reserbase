@@ -30,6 +30,7 @@ export function renderReferenceAdministration(input: Readonly<{
       mountPath={mountPath}
       currentPath={currentPath}
       session={input.session}
+      csrfCookieName={referenceNextReserbase.requestContext.csrfCookieName}
       csrfHeaderName={referenceNextReserbase.requestContext.csrfHeaderName}
       availableOperations={referenceNextReserbase.server.administrationOperationIds}
       {...(input.csrfToken === undefined ? {} : { csrfToken: input.csrfToken })}

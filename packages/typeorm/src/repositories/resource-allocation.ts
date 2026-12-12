@@ -8,6 +8,7 @@ import {
   inventoryCapacityConflict,
   maximumInventoryGuardKeysPerRequest,
   planResourceAllocations,
+  requireUtcInstant,
   resourceAssignmentConflict,
   type AvailabilitySlot,
   type AssignmentPolicy,
@@ -77,6 +78,8 @@ export type ConfiguredAllocationPreflight = Readonly<{
   guardKeys: readonly InventoryGuardKey[];
 }>;
 
+type AllocationBuffers = Pick<ScheduleRuleRecord, "setupBufferMinutes" | "cleanupBufferMinutes">;
+
 type AllocationCatalog = Readonly<{
   offering: Readonly<{
     serviceOfferingId: string;
@@ -85,6 +88,7 @@ type AllocationCatalog = Readonly<{
     inventoryMode: string;
     state: string;
   }> | null;
+  offeringBuffers: AllocationBuffers | null;
   memberships: readonly Readonly<{
     resourceId: string;
     resourcePoolId: string;
@@ -159,7 +163,20 @@ function storedSchedule(
 
 type EffectiveAllocationRange = Pick<AvailabilitySlot, "allocationStartInstant" | "allocationEndInstant">;
 
+function coverAllocationRanges(
+  left: EffectiveAllocationRange,
+  right: EffectiveAllocationRange,
+): EffectiveAllocationRange {
+  return {
+    allocationStartInstant: left.allocationStartInstant < right.allocationStartInstant
+      ? left.allocationStartInstant : right.allocationStartInstant,
+    allocationEndInstant: left.allocationEndInstant > right.allocationEndInstant
+      ? left.allocationEndInstant : right.allocationEndInstant,
+  };
+}
+
 type ScheduleEvaluation = Readonly<{
+  offeringRange(startInstant: string, endInstant: string): EffectiveAllocationRange;
   scheduleFor(ownerId: string): Schedule | undefined;
   slotFor(
     ownerId: string,
@@ -189,9 +206,17 @@ function createScheduleEvaluation(
       allocation,
     ]),
   );
-  const slots = new Map<string, AvailabilitySlot | null>();
+  const slots = new Map<string, EffectiveAllocationRange | null>();
   const nowInstant = databaseTime.toISOString();
+  const buffers = committedRanges === undefined ? catalog.offeringBuffers : null;
+  const before = (buffers?.setupBufferMinutes ?? 0) * 60_000;
+  const after = (buffers?.cleanupBufferMinutes ?? 0) * 60_000;
+  const offeringRange = (startInstant: string, endInstant: string): EffectiveAllocationRange => ({
+    allocationStartInstant: requireUtcInstant(new Date(Date.parse(startInstant) - before).toISOString()),
+    allocationEndInstant: requireUtcInstant(new Date(Date.parse(endInstant) + after).toISOString()),
+  });
   return Object.freeze({
+    offeringRange,
     scheduleFor(ownerId: string) {
       return schedules.get(ownerId);
     },
@@ -207,16 +232,18 @@ function createScheduleEvaluation(
         + `${visibleStartInstant}\u0000${visibleEndInstant}`;
       if (!slots.has(key)) {
         const schedule = schedules.get(ownerId);
+        const resourceSlot = schedule === undefined ? null : findScheduleAvailabilitySlot({
+          schedule,
+          startInstant: visibleStartInstant,
+          endInstant: visibleEndInstant,
+          nowInstant,
+        });
         slots.set(
           key,
-          schedule === undefined
-            ? null
-            : findScheduleAvailabilitySlot({
-                schedule,
-                startInstant: visibleStartInstant,
-                endInstant: visibleEndInstant,
-                nowInstant,
-              }),
+          resourceSlot === null ? null : coverAllocationRanges(
+            resourceSlot,
+            offeringRange(visibleStartInstant, visibleEndInstant),
+          ),
         );
       }
       return slots.get(key) ?? null;
@@ -413,12 +440,12 @@ async function loadAllocationCatalog(
     .addOrderBy("membership.resourceId", "ASC");
   const scheduleQuery = manager.getRepository(scheduleRuleEntityName)
     .createQueryBuilder("schedule")
-    .where({
-      organizationId,
-      ownerKind: "RESOURCE",
-      ownerId: In(resourceIds),
-    })
-    .orderBy("schedule.ownerId", "ASC");
+    .where([
+      { organizationId, ownerKind: "OFFERING", ownerId: serviceOfferingId },
+      { organizationId, ownerKind: "RESOURCE", ownerId: In(resourceIds) },
+    ])
+    .orderBy("schedule.ownerKind", "ASC")
+    .addOrderBy("schedule.ownerId", "ASC");
   const scheduleExceptionQuery = manager
     .getRepository(scheduleExceptionEntityName)
     .createQueryBuilder("scheduleException")
@@ -451,14 +478,19 @@ async function loadAllocationCatalog(
   const memberships = poolIds.length === 0 || resourceIds.length === 0
     ? []
     : await membershipQuery.getMany() as unknown as AllocationCatalog["memberships"];
-  const schedules = resourceIds.length === 0
+  const schedules = configuration === null
     ? []
     : await scheduleQuery.getMany() as ScheduleRuleRecord[];
+  const offeringSchedule = schedules.find(({ ownerKind }) => ownerKind === "OFFERING");
   const scheduleExceptions = resourceIds.length === 0
     ? []
     : await scheduleExceptionQuery.getMany() as ScheduleExceptionRecord[];
   return Object.freeze({
     offering: offering === null ? null : Object.freeze({ ...offering }),
+    offeringBuffers: offeringSchedule === undefined ? null : Object.freeze({
+      setupBufferMinutes: offeringSchedule.setupBufferMinutes,
+      cleanupBufferMinutes: offeringSchedule.cleanupBufferMinutes,
+    }),
     pools: Object.freeze(pools.map((pool) => Object.freeze({ ...pool }))),
     resources: Object.freeze(resources.map((resource) => (
       Object.freeze({ ...resource })
@@ -469,7 +501,7 @@ async function loadAllocationCatalog(
     memberships: Object.freeze(memberships.map((membership) => (
       Object.freeze({ ...membership })
     ))),
-    schedules: Object.freeze(schedules.map((schedule) => (
+    schedules: Object.freeze(schedules.filter(({ ownerKind }) => ownerKind === "RESOURCE").map((schedule) => (
       Object.freeze({ ...schedule })
     ))),
     scheduleExceptions: Object.freeze(scheduleExceptions.map((exception) => (
@@ -490,14 +522,17 @@ function configuredGuardKeys(
   selectConcrete = false,
   deriveResourceTimeZones = false,
 ): readonly InventoryGuardKey[] {
-  if (
-    configuration === null
-    || (
-      !selectConcrete
-      && configuration.assignmentPolicy.assignmentPolicy !== "ASSIGN_AT_HOLD"
-    )
-  ) {
+  if (configuration === null) {
     return Object.freeze([]);
+  }
+  if (!selectConcrete && configuration.assignmentPolicy.assignmentPolicy !== "ASSIGN_AT_HOLD") {
+    if (configuration.assignmentPolicy.assignmentPolicy !== "ASSIGN_AT_APPROVAL") return Object.freeze([]);
+    return createInventoryGuardKeys(organizationId, createInventoryAllocationInputs(
+      templates.filter(({ targetKind }) => targetKind === "RESOURCE_POOL").map((template) => ({
+        ...template,
+        ...scheduleEvaluation.offeringRange(template.allocationStartInstant, template.allocationEndInstant),
+      })),
+    ));
   }
   const requests = allocationRequests(configuration.requirements, templates);
   const guardAllocations: Array<readonly InventoryAllocationInput[]> = [];
@@ -667,6 +702,7 @@ function allocationBaseFingerprint(
       inventoryMode: catalog.offering.inventoryMode,
       state: catalog.offering.state,
     },
+    offeringBuffers: catalog.offeringBuffers,
     scopeNodeId,
     assignmentPolicy: configuration?.assignmentPolicy.assignmentPolicy ?? null,
     requirements: requirements.map((requirement) => ({
@@ -1168,12 +1204,16 @@ export async function filterConfiguredAvailability(
     start: Math.min(bounds.start, Date.parse(slot.startInstant)),
     end: Math.max(bounds.end, Date.parse(slot.endInstant)),
   }), { start: Infinity, end: -Infinity });
+  const offeringBufferBounds = {
+    before: (catalog.offeringBuffers?.setupBufferMinutes ?? 0) * 60_000,
+    after: (catalog.offeringBuffers?.cleanupBufferMinutes ?? 0) * 60_000,
+  };
   const bufferBounds = assignsConcrete
     ? catalog.schedules.reduce((bounds, schedule) => ({
         before: Math.max(bounds.before, schedule.setupBufferMinutes * 60_000),
         after: Math.max(bounds.after, schedule.cleanupBufferMinutes * 60_000),
-      }), { before: 0, after: 0 })
-    : { before: 0, after: 0 };
+      }), offeringBufferBounds)
+    : offeringBufferBounds;
   const committed = await readAvailabilityCapacity(
     manager,
     organizationId,
@@ -1230,9 +1270,10 @@ export async function filterConfiguredAvailability(
         candidates,
         requests,
       });
+      const offeringRange = scheduleEvaluation.offeringRange(slot.startInstant, slot.endInstant);
       if (!assignsConcrete && plan.allocations.some((allocation) => {
-        const start = Date.parse(slot.startInstant);
-        const end = Date.parse(slot.endInstant);
+        const start = Date.parse(offeringRange.allocationStartInstant);
+        const end = Date.parse(offeringRange.allocationEndInstant);
         const key = availabilityCapacityKey(allocation.targetId, allocation.resourceRequirementId);
         const intervals = committed.get(key) ?? [];
         return !fitsCapacity(
@@ -1243,7 +1284,12 @@ export async function filterConfiguredAvailability(
       })) {
         continue;
       }
-      available.push(slot);
+      const range = assignsConcrete ? plan.allocations.reduce((cover, allocation) => (
+        coverAllocationRanges(cover, scheduleEvaluation.slotFor(
+          allocation.targetId, slot.startInstant, slot.endInstant,
+        )!)
+      ), offeringRange) : offeringRange;
+      available.push(Object.freeze({ ...slot, ...range }));
     } catch (error) {
       if (
         typeof error !== "object"
@@ -1429,8 +1475,7 @@ export async function planConfiguredResourceAllocations(
       }
       return {
         ...allocation,
-        allocationStartInstant: template.allocationStartInstant,
-        allocationEndInstant: template.allocationEndInstant,
+        ...scheduleEvaluation.offeringRange(template.allocationStartInstant, template.allocationEndInstant),
         timeZone: template.timeZone,
       };
     },
@@ -1631,8 +1676,7 @@ export async function planConfiguredTransitionResourceAllocations(
       }
       return {
         ...plannedAllocation,
-        allocationStartInstant: template.allocationStartInstant,
-        allocationEndInstant: template.allocationEndInstant,
+        ...scheduleEvaluation.offeringRange(template.allocationStartInstant, template.allocationEndInstant),
         timeZone: template.timeZone,
       };
     },

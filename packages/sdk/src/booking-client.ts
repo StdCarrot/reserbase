@@ -1,22 +1,17 @@
 import {
   createReserbaseClient,
-  type OperationInput,
+  type AvailabilityReadInput,
+  type AvailabilityReadQuery,
   type ReserbaseClient,
   type ReserbaseClientConfig,
 } from "./generated/v1.js";
 
-export type BookingAvailabilityQuery = Readonly<{
-  serviceOfferingId: string;
-  startLocalDate: string;
-  endLocalDate: string;
-  durationMinutes: number;
-  displayTimeZone?: string;
-}>;
+export type BookingAvailabilityQuery = AvailabilityReadQuery;
 
 export type BookingAvailabilityInput = Pick<
-  OperationInput,
-  "organizationId" | "headers" | "signal"
-> & { readonly query: BookingAvailabilityQuery };
+  AvailabilityReadInput,
+  "organizationId" | "headers" | "signal" | "query"
+>;
 
 export interface BookingAvailabilitySlot {
   readonly startInstant: string;

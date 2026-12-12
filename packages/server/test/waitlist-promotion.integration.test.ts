@@ -3,11 +3,15 @@ import * as typeormAdapter from "@reserbase/typeorm";
 import { DataSource } from "typeorm";
 import { afterEach, describe, expect, test } from "vitest";
 
+import * as notifications from "../../notifications/src/index.js";
 import {
+  BOOKING_DOMAIN_DELIVERY_JOB_ID,
   WAITLIST_PROMOTION_JOB_ID,
+  createBookingDomainDeliveryHandler,
   createBookingService,
   createJobRegistry,
   createJobRunner,
+  createSmtpNotificationDeliveryEffect,
   createWaitlistPromotionJob,
   createWaitlistPromotionService,
 } from "../src/index.js";
@@ -381,7 +385,10 @@ describe("waitlist promotion", () => {
     });
   });
 
-  test.each(["cancel", "reschedule", "reject", "cancel-buffered", "cancel-without-preference", "cancel-shared-resource", "cancel-fixed-shared-resource"] as const)("promotes an overlapping on-demand waitlist target after %s", async (release) => {
+  test.each([
+    "cancel", "reschedule", "reject", "cancel-buffered", "cancel-without-preference",
+    "cancel-shared-resource", "cancel-fixed-shared-resource", "cancel-waiting-offering-buffer", "cancel-fixed-waiting-resource-buffer",
+  ] as const)("promotes an overlapping on-demand waitlist target after %s", async (release) => {
     const current = await fixture({ policies: [] });
     const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(
       current.dataSource,
@@ -415,9 +422,10 @@ describe("waitlist promotion", () => {
       priceDefinition: null,
       state: "ACTIVE",
     });
-    const fixed = release === "cancel-fixed-shared-resource";
+    const fixed = release === "cancel-fixed-shared-resource" || release === "cancel-fixed-waiting-resource-buffer";
     const bookingOffering = fixed ? "offering-fixed" : "offering-on-demand";
-    const waitlistedOffering = release === "cancel-shared-resource" || fixed ? "offering-shared-resource" : "offering-on-demand";
+    const waitlistedOffering = fixed || release === "cancel-shared-resource" || release === "cancel-waiting-offering-buffer"
+      ? "offering-shared-resource" : "offering-on-demand";
     if (waitlistedOffering === "offering-shared-resource") {
       await tenancy.serviceOfferings.insert(current.customer, {
         serviceOfferingId: waitlistedOffering, serviceId: "service-a", scopeNodeId: "location",
@@ -435,14 +443,18 @@ describe("waitlist promotion", () => {
     if (waitlistedOffering === "offering-shared-resource") {
       await schedules.replace(current.customer, core.createScheduleOwnerReference({
         kind: "OFFERING", ownerId: waitlistedOffering,
-      }), schedule());
+      }), release === "cancel-waiting-offering-buffer"
+        ? core.createSchedule({ ...schedule(), setupBufferMinutes: 15 })
+        : schedule());
     }
     await schedules.replace(current.customer, core.createScheduleOwnerReference({
       kind: "RESOURCE",
       ownerId: "resource-on-demand",
     }), release === "cancel-buffered"
       ? core.createSchedule({ ...schedule(), cleanupBufferMinutes: 30 })
-      : schedule());
+      : release === "cancel-fixed-waiting-resource-buffer"
+        ? core.createSchedule({ ...schedule(), setupBufferMinutes: 15 })
+        : schedule());
     await schedules.replace(current.customer, core.createScheduleOwnerReference({
       kind: "RESOURCE",
       ownerId: "resource-alternate",
@@ -493,12 +505,14 @@ describe("waitlist promotion", () => {
         })],
       );
     }
+    const touchesRelease = release === "cancel-buffered"
+      || release === "cancel-waiting-offering-buffer" || release === "cancel-fixed-waiting-resource-buffer";
     const target = core.createOnDemandWaitlistTarget({
       kind: "ON_DEMAND",
       serviceOfferingId: waitlistedOffering,
       scopeNodeId: "location",
-      startInstant: release === "cancel-buffered" ? "2027-07-20T12:00:00.000Z" : "2027-07-20T11:30:00.000Z",
-      endInstant: release === "cancel-buffered" ? "2027-07-20T13:00:00.000Z" : "2027-07-20T12:30:00.000Z",
+      startInstant: touchesRelease ? "2027-07-20T12:00:00.000Z" : "2027-07-20T11:30:00.000Z",
+      endInstant: touchesRelease ? "2027-07-20T13:00:00.000Z" : "2027-07-20T12:30:00.000Z",
       timeZone: "UTC",
       resourcePreferences: release === "cancel-without-preference" ? [] : [{
         targetKind: "RESOURCE",
@@ -870,6 +884,78 @@ describe("waitlist promotion", () => {
     })).resolves.toEqual(promoted);
     await expect(current.dataSource.getRepository("ReserbaseBooking").count())
       .resolves.toBe(1);
+  });
+
+  test("delivers and retries a FIFO offer notice for the persisted booking owner", async () => {
+    const { dataSource, manager, service, target } = await fixture();
+    const promoted = await service.promote(manager, { target, idempotencyKey: "offer-email" });
+    const { bookingId } = promoted.payload as { bookingId: string };
+    const outbox = dataSource.getRepository("ReserbaseOutboxRecord");
+    const { eventId } = await outbox.findOneByOrFail({ eventType: "waitlist.offered", aggregateId: bookingId });
+    const addresses = new Map([
+      ["organization-a:customer", "customer@example.test"],
+      ["organization-a:manager", "manager@example.test"],
+      ["organization-b:customer", "other-organization@example.test"],
+    ]);
+    const repository = typeormAdapter.createTypeOrmNotificationRepository(dataSource);
+    const messages: notifications.SmtpMessage[] = [];
+    const audienceCalls: core.NotificationAudienceEvent[] = [];
+    const handler = notifications.createNotificationHandler({
+      audienceResolver: {
+        async resolve(event) {
+          audienceCalls.push(event);
+          const { organizationId, aggregateId } = event;
+          const booking = await dataSource.getRepository("ReserbaseBooking").findOneByOrFail({
+            organizationId, bookingId: aggregateId, status: "HOLD",
+          });
+          const principalId = booking.createdByPrincipalId as string;
+          const address = addresses.get(`${organizationId}:${principalId}`);
+          return core.createNotificationAudiencePlan({
+            eventId: event.eventId,
+            organizationId,
+            recipients: address === undefined ? [] : [{
+              organizationId, stableRecipientId: principalId, address, values: {},
+            }],
+          });
+        },
+      },
+      templateStore: repository,
+      deliveryStore: repository,
+      transport: {
+        async send(message) {
+          messages.push(message);
+          if (messages.length === 1) throw new notifications.SmtpTransportError("SMTP_CONNECTION_FAILED");
+          return { accepted: true };
+        },
+      },
+    });
+    const runner = createJobRunner({
+      outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
+      registry: createJobRegistry([createBookingDomainDeliveryHandler({
+        effects: [createSmtpNotificationDeliveryEffect(handler)],
+      })]),
+    });
+    const run = () => runner.runOnce({
+      jobId: BOOKING_DOMAIN_DELIVERY_JOB_ID, batchSize: 1, attemptLimit: 8,
+      deadlineMilliseconds: 5_000, leaseDurationSeconds: 30, leaseOwner: "waitlist-notification-worker",
+    });
+
+    await expect(run()).resolves.toMatchObject({ claimed: 1, retried: 1 });
+    await outbox.update({ eventId }, { availableAt: new Date(0) });
+    await expect(run()).resolves.toMatchObject({ claimed: 1, succeeded: 1 });
+    expect(audienceCalls).toEqual([{
+      eventId, eventType: "waitlist.offered", aggregateType: "booking", aggregateId: bookingId,
+      organizationId: manager.organizationId, occurredAt: expect.any(String),
+    }]);
+    const identity = notifications.createNotificationDeliveryIdentity({ eventId, channel: "SMTP", stableRecipientId: "customer" });
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toMatchObject({
+      ...identity, to: "customer@example.test", text: expect.stringContaining(`booking ${bookingId}`),
+    });
+    expect(messages[0]!.text).toContain("Accept the waitlist offer");
+    expect(messages[1]).toEqual(messages[0]);
+    await expect(dataSource.getRepository("ReserbaseNotificationDelivery").findOneByOrFail({ eventId }))
+      .resolves.toMatchObject({ ...identity, state: "DELIVERED", attemptCount: 2 });
   });
 
   test.each(["free", "unpaid", "paid"] as const)("accepts and replays a %s FIFO offer", async (payment) => {

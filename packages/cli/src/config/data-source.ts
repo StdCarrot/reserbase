@@ -106,6 +106,25 @@ export function createInstallationDataSource(
   const mysqlTls = config.database.mysqlTls;
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname.toLowerCase());
   const ssl = mysqlTls !== undefined || !loopback ? verifiedMysqlTls(endpoint, mysqlTls?.caEnv, env) : undefined;
+  if (endpoint.hostname.startsWith("[")) {
+    // TypeORM's MySQL URL parser splits the host and port at the first colon.
+    let credentials: { username: string; password: string; database?: string };
+    try {
+      credentials = {
+        username: decodeURIComponent(endpoint.username),
+        password: decodeURIComponent(endpoint.password),
+        database: decodeURIComponent(endpoint.pathname.slice(1)) || undefined,
+      };
+    } catch {
+      throw new TypeError("Reserbase database connection URL is invalid.");
+    }
+    return openableSource(namespace, {
+      ...common, type: "mysql", ssl,
+      host: endpoint.hostname.slice(1, -1),
+      port: endpoint.port === "" ? undefined : Number(endpoint.port),
+      ...credentials,
+    });
+  }
   return openableSource(namespace, { ...common, type: "mysql", url: connection, ssl });
 }
 

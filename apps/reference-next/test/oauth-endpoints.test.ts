@@ -84,13 +84,20 @@ describe("reference OAuth endpoints", () => {
     const callback = `${origin}/auth/callback`;
     const dataSource = await initializeReferenceDataSource();
     const credentialProtectionKey = randomBytes(32);
-    const { authAdapter: { identity }, server } = createReferenceReserbase({
+    const organizationVersions = new Map([["oauth-organization-a", 4], ["oauth-organization-b", 7]]);
+    const clientVersions = new Map([["oauth-resource-service", 9]]);
+    const permissionVersion = async ({ organizationId, principalId }: { organizationId?: string; principalId: string }) => (
+      organizationId === undefined ? clientVersions.get(principalId) ?? 0 : organizationVersions.get(organizationId) ?? 0
+    );
+    const { authAdapter, server } = createReferenceReserbase({
       checkReadiness: async () => ({ components: [] }),
       credentialProtectionKey,
       dataSource,
       identityConfiguration: resolveReferenceIdentityConfiguration({}),
       initializeDataSource: initializeReferenceDataSource,
+      permissionVersion,
     });
+    const { identity } = authAdapter;
     const principalId = "oauth-resource-principal";
     const password = "OAuth-resource-test-password-01";
     await identity.createUser({ principalId });
@@ -232,14 +239,15 @@ describe("reference OAuth endpoints", () => {
     const davA = await resource(davPath, a.access_token, "PROPFIND");
     expect(davA.status).toBe(207);
     expect(await davA.text()).toContain(principalId);
-    const applicationPassword = await createExchangeCredentialService({
+    const credentials = createExchangeCredentialService({
       audience: `${origin}/api/reserbase/v1`,
       credentialProtectionKey,
       dataSource,
       issuer,
-      permissionVersion: async () => 0,
+      permissionVersion,
       repository: createTypeOrmExchangeCredentialRepository(dataSource),
-    }).createApplicationPassword({
+    });
+    const applicationPassword = await credentials.createApplicationPassword({
       label: "Calendar device",
       organizationId: "oauth-organization-a",
       principalId,
@@ -253,6 +261,42 @@ describe("reference OAuth endpoints", () => {
       },
     }));
     expect((await basicDav()).status).toBe(207);
+
+    const { secret } = await credentials.createApiCredential({
+      label: "Versioned REST and calendar access",
+      organizationId: "oauth-organization-a",
+      principalId,
+      scopes: ["api:read", "calendar:read"],
+      subjectKind: "USER",
+    });
+    async function exchange() {
+      const response = await server.handle(new Request(`${issuer}/exchange`, {
+        body: JSON.stringify({ apiCredential: secret, organizationId: "oauth-organization-a" }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }));
+      expect(response.status).toBe(200);
+      return (await response.json() as { access_token: string }).access_token;
+    }
+    const exchanged = await exchange();
+    expect((await resource(restPath, exchanged)).status).toBe(200);
+    expect((await resource(davPath, exchanged, "PROPFIND")).status).toBe(207);
+
+    const sessionCookie = [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
+    const sessionRequest = () => server.handle(new Request(`${origin}${restPath}`, {
+      headers: { cookie: sessionCookie },
+    }));
+    expect((await sessionRequest()).status).toBe(200);
+    organizationVersions.set("oauth-organization-a", 5);
+    expect((await sessionRequest()).ok).toBe(false);
+    for (const staleToken of [a.access_token, exchanged]) {
+      expect((await resource(restPath, staleToken)).ok).toBe(false);
+      expect((await resource(davPath, staleToken, "PROPFIND")).status).toBe(401);
+    }
+    expect((await basicDav()).status).toBe(207);
+    const exchangedAgain = await exchange();
+    expect((await resource(restPath, exchangedAgain)).status).toBe(200);
+    expect((await resource(davPath, exchangedAgain, "PROPFIND")).status).toBe(207);
 
     expect((await signIn("oauth-organization-b")).status).toBe(303);
     const b = await authorize("openid api:read");
@@ -305,6 +349,8 @@ describe("reference OAuth endpoints", () => {
     const account = await me.json();
     expect(account).toMatchObject({ sub: principalId });
     expect(account).not.toHaveProperty("active_organization");
+    expect((await resource(restPath, userinfo.access_token)).ok).toBe(false);
+    expect((await resource(davPath, userinfo.access_token, "PROPFIND")).status).toBe(401);
 
     const { oauthClients } = createOAuthManagementStore({
       credentialProtectionKey,
@@ -333,8 +379,14 @@ describe("reference OAuth endpoints", () => {
     const serviceClaims = JSON.parse(Buffer.from(
       serviceTokens.access_token.split(".")[1]!, "base64url",
     ).toString("utf8"));
-    expect(serviceClaims).toMatchObject({ sub: clientId });
+    expect(serviceClaims).toMatchObject({ sub: clientId, permission_version: 9 });
     expect(serviceClaims).not.toHaveProperty("active_organization");
+    const serviceRequest = () => new Request(`${origin}${restPath}`, {
+      headers: { authorization: `Bearer ${serviceTokens.access_token}` },
+    });
+    expect((await authAdapter.resolve(serviceRequest())).principal).toEqual({ kind: "principal", principalId: clientId });
+    clientVersions.set(clientId, 10);
+    expect((await authAdapter.resolve(serviceRequest())).principal).toEqual({ kind: "anonymous" });
 
     const grantClaims = JSON.parse(Buffer.from(
       reused.access_token.split(".")[1]!, "base64url",

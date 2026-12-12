@@ -14,6 +14,27 @@ import { namespaceTableName, type DatabaseNamespace } from "../namespace.js";
 import type { MigrationConstructor } from "./migration-constructor.js";
 import { assertStableDatabaseNamespace, compatibilityMigrationName } from "./namespace-guard.js";
 
+async function mysqlEventIdCollation(
+  runner: QueryRunner,
+  namespace: Extract<DatabaseNamespace, { dialect: "mysql" }>,
+) {
+  const rows = await runner.query(
+    `SELECT COLUMN_TYPE AS columnType, IS_NULLABLE AS nullable,
+      CHARACTER_SET_NAME AS characterSet, COLLATION_NAME AS collation
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = COALESCE(?, DATABASE()) AND TABLE_NAME = ? AND COLUMN_NAME = 'event_id'`,
+    [namespace.strategy === "database" ? namespace.database : null, namespaceTableName(namespace, outboxRecordBaseTableName)],
+  ) as Array<{ columnType: string; nullable: string; characterSet: string | null; collation: string | null }>;
+  const [column] = rows;
+  const mysqlIdentifier = /^[A-Za-z0-9_]+$/u;
+  if (rows.length !== 1 || column?.columnType !== "varchar(64)" || column.nullable !== "NO"
+    || typeof column.characterSet !== "string" || !mysqlIdentifier.test(column.characterSet)
+    || typeof column.collation !== "string" || !mysqlIdentifier.test(column.collation)) {
+    throw new Error("Migration 26 requires valid MySQL outbox event_id column metadata.");
+  }
+  return ` CHARACTER SET ${column.characterSet} COLLATE ${column.collation}`;
+}
+
 async function normalizeWebhookResponses(
   runner: QueryRunner,
   table: string,
@@ -78,9 +99,12 @@ export function createDeliveryMaintenanceMigration(namespace: DatabaseNamespace)
 
     async up(queryRunner: QueryRunner) {
       await assertStableDatabaseNamespace(queryRunner, compatibilityMigrationName(namespace));
+      const eventIdCollation = namespace.dialect === "mysql"
+        ? await mysqlEventIdCollation(queryRunner, namespace)
+        : "";
       await queryRunner.query(
         `CREATE TABLE ${effect} (`
-        + `${quote("event_id")} varchar(64) NOT NULL, `
+        + `${quote("event_id")} varchar(64)${eventIdCollation} NOT NULL, `
         + `${quote("effect_id")} varchar(128) NOT NULL, `
         + `CONSTRAINT ${constraint("pk_booking_delivery_effect")} PRIMARY KEY (${quote("event_id")}, ${quote("effect_id")}), `
         + `CONSTRAINT ${constraint("fk_booking_delivery_effect_event")} FOREIGN KEY (${quote("event_id")}) `

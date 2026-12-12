@@ -231,6 +231,7 @@ export function createExternalIdentityService(options: Readonly<{
     async complete(input: Readonly<{
       linkAuthorized?: boolean;
       linkPrincipalId?: string;
+      expectedTransaction?: Readonly<{ providerId: string; redirectUri: string }>;
       state: string;
       verifier: () => Promise<VerifiedExternalIdentity>;
     }>) {
@@ -257,6 +258,7 @@ export function createExternalIdentityService(options: Readonly<{
         "external-nonce",
         verified.nonce,
       );
+      const expected = input.expectedTransaction;
       return runDatabaseTransaction(options.dataSource, async (manager) => {
         const now = await databaseTime(manager);
         const transactions = manager.getRepository<ExternalIdentityTransactionRow>(
@@ -269,6 +271,10 @@ export function createExternalIdentityService(options: Readonly<{
           transaction === null
           || transaction.nonceKey !== nonceKey
           || new Date(transaction.expiresAt).getTime() <= now.getTime()
+          || (expected !== undefined && (
+            transaction.providerId !== expected.providerId
+            || transaction.redirectUri !== expected.redirectUri
+          ))
         ) {
           throw new TypeError("External identity transaction is invalid.");
         }

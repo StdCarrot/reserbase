@@ -8,6 +8,8 @@ export const KOREAN_ADMIN_CATALOG = Object.freeze({
   "admin.navigation": "관리",
   "admin.empty": "사용 가능한 관리 섹션이 없습니다.",
   "admin.pageUnavailable": "이 관리 페이지를 사용할 수 없습니다.",
+  "admin.sessionChanged": "브라우저 세션이 변경되었습니다.",
+  "admin.reload": "관리 페이지 새로고침",
   "admin.loading": "관리 데이터를 불러오는 중…",
   "admin.errorCodeLabel": "오류 코드",
   "admin.requestLabel": "요청",

@@ -30,6 +30,7 @@ import {
   resolveCorsConfig,
   type CorsConfig,
   type ResolvedCorsConfig,
+  type RestContextPolicy,
 } from "./http/rest-router.js";
 import {
   resolveRateLimitConfig,
@@ -85,6 +86,7 @@ export interface ReserbaseServerConfig<
   readonly publicMountPaths?: Partial<PublicMountPaths>;
   readonly cors?: CorsConfig;
   readonly rateLimit?: RateLimitConfig;
+  readonly restContextPolicy?: RestContextPolicy;
   readonly auth?: AuthProtocolRouteConfig;
   readonly credentialExchange?: CredentialExchangeRouteConfig;
   readonly authInteractions?: AuthInteractionRouteConfig;
@@ -108,6 +110,7 @@ export interface ResolvedReserbaseServerConfig<
   readonly publicMountPaths: PublicMountPaths;
   readonly cors: ResolvedCorsConfig;
   readonly rateLimit: ResolvedRateLimitConfig;
+  readonly restContextPolicy?: RestContextPolicy;
   readonly auth?: AuthProtocolRouteConfig;
   readonly credentialExchange?: CredentialExchangeRouteConfig;
   readonly authInteractions?: AuthInteractionRouteConfig;
@@ -160,6 +163,25 @@ function hasJobExecutionConfig(value: unknown): boolean {
     || typeof value.delivery.registry.list !== "function"
   )) return false;
   return value.maintenanceStore !== undefined || value.delivery !== undefined;
+}
+
+function resolveRestContextPolicy(policy: RestContextPolicy | undefined): RestContextPolicy | undefined {
+  if (policy === undefined) return undefined;
+  if (typeof policy !== "object" || policy === null) {
+    throw new TypeError("The REST context policy is invalid.");
+  }
+  const { check, read } = policy;
+  if ((check !== undefined && typeof check !== "function")
+    || (read !== undefined && (
+      typeof read !== "object" || read === null
+      || typeof read.path !== "string" || typeof read.result !== "function"
+    ))) {
+    throw new TypeError("The REST context policy is invalid.");
+  }
+  return Object.freeze({
+    check,
+    ...(read === undefined ? {} : { read: Object.freeze({ ...read }) }),
+  });
 }
 
 export function resolveReserbaseServerConfig<
@@ -265,6 +287,7 @@ export function resolveReserbaseServerConfig<
 
   const diagnostics = resolveDiagnostics(config.diagnostics);
   const migrationDiagnostics = resolveMigrationDiagnostics(config.migrationDiagnostics);
+  const restContextPolicy = resolveRestContextPolicy(config.restContextPolicy);
   return Object.freeze({
     core: config.core,
     dataSource: config.dataSource,
@@ -278,6 +301,7 @@ export function resolveReserbaseServerConfig<
     publicMountPaths: createPublicMountPaths(config.publicMountPaths),
     cors: resolveCorsConfig(config.cors),
     rateLimit: resolveRateLimitConfig(config.rateLimit),
+    ...(restContextPolicy === undefined ? {} : { restContextPolicy }),
     ...(config.auth === undefined ? {} : { auth: config.auth }),
     ...(config.credentialExchange === undefined
       ? {}

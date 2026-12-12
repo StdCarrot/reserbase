@@ -508,6 +508,7 @@ describe("administration policy and application views", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
+    const cookieName = "admin-context-proof";
     const session = (
       principalId: string,
       organizationId: string,
@@ -527,14 +528,18 @@ describe("administration policy and application views", () => {
       principalId: string,
       organizationId: string,
       requestId: string,
-    ) => root.render(<AdminApp
-      apiBaseUrl={apiBaseUrl}
-      mountPath="/operations"
-      currentPath="/operations/credentials"
-      csrfToken={csrfToken}
-      session={session(principalId, organizationId, requestId)}
-      initialState={{ status: "ready", data: { credentialId: "credential-initial" } }}
-    />);
+    ) => {
+      document.cookie = `${cookieName}=${csrfToken}; Path=/`;
+      root.render(<AdminApp
+        apiBaseUrl={apiBaseUrl}
+        mountPath="/operations"
+        currentPath="/operations/credentials"
+        csrfToken={csrfToken}
+        csrfCookieName={cookieName}
+        session={session(principalId, organizationId, requestId)}
+        initialState={{ status: "ready", data: { credentialId: "credential-initial" } }}
+      />);
+    };
     const submitCredential = async () => {
       const form = container.querySelector<HTMLFormElement>(
         'form[aria-labelledby="admin-form-apiCredential-create-title"]',
@@ -613,6 +618,7 @@ describe("administration policy and application views", () => {
     } finally {
       await act(async () => root.unmount());
       container.remove();
+      document.cookie = `${cookieName}=; Max-Age=0; Path=/`;
       vi.unstubAllGlobals();
       delete globalThis.IS_REACT_ACT_ENVIRONMENT;
     }
@@ -753,6 +759,104 @@ describe("administration policy and application views", () => {
       expect(cleared).not.toContain("raw-admin-secret-marker");
     }
   });
+});
+
+test.each([
+  { page: "bookings", granted: "bookingManage", operation: undefined, requests: 1 },
+  { page: "approvals", granted: "bookingApprove", operation: "booking.approve", requests: 0 },
+  { page: "assignments", granted: "bookingAssign", operation: "booking.assign", requests: 0 },
+])("uses the booking list permission for $page automatic requests", async ({ page, granted, operation, requests }) => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const fetch = vi.fn(async () => Response.json({ items: [], nextCursor: null }));
+  vi.stubGlobal("fetch", fetch);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => root.render(<AdminApp
+      apiBaseUrl="https://example.test/api/reserbase/v1"
+      mountPath="/operations"
+      currentPath={`/operations/${page}`}
+      availableOperations={["booking.list", "booking.approve", "booking.assign"]}
+      session={{
+        authenticated: true,
+        organizationId: "sample-library",
+        locale: "en",
+        timeZone: "UTC",
+        requestId: "request",
+        capabilities: capabilities(granted),
+      }}
+    />));
+
+    expect(container.querySelector("nav [aria-current='page']")?.getAttribute("href"))
+      .toBe(`/operations/${page}`);
+    if (operation !== undefined) {
+      expect(container.querySelector(`form[aria-labelledby="admin-form-${operation.replace(".", "-")}-title"]`)).not.toBeNull();
+      expect(container.querySelector("nav a[href='/operations/bookings']")).toBeNull();
+    }
+    expect(fetch).toHaveBeenCalledTimes(requests);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  }
+});
+
+test("discards administration data on session replacement and reopens a same-session history entry with fresh data", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const fetch = vi.fn(async () => Response.json({ marker: "current-credentials" }));
+  vi.stubGlobal("fetch", fetch);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const cookieName = "admin-test-proof";
+  const setProof = (value: string) => { document.cookie = `${cookieName}=${value}; Path=/`; };
+  const historyEvent = (name: string) => Object.assign(new Event(name), { persisted: true });
+
+  try {
+    setProof("first");
+    await act(async () => root.render(<AdminApp
+      apiBaseUrl="https://example.test/api/reserbase/v1"
+      mountPath="/operations"
+      currentPath="/operations/credentials"
+      csrfToken="first"
+      csrfCookieName={cookieName}
+      initialState={{ status: "ready", data: { marker: "initial-credentials" } }}
+      session={{
+        authenticated: true,
+        organizationId: "sample-library",
+        locale: "en",
+        timeZone: "UTC",
+        requestId: "request",
+        capabilities: capabilities("apiCredentialRead", "apiCredentialManage"),
+      }}
+    />));
+    expect(container.textContent).toContain("initial-credentials");
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(fetch).not.toHaveBeenCalled();
+
+    const label = () => container.querySelector<HTMLInputElement>('input[name="label"]');
+    label()!.value = "Previous draft";
+    await act(async () => window.dispatchEvent(historyEvent("pagehide")));
+    expect(container.textContent).toBe("");
+    await act(async () => window.dispatchEvent(historyEvent("pageshow")));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("current-credentials");
+    expect(container.textContent).not.toContain("initial-credentials");
+    expect(label()?.value).toBe("");
+
+    label()!.value = "Unsubmitted draft";
+    setProof("replacement");
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(container.textContent).toContain("Your browser session changed.");
+    expect(container.textContent).not.toContain("current-credentials");
+    expect(label()).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+    document.cookie = `${cookieName}=; Max-Age=0; Path=/`;
+    vi.unstubAllGlobals();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  }
 });
 
 test.each([

@@ -473,6 +473,7 @@ async function createFixture(databaseTimeMode: "FIXED" | "LIVE" = "FIXED") {
 async function readOnDemandAvailabilityFixture(
   contextA: core.TrustedOrganizationContext,
   dataSource: DataSource,
+  cleanupBufferMinutes = 0,
 ) {
   const schedules = typeormAdapter.createTypeOrmScheduleRepository(dataSource);
   await schedules.replace(
@@ -483,6 +484,7 @@ async function readOnDemandAvailabilityFixture(
     }),
     scheduleWith({
       startIncrementMinutes: 60,
+      cleanupBufferMinutes,
       rules: [{
         weekdays: [1, 2, 3, 4, 5, 6, 7],
         intervals: [{ startTime: "10:00", endTime: "12:00" }],
@@ -566,7 +568,7 @@ test("on-demand availability observes capacity reserved for deferred assignment"
   await requirements.replace(contextA, createPolicy(offeringId, "ASSIGN_AT_APPROVAL"), [
     createRequirement(offeringId, "tech-rule", "RESOURCE_POOL", "technicians"),
   ]);
-  const read = await readOnDemandAvailabilityFixture(contextA, dataSource);
+  const read = await readOnDemandAvailabilityFixture(contextA, dataSource, 20);
   const inventory = typeormAdapter.createTypeOrmOnDemandInventoryRepository(dataSource);
   expect(await read()).toHaveLength(2);
   await inventory.reserve(contextA, onDemandInput(
@@ -574,7 +576,10 @@ test("on-demand availability observes capacity reserved for deferred assignment"
     [allocation("approval", "tech-rule", "RESOURCE_POOL", "technicians")],
     "PENDING",
   ));
-  expect(await read()).toEqual(["2026-07-20T11:00:00.000Z"]);
+  await expect(dataSource.getRepository("ReserbaseBookingAllocation").findOneByOrFail({
+    organizationId: "organization-a", bookingId: "approval",
+  })).resolves.toMatchObject({ allocationEndAt: new Date("2026-07-20T11:20:00.000Z") });
+  expect(await read()).toEqual([]);
 });
 
 test("on-demand availability uses bounded database reads across candidate times", async () => {
@@ -1623,6 +1628,11 @@ describe("atomic multi-resource inventory", () => {
         cleanupBufferMinutes: 15,
       }),
     );
+    await schedules.replace(
+      fixture.contextA,
+      core.createScheduleOwnerReference({ kind: "OFFERING", ownerId: "offering-on-demand" }),
+      scheduleWith({ setupBufferMinutes: 5, cleanupBufferMinutes: 20 }),
+    );
     const inventory = typeormAdapter.createTypeOrmOnDemandInventoryRepository(
       fixture.dataSource,
     );
@@ -1640,22 +1650,35 @@ describe("atomic multi-resource inventory", () => {
         bookingId: "buffer-first",
       })).resolves.toMatchObject({
         allocationStartAt: new Date("2026-07-20T09:50:00.000Z"),
-        allocationEndAt: new Date("2026-07-20T11:15:00.000Z"),
+        allocationEndAt: new Date("2026-07-20T11:20:00.000Z"),
       });
     await expect(inventory.reserve(fixture.contextA, rangedOnDemandInput(
       "buffer-overlap",
       "bay",
       "bay",
-      "2026-07-20T11:24:00.000Z",
-      "2026-07-20T12:24:00.000Z",
+      "2026-07-20T11:29:00.000Z",
+      "2026-07-20T12:29:00.000Z",
     ))).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
     await expect(inventory.reserve(fixture.contextA, rangedOnDemandInput(
       "buffer-boundary",
       "bay",
       "bay",
-      "2026-07-20T11:25:00.000Z",
-      "2026-07-20T12:25:00.000Z",
+      "2026-07-20T11:30:00.000Z",
+      "2026-07-20T12:30:00.000Z",
     ))).resolves.toMatchObject({ bookingId: "buffer-boundary" });
+
+    await inventory.reserve(fixture.contextA, rangedOnDemandInput(
+      "offering-cleanup-crosses-midnight",
+      "bay",
+      "bay",
+      "2026-07-21T22:43:00.000Z",
+      "2026-07-21T23:43:00.000Z",
+    ));
+    const guards = await fixture.dataSource.getRepository("ReserbaseInventoryGuard").find({
+      where: { organizationId: "organization-a", targetKind: "RESOURCE", targetId: "bay" },
+      order: { localDate: "ASC" },
+    });
+    expect(guards.map(({ localDate }) => localDate)).toEqual(["2026-07-20", "2026-07-21", "2026-07-22"]);
   });
 
   test("applies resource lead and horizon inclusive boundaries", async () => {

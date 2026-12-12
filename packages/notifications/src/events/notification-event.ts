@@ -19,6 +19,7 @@ export const BOOKING_NOTIFICATION_EVENT_TYPES = Object.freeze([
   "booking_series.occurrence.edited",
   "booking_series.forward.edited",
   "booking_series.whole.edited",
+  "waitlist.offered",
 ] as const);
 
 const selectedEventTypes = new Set<string>(BOOKING_NOTIFICATION_EVENT_TYPES);
@@ -38,6 +39,9 @@ export function selectNotificationEvent(
     throw new TypeError(
       "A booking notification event requires a trusted organization scope.",
     );
+  }
+  if (record.eventType === "waitlist.offered" && record.aggregate.type !== "booking") {
+    throw new TypeError("A waitlist offer notification requires a booking aggregate.");
   }
   return Object.freeze({
     eventId: record.eventId,

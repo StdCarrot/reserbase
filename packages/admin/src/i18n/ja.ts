@@ -8,6 +8,8 @@ export const JAPANESE_ADMIN_CATALOG = Object.freeze({
   "admin.navigation": "管理",
   "admin.empty": "利用可能な管理セクションはありません。",
   "admin.pageUnavailable": "この管理ページは利用できません。",
+  "admin.sessionChanged": "ブラウザーのセッションが変更されました。",
+  "admin.reload": "管理ページを再読み込み",
   "admin.loading": "管理データを読み込んでいます…",
   "admin.errorCodeLabel": "エラーコード",
   "admin.requestLabel": "リクエスト",

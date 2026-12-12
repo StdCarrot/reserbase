@@ -57,11 +57,20 @@ export interface AdminNavigationDefinition {
   readonly label: string;
   readonly segment: string;
   readonly capability: string;
+  readonly alternativeCapability?: string;
   readonly path?: string;
 }
 
 export interface AdminNavigationItem extends AdminNavigationDefinition {
   readonly href: string;
+}
+
+export function hasAdminPageCapability(
+  { capability, alternativeCapability }: AdminNavigationDefinition,
+  capabilities: AdminCapabilities,
+): boolean {
+  return capabilities[capability] === true
+    || (alternativeCapability !== undefined && capabilities[alternativeCapability] === true);
 }
 
 export function createAdminNavigation(input: Readonly<{
@@ -72,7 +81,7 @@ export function createAdminNavigation(input: Readonly<{
   const mountPath = canonicalMountPath(input.mountPath);
   const definitions = input.definitions ?? CORE_ADMIN_PAGES;
   return Object.freeze(definitions
-    .filter(({ capability }) => input.capabilities[capability] === true)
+    .filter((definition) => hasAdminPageCapability(definition, input.capabilities))
     .map((definition) => Object.freeze({
       ...definition,
       href: definition.path === undefined

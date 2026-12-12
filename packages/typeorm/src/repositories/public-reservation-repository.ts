@@ -41,9 +41,11 @@ import { bookingEntityName, type BookingRecord } from "../entities/booking.js";
 import { membershipEntityName } from "../entities/membership.js";
 import { membershipScopeAssignmentEntityName } from "../entities/membership-scope-assignment.js";
 import { organizationEntityName } from "../entities/organization.js";
+import { principalEntityName } from "../entities/principal.js";
 import { resourceEntityName } from "../entities/resource.js";
 import { resourceScopeAssignmentEntityName } from "../entities/resource-scope-assignment.js";
 import { scopeAncestryEntityName } from "../entities/scope-ancestry.js";
+import { scopeNodeEntityName } from "../entities/scope-node.js";
 import { occurrenceEntityName, type OccurrenceRecord } from "../entities/occurrence.js";
 import {
   serviceOfferingEntityName,
@@ -54,6 +56,7 @@ import {
   type WaitlistEntryRecord,
 } from "../entities/waitlist-entry.js";
 import { readDatabaseTime } from "./database-time.js";
+import { exactIdentityComparison } from "./exact-identity.js";
 import { readFixedOccurrenceAvailability } from "./fixed-occurrence-availability.js";
 import { filterConfiguredAvailability } from "./resource-allocation.js";
 import { findSchedule, runScheduleReadInTransaction } from "./schedule-repository.js";
@@ -164,15 +167,13 @@ async function bookingFromRecord(
   manager: EntityManager,
   record: BookingRecord,
 ): Promise<Booking> {
+  const exact = (left: string, right: string) => exactIdentityComparison(manager.connection, left, right);
   const allocations = await manager.getRepository<BookingAllocationRecord>(
     bookingAllocationEntityName,
-  ).find({
-    where: {
-      organizationId: record.organizationId,
-      bookingId: record.bookingId,
-    },
-    order: { bookingAllocationId: "ASC" },
-  });
+  ).createQueryBuilder("allocation")
+    .where(exact("allocation.organizationId", ":organizationId"), { organizationId: record.organizationId })
+    .andWhere(exact("allocation.bookingId", ":bookingId"), { bookingId: record.bookingId })
+    .orderBy("allocation.bookingAllocationId", "ASC").getMany();
   const policySnapshot = parseJson(
     record.policySnapshot,
     "Stored booking policy snapshot",
@@ -605,6 +606,7 @@ export function createTypeOrmPublicBookingQueryRepository(
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
   }
+  const exact = (left: string, right: string) => exactIdentityComparison(dataSource, left, right);
   return Object.freeze<PublicBookingQueryRepository>({
     async list(scope: OrganizationOperationScope, query: PublicCursorQuery, permissions) {
       const ownerOrganizationId = organizationId(scope);
@@ -619,18 +621,19 @@ export function createTypeOrmPublicBookingQueryRepository(
         const membership = await manager.getRepository(membershipEntityName)
           .createQueryBuilder("membership")
           .innerJoin(organizationEntityName, "organization",
-            "organization.organizationId = membership.organizationId AND organization.state = :active")
-          .where({
-            organizationId: ownerOrganizationId, principalId: principal.principalId, state: "ACTIVE",
-          })
-          .setParameter("active", "ACTIVE")
+            `${exact("organization.organizationId", "membership.organizationId")} AND organization.state = 'ACTIVE'`)
+          .innerJoin(principalEntityName, "principal", exact("principal.principalId", "membership.principalId"))
+          .where(exact("membership.organizationId", ":organizationId"), { organizationId: ownerOrganizationId })
+          .andWhere(exact("membership.principalId", ":principalId"), { principalId: principal.principalId })
+          .orderBy("membership.membershipId", "ASC")
           .getOne();
-        const roles = Array.isArray(membership?.roles) ? membership.roles : [];
-        const livePermissions = Array.isArray(membership?.permissionIds) ? membership.permissionIds : [];
+        const roles = membership?.state === "ACTIVE" && Array.isArray(membership.roles) ? membership.roles : [];
+        const livePermissions = membership?.state === "ACTIVE" && Array.isArray(membership.permissionIds)
+          ? membership.permissionIds : [];
         const builder = manager.getRepository<BookingRecord>(
           bookingEntityName,
         ).createQueryBuilder("booking")
-          .where({ organizationId: ownerOrganizationId })
+          .where(exact("booking.organizationId", ":organizationId"), { organizationId: ownerOrganizationId })
           .orderBy("booking.bookingId", "ASC")
           .take(validatedQuery.limit + 1);
         if (cursor !== null) {
@@ -639,7 +642,7 @@ export function createTypeOrmPublicBookingQueryRepository(
         const visible: string[] = [];
         if (permissions.own && livePermissions.includes("reserbase.booking.read")) {
           const participant = jsonArrayIncludes(builder, "booking.participantIds", "participant", principal.principalId);
-          visible.push(`booking.createdByPrincipalId = :principalId OR ${participant}`);
+          visible.push(`${exact("booking.createdByPrincipalId", ":principalId")} OR ${participant}`);
           builder.setParameter("principalId", principal.principalId);
         }
         const managed = permissions.managed && livePermissions.includes("reserbase.booking.manage");
@@ -647,31 +650,35 @@ export function createTypeOrmPublicBookingQueryRepository(
           const assignmentQuery = (organizationColumn: string) => builder.subQuery().select("1")
             .from(membershipScopeAssignmentEntityName, "assignment")
             .innerJoin(scopeAncestryEntityName, "ancestry",
-              "ancestry.organizationId = assignment.organizationId AND ancestry.ancestorScopeNodeId = assignment.scopeNodeId")
-            .where(`assignment.organizationId = ${organizationColumn}`)
-            .andWhere("assignment.membershipId = :membershipId");
+              `${exact("ancestry.organizationId", "assignment.organizationId")} AND ${exact("ancestry.ancestorScopeNodeId", "assignment.scopeNodeId")}`)
+            .innerJoin(scopeNodeEntityName, "ancestor",
+              `${exact("ancestor.organizationId", "ancestry.organizationId")} AND ${exact("ancestor.scopeNodeId", "ancestry.ancestorScopeNodeId")}`)
+            .innerJoin(scopeNodeEntityName, "descendant",
+              `${exact("descendant.organizationId", "ancestry.organizationId")} AND ${exact("descendant.scopeNodeId", "ancestry.descendantScopeNodeId")}`)
+            .where(exact("assignment.organizationId", organizationColumn))
+            .andWhere(exact("assignment.membershipId", ":membershipId"));
           const assigned = assignmentQuery("resource.organizationId")
             .leftJoin(resourceScopeAssignmentEntityName, "resourceScope",
-              "resourceScope.organizationId = resource.organizationId AND resourceScope.resourceId = resource.resourceId")
-            .andWhere("(ancestry.descendantScopeNodeId = resource.primaryScopeNodeId OR ancestry.descendantScopeNodeId = resourceScope.scopeNodeId)")
+              `${exact("resourceScope.organizationId", "resource.organizationId")} AND ${exact("resourceScope.resourceId", "resource.resourceId")}`)
+            .andWhere(`(${exact("ancestry.descendantScopeNodeId", "resource.primaryScopeNodeId")} OR ${exact("ancestry.descendantScopeNodeId", "resourceScope.scopeNodeId")})`)
             .getQuery();
           const allocationQuery = () => builder.subQuery().select("1")
             .from(bookingAllocationEntityName, "allocation")
             .leftJoin(resourceEntityName, "resource",
-              "resource.organizationId = allocation.organizationId AND resource.resourceId = allocation.targetId")
-            .where("allocation.organizationId = booking.organizationId")
-            .andWhere("allocation.bookingId = booking.bookingId")
+              `${exact("resource.organizationId", "allocation.organizationId")} AND ${exact("resource.resourceId", "allocation.targetId")}`)
+            .where(exact("allocation.organizationId", "booking.organizationId"))
+            .andWhere(exact("allocation.bookingId", "booking.bookingId"))
             .andWhere("allocation.targetKind = 'RESOURCE'");
           if (roles.includes("MANAGER")) {
             const scopes = assignmentQuery("booking.organizationId")
-              .andWhere("ancestry.descendantScopeNodeId = booking.scopeNodeId").getQuery();
+              .andWhere(exact("ancestry.descendantScopeNodeId", "booking.scopeNodeId")).getQuery();
             const denied = allocationQuery().andWhere(`NOT EXISTS ${assigned}`).getQuery();
             visible.push(`EXISTS ${scopes} AND NOT EXISTS ${denied}`);
           }
           if (roles.includes("EMPLOYEE")) {
             const any = allocationQuery().getQuery();
             const denied = allocationQuery()
-              .andWhere(`(resource.ownerPrincipalId IS NULL OR resource.ownerPrincipalId <> :principalId) AND NOT EXISTS ${assigned}`)
+              .andWhere(`(resource.ownerPrincipalId IS NULL OR NOT (${exact("resource.ownerPrincipalId", ":principalId")})) AND NOT EXISTS ${assigned}`)
               .getQuery();
             visible.push(`EXISTS ${any} AND NOT EXISTS ${denied}`);
           }
@@ -696,7 +703,9 @@ export function createTypeOrmPublicBookingQueryRepository(
       return runDatabaseOperation(dataSource, async () => {
         const row = await dataSource.manager.getRepository<BookingRecord>(
           bookingEntityName,
-        ).findOneBy({ organizationId: ownerOrganizationId, bookingId: id });
+        ).createQueryBuilder("booking")
+          .where(exact("booking.organizationId", ":organizationId"), { organizationId: ownerOrganizationId })
+          .andWhere(exact("booking.bookingId", ":bookingId"), { bookingId: id }).getOne();
         return row === null ? null : bookingFromRecord(dataSource.manager, row);
       });
     },

@@ -3,14 +3,211 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createReserbaseDataSourceConfiguration, createTypeOrmTenancyRepositories } from "@reserbase/typeorm";
+import { createExternalIdentityService } from "@reserbase/auth";
+import { createDatabaseNamespace, createReserbaseDataSourceConfiguration, createTypeOrmTenancyRepositories } from "@reserbase/typeorm";
 import { requireOrganizationContext } from "@reserbase/core";
 import { createNextReserbase, createSessionCookie } from "@reserbase/next";
-import { describe, expect, test } from "vitest";
+import { createMemoryRateLimitStore, type RateLimitStore } from "@reserbase/server";
+import { DataSource } from "typeorm";
+import { describe, expect, test, vi } from "vitest";
 
+import { CUSTOMER_SESSION_HEADER, CUSTOMER_SESSION_PATH } from "../src/browser-session.js";
+import { createReferenceReserbase } from "../src/create-reference-reserbase.js";
 import { createExampleProductionHost } from "../src/production-host.js";
+import { resolveReferenceIdentityConfiguration } from "../src/public-origin.js";
 
 describe("shared production example host", () => {
+  test("admits each browser session request once before resolving its identity", async () => {
+    const origin = "http://127.0.0.1:3101";
+    const dataSource = new DataSource({
+      type: "better-sqlite3",
+      database: ":memory:",
+      ...createReserbaseDataSourceConfiguration(createDatabaseNamespace({ dialect: "sqlite" })),
+    });
+    const initializeDataSource = vi.fn(async () => (
+      dataSource.isInitialized ? dataSource : dataSource.initialize()
+    ));
+    let allow = false;
+    const admission = vi.fn<RateLimitStore["consume"]>(async ({ limit }) => ({
+      allowed: allow,
+      limit,
+      remaining: allow ? limit - 1 : 0,
+      resetAt: new Date(Date.now() + 60_000).toISOString(),
+    }));
+    const rateStore = createMemoryRateLimitStore();
+    const contextual = vi.fn(rateStore.consume);
+    const host = createReferenceReserbase({
+      browserSession: true,
+      dataSource,
+      initializeDataSource,
+      checkReadiness: async () => ({ components: [] }),
+      credentialProtectionKey: randomBytes(32),
+      identityConfiguration: resolveReferenceIdentityConfiguration({ RESERBASE_PUBLIC_ORIGIN: origin }),
+      rateLimit: { admission: { store: { consume: admission } }, store: { consume: contextual } },
+    });
+    const base = origin + host.publicMountPaths.apiPath;
+    const probe = base + CUSTOMER_SESSION_PATH;
+    try {
+      for (const path of [probe, `${base}/organization`]) {
+        const response = await host.next.GET(new Request(path, {
+          headers: {
+            cookie: "__Host-reserbase_session=fixture-session",
+            [CUSTOMER_SESSION_HEADER]: "anonymous",
+          },
+        }));
+        expect(response.status).toBe(429);
+        expect(response.headers.get("retry-after")).toBeTruthy();
+      }
+      expect(admission).toHaveBeenCalledTimes(2);
+      expect(contextual).not.toHaveBeenCalled();
+      expect(initializeDataSource).not.toHaveBeenCalled();
+
+      allow = true;
+      await dataSource.initialize();
+      await dataSource.runMigrations();
+      const organizationId = "academy-admission";
+      const principalId = "academy-session";
+      await host.authAdapter.identity.createUser({ principalId });
+      await dataSource.getRepository("ReserbaseOrganization").insert({
+        organizationId, displayName: "Academy", state: "ACTIVE",
+      });
+      await dataSource.getRepository("ReserbaseMembership").insert({
+        membershipId: "academy-admission-membership", organizationId, principalId,
+        permissionIds: ["reserbase.organization.read"], roles: ["CUSTOMER"], state: "ACTIVE",
+      });
+      const session = await host.authAdapter.identity.issueSession({
+        principalId, organizationId, permissionVersion: 0, expiresInSeconds: 600, source: "PASSWORD",
+      });
+      const cookie = createSessionCookie(session.token).split(";", 1)[0]!;
+      const current = await host.next.GET(new Request(probe, { headers: { cookie } }));
+      expect(current.status).toBe(200);
+      const { generation } = await current.json();
+      expect(generation).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+      expect((await host.next.GET(new Request(`${base}/organization`, {
+        headers: { cookie, [CUSTOMER_SESSION_HEADER]: generation },
+      }))).status).toBe(200);
+      const mismatched = await host.next.GET(new Request(`${base}/organization`, {
+        headers: { cookie, [CUSTOMER_SESSION_HEADER]: "anonymous" },
+      }));
+      expect(mismatched.status).toBe(409);
+      expect(mismatched.headers.get(CUSTOMER_SESSION_HEADER)).toBe("changed");
+
+      const preflight = await host.next.OPTIONS(new Request(`${base}/organization`, {
+        method: "OPTIONS",
+        headers: { [CUSTOMER_SESSION_HEADER]: "anonymous" },
+      }));
+      expect(preflight.status).toBe(204);
+      const missing = await host.next.GET(new Request(`${base}/missing`, {
+        headers: { cookie, [CUSTOMER_SESSION_HEADER]: "anonymous" },
+      }));
+      expect(missing.status).toBe(404);
+      const foreignOrigin = await host.next.GET(new Request(probe, {
+        headers: { cookie, origin: "https://different.example.test" },
+      }));
+      expect(foreignOrigin.status).toBe(403);
+      expect(admission).toHaveBeenCalledTimes(5);
+      expect(contextual).toHaveBeenCalledTimes(3);
+    } finally {
+      if (dataSource.isInitialized) await dataSource.destroy();
+    }
+  });
+
+  test("accepts a linked external identity through the host verification boundary", async () => {
+    const origin = "http://127.0.0.1:3101";
+    const providerId = "fixture-provider";
+    const issuer = "https://identity.example.test";
+    const subject = "fixture-subject";
+    const principalId = "external-principal";
+    const organizationId = "external-organization";
+    const credentialProtectionKey = randomBytes(32);
+    let version = 3;
+    const host = createExampleProductionHost({
+      scenario: "meeting-room",
+      env: {
+        RESERBASE_PUBLIC_ORIGIN: origin,
+        RESERBASE_CREDENTIAL_PROTECTION_KEY: credentialProtectionKey.toString("base64url"),
+        RESERBASE_MFA_REQUIRED_ORGANIZATIONS: organizationId,
+      },
+      externalProviders: [{ id: providerId, label: "Fixture provider", href: "/auth/external/start" }],
+      permissionVersion: async () => version,
+    });
+    try {
+      await host.migrateDataSource();
+      await host.authAdapter.identity.createUser({ principalId });
+      await host.dataSource.getRepository("ReserbaseOrganization").insert({
+        displayName: "External organization",
+        organizationId,
+        state: "ACTIVE",
+      });
+      await host.dataSource.getRepository("ReserbaseMembership").insert({
+        membershipId: "external-membership",
+        organizationId,
+        permissionIds: ["reserbase.organization.read"],
+        principalId,
+        roles: ["CUSTOMER"],
+        state: "ACTIVE",
+      });
+      const externalIdentities = createExternalIdentityService({
+        credentialProtectionKey,
+        dataSource: host.dataSource,
+      });
+      const link = await externalIdentities.link({ issuer, subject, principalId });
+      const signIn = await host.next.authRouteHandlers!.GET(new Request(`${origin}/api/reserbase/auth/interactions/sign-in`));
+      expect(signIn.status).toBe(200);
+      expect(await signIn.text()).toContain('href="/auth/external/start">Fixture provider</a>');
+
+      const redirectUri = `${origin}/auth/external/callback`;
+      const start = () => host.externalSignIn.begin({ providerId, redirectUri });
+      const { state, nonce } = await start();
+      const complete = (returnedNonce: string, expectedProviderId = providerId) => host.externalSignIn.complete({
+        async authorize(linked) {
+          expect(linked.principalId).toBe(principalId);
+          return { organizationId };
+        },
+        providerId: expectedProviderId,
+        redirectUri,
+        state,
+        verifier: async () => ({ issuer, subject, nonce: returnedNonce }),
+      });
+      await expect(complete(nonce, "different-provider")).rejects.toThrow("External identity transaction is invalid.");
+      await expect(complete("wrong-nonce")).rejects.toThrow("External identity transaction is invalid.");
+      const session = await complete(nonce);
+      await expect(complete(nonce)).rejects.toThrow("External identity transaction is invalid.");
+      const requestOrganization = () => host.next.GET(new Request(`${origin}/api/reserbase/v1/organization`, {
+        headers: { cookie: `__Host-reserbase_session=${session.token}` },
+      }));
+      const authenticated = await requestOrganization();
+      expect(authenticated.status).toBe(200);
+      expect(await authenticated.json()).toMatchObject({ organizationId });
+      version += 1;
+      expect((await requestOrganization()).ok).toBe(false);
+
+      const completeNew = async (authorize: Parameters<typeof host.externalSignIn.complete>[0]["authorize"]) => {
+        const transaction = await start();
+        return host.externalSignIn.complete({
+          authorize,
+          providerId,
+          redirectUri,
+          state: transaction.state,
+          verifier: async () => ({ issuer, subject, nonce: transaction.nonce }),
+        });
+      };
+      await expect(completeNew(async () => undefined)).rejects.toThrow("The external identity cannot sign in.");
+      await expect(completeNew(async () => ({ organizationId: "another-organization" })))
+        .rejects.toThrow("The external identity has no active membership in this organization.");
+      await host.dataSource.getRepository("ReserbaseMembership").update({
+        membershipId: "external-membership",
+      }, { roles: ["ORG_ADMIN"] });
+      await expect(completeNew(async () => ({ organizationId })))
+        .rejects.toThrow("The account requires local multi-factor authentication.");
+
+      await externalIdentities.revoke(link.externalIdentityId);
+      await expect(completeNew(async () => ({ organizationId }))).rejects.toThrow("External identity is not linked.");
+    } finally {
+      if (host.dataSource.isInitialized) await host.dataSource.destroy();
+    }
+  });
+
   test("uses a real persisted session and keeps migrations out of runtime access", async () => {
     const origin = "http://127.0.0.1:3101";
     const probeToken = randomBytes(32).toString("base64url");

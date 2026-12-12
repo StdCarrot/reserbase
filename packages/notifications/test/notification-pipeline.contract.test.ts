@@ -89,6 +89,23 @@ describe("notification selection and rendering", () => {
     })).toThrow(/organization/iu);
   });
 
+  test("selects a booking-scoped waitlist offer and resolves it in each bundled locale", async () => {
+    const record = claimedEvent("waitlist.offered");
+    const event = selectNotificationEvent(record);
+    expect(event).toMatchObject({ eventType: "waitlist.offered", aggregateType: "booking", aggregateId: "booking-a" });
+    expect(selectNotificationEvent(claimedEvent("waitlist.promoted"))).toBeNull();
+    expect(() => selectNotificationEvent({ ...record, aggregate: { type: "waitlist-entry", id: "entry-1" } }))
+      .toThrow(/booking aggregate/iu);
+    for (const locale of Object.keys(BUNDLED_NOTIFICATION_CATALOGS)) {
+      const resolved = await resolveNotificationTemplate({
+        event: event!, userLocale: locale, organizationLocale: null,
+        store: { async findActive() { return null; } },
+      });
+      expect(resolved).toMatchObject({ eventType: "waitlist.offered", locale });
+      expect(renderNotificationTemplate(resolved, { bookingId: "booking-a" }).text).toContain("booking-a");
+    }
+  });
+
   test("rejects an audience recipient that crosses the event organization", () => {
     expect(() => createNotificationAudiencePlan({
       eventId: "event-1",

@@ -3,11 +3,13 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
+import { flushSync } from "react-dom";
 import { canonicalMountPath, type CoreOperationId, type OperationInput } from "@reserbase/sdk";
 
 import {
@@ -275,6 +277,8 @@ export type AdminAppProps = Readonly<{
   currentPath: string;
   session: AdminClientSession;
   csrfToken?: string;
+  /** Browser-readable proof cookie rotated with the mounted session. */
+  csrfCookieName?: string;
   csrfHeaderName?: string;
   availableOperations?: readonly string[];
   initialState?: Exclude<AdminPageState, { status: "one-time-secret" }>;
@@ -283,11 +287,21 @@ export type AdminAppProps = Readonly<{
   catalogOverrides?: AdminCatalogOverrides;
 }>;
 
+function browserCookie(name: string): string | undefined {
+  for (const entry of document.cookie.split(";")) {
+    const separator = entry.indexOf("=");
+    if (separator < 1 || entry.slice(0, separator).trim() !== name) continue;
+    const value = entry.slice(separator + 1).trim();
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 export function AdminAppClient(props: AdminAppProps) {
-  const capabilities = props.session.authenticated
-    ? props.session.capabilities
-    : NO_CAPABILITIES;
-  const extensionPages = props.extensionPages ?? NO_EXTENSION_PAGES;
   const translator = useMemo(() => createAdminTranslator({
     userLocale: props.session.locale,
     ...(props.organizationDefaultLocale === undefined
@@ -301,6 +315,83 @@ export function AdminAppClient(props: AdminAppProps) {
     props.organizationDefaultLocale,
     props.session.locale,
   ]);
+  const { csrfCookieName, csrfToken, initialState, ...mount } = props;
+  const view = useRef<HTMLElement | null>(null);
+  const activeProof = useRef({ csrfCookieName, csrfToken });
+  const invalidated = useRef(false);
+  const [lifecycle, setLifecycle] = useState<"initial" | "suspended" | "restored" | "invalidated">("initial");
+  const verifySession = useCallback(() => {
+    if (invalidated.current || activeProof.current.csrfCookieName !== csrfCookieName
+      || activeProof.current.csrfToken !== csrfToken) return false;
+    if (csrfCookieName === undefined || browserCookie(csrfCookieName) === csrfToken) return true;
+    invalidated.current = true;
+    if (view.current !== null) view.current.hidden = true;
+    setLifecycle("invalidated");
+    return false;
+  }, [csrfCookieName, csrfToken]);
+
+  useLayoutEffect(() => {
+    activeProof.current = { csrfCookieName, csrfToken };
+    if (!verifySession()) return;
+    const checkVisible = () => {
+      if (document.visibilityState === "visible") verifySession();
+    };
+    const checkCookie = (event: CookieChangeEvent) => {
+      if ([...event.changed, ...event.deleted].some(({ name }) => name === csrfCookieName)) verifySession();
+    };
+    const suspend = (event: PageTransitionEvent) => {
+      if (!event.persisted || invalidated.current) return;
+      // Remove results, drafts and one-time secrets before the document freezes.
+      flushSync(() => setLifecycle("suspended"));
+    };
+    const restore = (event: PageTransitionEvent) => {
+      if (verifySession() && event.persisted) setLifecycle("restored");
+    };
+    const cookieStore = csrfCookieName === undefined ? undefined : window.cookieStore;
+    document.addEventListener("visibilitychange", checkVisible);
+    window.addEventListener("focus", verifySession);
+    window.addEventListener("pagehide", suspend);
+    window.addEventListener("pageshow", restore);
+    cookieStore?.addEventListener("change", checkCookie);
+    return () => {
+      document.removeEventListener("visibilitychange", checkVisible);
+      window.removeEventListener("focus", verifySession);
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("pageshow", restore);
+      cookieStore?.removeEventListener("change", checkCookie);
+    };
+  }, [csrfCookieName, csrfToken, verifySession]);
+
+  if (lifecycle === "suspended") return null;
+  if (lifecycle === "invalidated") {
+    return (
+      <main key="invalidated" data-reserbase-admin="core" lang={translator.locale}>
+        <h1>{translator.translate("admin.title")}</h1>
+        <p role="status">{translator.translate("admin.sessionChanged")}</p>
+        <button type="button" onClick={() => window.location.reload()}>{translator.translate("admin.reload")}</button>
+      </main>
+    );
+  }
+  return <AdminAppContent
+    {...mount}
+    {...(csrfToken === undefined ? {} : { csrfToken })}
+    {...(lifecycle !== "initial" || initialState === undefined ? {} : { initialState })}
+    translator={translator}
+    view={view}
+    verifySession={verifySession}
+  />;
+}
+
+function AdminAppContent(props: Omit<AdminAppProps, "csrfCookieName"> & Readonly<{
+  translator: AdminTranslator;
+  view: Ref<HTMLElement>;
+  verifySession: () => boolean;
+}>) {
+  const { translator, verifySession } = props;
+  const capabilities = props.session.authenticated
+    ? props.session.capabilities
+    : NO_CAPABILITIES;
+  const extensionPages = props.extensionPages ?? NO_EXTENSION_PAGES;
   const availableOperations = useMemo(() => props.availableOperations === undefined
     ? undefined
     : new Set(props.availableOperations), [props.availableOperations]);
@@ -332,12 +423,18 @@ export function AdminAppClient(props: AdminAppProps) {
   ]);
   const client = useMemo(() => createAdminPublicClient({
     apiBaseUrl: browserApiBaseUrl(props.apiBaseUrl),
+    async fetch(input, init) {
+      if (!verifySession()) throw new DOMException("Administration session changed.", "AbortError");
+      const response = await globalThis.fetch(input, init);
+      if (!verifySession()) throw new DOMException("Administration session changed.", "AbortError");
+      return response;
+    },
     ...(props.session.organizationId === undefined
       ? {}
       : { organizationId: props.session.organizationId }),
     ...(props.csrfToken === undefined ? {} : { csrfToken: props.csrfToken }),
     ...(props.csrfHeaderName === undefined ? {} : { csrfHeaderName: props.csrfHeaderName }),
-  }), [props.apiBaseUrl, props.csrfHeaderName, props.csrfToken, props.session.organizationId]);
+  }), [props.apiBaseUrl, props.csrfHeaderName, props.csrfToken, props.session.organizationId, verifySession]);
   const [state, setState] = useState<AdminPageState>(
     props.initialState ?? Object.freeze({ status: "loading" }),
   );
@@ -393,10 +490,10 @@ export function AdminAppClient(props: AdminAppProps) {
     }
   }, [currentContextGeneration]);
   const setCurrentState = useCallback((next: AdminPageState) => {
-    if (contextGeneration.current !== currentContextGeneration) return;
+    if (contextGeneration.current !== currentContextGeneration || !verifySession()) return;
     stateContextGeneration.current = currentContextGeneration;
     setState(next);
-  }, [currentContextGeneration]);
+  }, [currentContextGeneration, verifySession]);
 
   const load = useCallback(async (listCursors: readonly (string | undefined)[] = [undefined]) => {
     if (contextGeneration.current !== currentContextGeneration || pendingMutation.current !== undefined) return;
@@ -521,7 +618,7 @@ export function AdminAppClient(props: AdminAppProps) {
     : Object.freeze({ status: "loading" } as const);
 
   return (
-    <main data-reserbase-admin="core" lang={translator.locale}>
+    <main ref={props.view} data-reserbase-admin="core" lang={translator.locale}>
       <header>
         <h1>{translator.translate("admin.title")}</h1>
         <p>{translator.translate("admin.context", {

@@ -96,12 +96,11 @@ async function redactNotificationSnapshots(
       "attempt.eventId = event.eventId AND attempt.attemptNumber = event.attemptCount")
     .where("delivery.redactedAt IS NULL AND delivery.updatedAt <= :cutoff", { cutoff })
     .andWhere(
-      "(delivery.state = :delivered OR (event.state = :deadLetter AND attempt.completedAt <= :cutoff) "
-      + "OR (event.state = :completed AND event.completedAt <= :cutoff AND delivery.failureCode = :renderFailed))",
+      "(delivery.state = :delivered OR delivery.failureCode = :renderFailed "
+      + "OR (event.state = :deadLetter AND attempt.completedAt <= :cutoff))",
       {
         delivered: "DELIVERED",
         deadLetter: "DEAD_LETTER",
-        completed: "COMPLETED",
         renderFailed: "SMTP_TEMPLATE_INVALID",
       },
     )

@@ -55,6 +55,18 @@ describe("core OpenAPI 3.1 contract", () => {
     )).schema.maximum).toBe(100);
   });
 
+  test("publishes the four required availability inputs and the optional display zone", () => {
+    const availability = operation(CORE_OPENAPI_DOCUMENT, "availability.read");
+    expect(availability.parameters.filter(({ in: location }: { in: string }) => location === "query"))
+      .toMatchObject([
+        { name: "serviceOfferingId", required: true },
+        { name: "startLocalDate", required: true },
+        { name: "endLocalDate", required: true },
+        { name: "durationMinutes", required: true },
+        { name: "displayTimeZone", required: false },
+      ]);
+  });
+
   test("describes organization selection for the configured host", () => {
     const configured = (organizationContext: "CREDENTIAL_BOUND" | "HOST_RESOLVED") => (
       operation(createConfiguredOpenApiDocument([], {
@@ -316,7 +328,19 @@ describe("OpenAPI compatibility classification", () => {
     ));
     expect(findRetainedOpenApiBreakingChanges(baseline, CORE_OPENAPI_DOCUMENT)).toEqual([]);
     expect(findOpenApiBreakingChanges(baseline, CORE_OPENAPI_DOCUMENT))
-      .toContain("parameter narrowed: user.list query limit");
+      .toEqual(expect.arrayContaining([
+        "parameter narrowed: user.list query limit",
+        ...["serviceOfferingId", "startLocalDate", "endLocalDate", "durationMinutes"].map((name) => (
+          `parameter narrowed: availability.read query ${name}`
+        )),
+      ]));
+
+    const narrowed = clone(CORE_OPENAPI_DOCUMENT);
+    operation(narrowed, "availability.read").parameters.find(({ name }: { name: string }) => (
+      name === "displayTimeZone"
+    )).required = true;
+    expect(findRetainedOpenApiBreakingChanges(baseline, narrowed))
+      .toEqual(["parameter narrowed: availability.read query displayTimeZone"]);
   });
 
   test("rejects removed operations, narrowed inputs, error changes, and responses", () => {

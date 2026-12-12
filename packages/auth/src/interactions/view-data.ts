@@ -120,6 +120,7 @@ export function createAuthInteractionViewData(input: Readonly<{
       || !provider.href.startsWith("/")
       || provider.href.startsWith("//")
       || provider.href.includes("\\")
+      || provider.href.includes("\t")
       || provider.href.includes("\r")
       || provider.href.includes("\n")
       || provider.href.length > 2_048

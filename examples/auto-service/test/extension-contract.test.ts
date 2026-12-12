@@ -65,6 +65,7 @@ describe("auto-service extension contract", () => {
       timeoutMilliseconds: 250,
       validate: validateAutoServiceVehicleCompatibility,
     }]);
+    expect(autoServiceExtension.postCommitEffects).toEqual([]);
     expect(autoServiceExtension.permissions).toEqual([{
       name: "manage",
       description: "Manage auto-service vehicle facts",

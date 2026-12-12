@@ -27,8 +27,24 @@ test("the vehicle administration projection omits linkage while the detail contr
     const session = await host.authAdapter.identity.issueSession({
       principalId: "administrator", organizationId, source: "PASSWORD", permissionVersion: 0, expiresInSeconds: 600,
     });
+    const customer = await host.authAdapter.identity.issueSession({
+      principalId: "customer", organizationId, source: "PASSWORD", permissionVersion: 0, expiresInSeconds: 600,
+    });
     const base = origin + host.publicMountPaths.apiPath + "/extensions/auto-service";
     const headers = { cookie: `__Host-reserbase_session=${session.token}` };
+    for (const route of ["vehicles", "vehicle-summaries"]) {
+      expect(host.server.openApiDocument).toHaveProperty(
+        ["paths", `/extensions/auto-service/${route}/{vehicleId}`, "get", "security"],
+        [{ bearerAuth: [] }],
+      );
+      const url = `${base}/${route}/vehicle-one`;
+      const anonymous = await host.next.GET(new Request(url));
+      expect(anonymous.ok).toBe(false);
+      const forbidden = await host.next.GET(new Request(url, {
+        headers: { cookie: `__Host-reserbase_session=${customer.token}` },
+      }));
+      expect(forbidden.status).toBe(404);
+    }
     const detail = await host.next.GET(new Request(base + "/vehicles/vehicle-one", { headers }));
     const summary = await host.next.GET(new Request(base + "/vehicle-summaries/vehicle-one", { headers }));
     expect(detail.status).toBe(200);

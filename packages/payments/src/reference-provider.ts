@@ -25,8 +25,8 @@ import { createRefundProviderInput } from "./refund-intent.js";
 
 type StoredPayment = Readonly<{
   fingerprint: string;
-  result: PaymentProviderCaptureResult | PaymentProviderCancellationResult;
-  timeoutReported: boolean;
+  creation: PaymentProviderCaptureResult;
+  cancellation?: PaymentProviderCancellationResult;
 }>;
 type StoredRefund = Readonly<{
   fingerprint: string;
@@ -92,7 +92,7 @@ export function createReferencePaymentProvider(config: Readonly<{
       const existing = payments.get(key);
       if (existing !== undefined) {
         if (existing.fingerprint !== inputFingerprint) idempotencyConflict();
-        return existing.result as PaymentProviderCaptureResult;
+        return existing.creation;
       }
       const scenario = scenarios[input.paymentIntentId] ?? "CAPTURED";
       const kind = scenario === "DECLINED"
@@ -110,8 +110,7 @@ export function createReferencePaymentProvider(config: Readonly<{
       });
       payments.set(key, Object.freeze({
         fingerprint: inputFingerprint,
-        result,
-        timeoutReported: scenario === "TIMEOUT_AFTER_CAPTURE",
+        creation: result,
       }));
       if (scenario === "TIMEOUT_AFTER_CAPTURE") {
         throw new PaymentProviderTimeoutError();
@@ -128,28 +127,21 @@ export function createReferencePaymentProvider(config: Readonly<{
       const existing = payments.get(key);
       if (
         existing === undefined
-        || existing.result.providerReference !== providerReference
+        || existing.creation.providerReference !== providerReference
       ) {
         throw new PaymentProviderContractError(
           "PROVIDER_INTENT_NOT_FOUND",
           "The provider payment intent was not found.",
         );
       }
-      if (existing.result.kind === "CAPTURED") {
-        return Object.freeze({
-          kind: "FAILED",
-          providerReference,
-          providerSequence: existing.result.providerSequence + 1,
-          simulation: true,
-        });
-      }
-      const result = Object.freeze({
-        kind: "CANCELLED" as const,
+      if (existing.cancellation !== undefined) return existing.cancellation;
+      const result: PaymentProviderCancellationResult = Object.freeze({
+        kind: existing.creation.kind === "CAPTURED" ? "FAILED" : "CANCELLED",
         providerReference,
-        providerSequence: existing.result.providerSequence + 1,
+        providerSequence: existing.creation.providerSequence + 1,
         simulation: true,
       });
-      payments.set(key, Object.freeze({ ...existing, result }));
+      payments.set(key, Object.freeze({ ...existing, cancellation: result }));
       return result;
     },
 
@@ -161,8 +153,8 @@ export function createReferencePaymentProvider(config: Readonly<{
       );
       if (
         payment === undefined
-        || payment.result.kind !== "CAPTURED"
-        || payment.result.providerReference !== input.providerReference
+        || payment.creation.kind !== "CAPTURED"
+        || payment.creation.providerReference !== input.providerReference
       ) {
         throw new PaymentProviderContractError(
           "PROVIDER_INTENT_NOT_FOUND",
@@ -203,14 +195,14 @@ export function createReferencePaymentProvider(config: Readonly<{
       if (
         input.providerReference !== null
         && requireProviderReference(input.providerReference)
-          !== existing.result.providerReference
+          !== existing.creation.providerReference
       ) {
         throw new PaymentProviderContractError(
           "PROVIDER_INTENT_NOT_FOUND",
           "The provider payment intent was not found.",
         );
       }
-      return existing.result;
+      return existing.cancellation?.kind === "CANCELLED" ? existing.cancellation : existing.creation;
     },
 
     async reconcileRefund(input, options) {

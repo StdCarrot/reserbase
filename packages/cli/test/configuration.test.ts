@@ -92,6 +92,25 @@ test("builds verified MySQL TLS settings for remote connections", () => {
   expect(local.options).toMatchObject({ type: "mysql", ssl: undefined });
 });
 
+test("passes IPv6 loopback and decoded credentials to the MySQL driver", () => {
+  const config = resolveInstallationConfig({
+    ...base,
+    database: { namespace: { dialect: "mysql" }, connectionEnv: "BOOKING_DB_URL" },
+  });
+  const source = createInstallationDataSource(config, {}, {
+    env: { BOOKING_DB_URL: "mysql://booking%40host:quoted%3Avalue@[::1]:53306/booking%2Dschema" },
+  });
+  expect(source.options).toMatchObject({
+    type: "mysql", host: "::1", port: 53_306, username: "booking@host", password: "quoted:value",
+    database: "booking-schema", ssl: undefined,
+  });
+  expect(source.driver.database).toBe("booking-schema");
+  expect(source.options).not.toHaveProperty("url");
+  expect(() => createInstallationDataSource(config, {}, {
+    env: { BOOKING_DB_URL: "mysql://[2001:db8::1]/booking" },
+  })).toThrow("Verified MySQL TLS requires a DNS hostname.");
+});
+
 test("rejects a MySQL prefix that would exceed physical table-name limits", () => {
   expect(() => resolveInstallationConfig({
     ...base,

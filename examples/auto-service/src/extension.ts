@@ -40,6 +40,7 @@ const autoServiceKinds = new Set<AutoServiceKind>([
   "CATEGORY_SERVICE",
   "MANUFACTURER_SERVICE",
 ]);
+const vehicleReadSecurity = [{ bearerAuth: [] }];
 
 function tableName(namespace: DatabaseNamespace) {
   return namespace.strategy === "prefix"
@@ -180,6 +181,7 @@ export const autoServiceExtension = defineReserbaseExtension({
     permission: "manage",
     openApi: {
       summary: "Read one auto-service vehicle",
+      security: vehicleReadSecurity,
       parameters: [{
         name: "vehicleId", in: "path", required: true,
         schema: { type: "string", minLength: 1, maxLength: 64 },
@@ -199,6 +201,7 @@ export const autoServiceExtension = defineReserbaseExtension({
     permission: "manage",
     openApi: {
       summary: "Read vehicle facts for administration",
+      security: vehicleReadSecurity,
       parameters: [{
         name: "vehicleId", in: "path", required: true,
         schema: { type: "string", minLength: 1, maxLength: 64 },
@@ -251,10 +254,6 @@ export const autoServiceExtension = defineReserbaseExtension({
     name: "vehicle-compatibility",
     timeoutMilliseconds: 250,
     validate: validateAutoServiceVehicleCompatibility as (value: unknown) => void,
-  }],
-  postCommitEffects: [{
-    name: "vehicle-linked",
-    eventTypes: ["booking.created"],
   }],
   administrationNavigation: [{
     name: "vehicles",

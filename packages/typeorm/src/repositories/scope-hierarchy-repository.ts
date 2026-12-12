@@ -23,8 +23,10 @@ import {
 import { membershipScopeAssignmentEntityName } from "../entities/membership-scope-assignment.js";
 import { membershipEntityName } from "../entities/membership.js";
 import { organizationEntityName } from "../entities/organization.js";
+import { principalEntityName } from "../entities/principal.js";
 import { scopeAncestryEntityName } from "../entities/scope-ancestry.js";
 import { scopeNodeEntityName } from "../entities/scope-node.js";
+import { exactIdentityComparison } from "./exact-identity.js";
 import {
   normalizeForeignKeyFailure,
   tenantRecordNotFound,
@@ -45,7 +47,7 @@ export async function requireOrganizationLock(
   const query = manager.createQueryBuilder()
     .select("organization.organizationId")
     .from(organizationEntityName, "organization")
-    .where("organization.organizationId = :organizationId", { organizationId });
+    .where(exactIdentityComparison(manager.connection, "organization.organizationId", ":organizationId"), { organizationId });
   if (active) query.andWhere("organization.state = :state", { state: "ACTIVE" });
   if (lock) {
     query.setLock("pessimistic_write");
@@ -61,11 +63,12 @@ async function findScope(
   scopeNodeId: string,
   lock: boolean,
 ): Promise<ScopeNode | null> {
+  const exact = (left: string, right: string) => exactIdentityComparison(manager.connection, left, right);
   const query = manager.createQueryBuilder()
     .select("scope")
     .from(scopeNodeEntityName, "scope")
-    .where("scope.organizationId = :organizationId", { organizationId })
-    .andWhere("scope.scopeNodeId = :scopeNodeId", { scopeNodeId });
+    .where(exact("scope.organizationId", ":organizationId"), { organizationId })
+    .andWhere(exact("scope.scopeNodeId", ":scopeNodeId"), { scopeNodeId });
   if (lock) {
     query.setLock("pessimistic_write");
   }
@@ -81,7 +84,7 @@ async function loadAncestry(
   const query = manager.createQueryBuilder()
     .select("ancestry")
     .from(scopeAncestryEntityName, "ancestry")
-    .where("ancestry.organizationId = :organizationId", { organizationId });
+    .where(exactIdentityComparison(manager.connection, "ancestry.organizationId", ":organizationId"), { organizationId });
   if (lock) {
     query.setLock("pessimistic_write");
   }
@@ -130,34 +133,39 @@ async function managerCanManageScope(
     return false;
   }
 
+  const exact = (left: string, right: string) => exactIdentityComparison(manager.connection, left, right);
   const rows = await manager.createQueryBuilder()
     .select("membership.roles", "membership_roles")
     .addSelect("membership.permissionIds", "membership_permissions")
     .addSelect("ancestry.depth", "ancestry_depth")
     .addSelect("target.scopeNodeId", "target_scope_node_id")
     .from(membershipEntityName, "membership")
+    .innerJoin(principalEntityName, "principal", exact("principal.principalId", "membership.principalId"))
     .leftJoin(
       scopeNodeEntityName,
       "target",
-      "target.organizationId = membership.organizationId "
-        + "AND target.scopeNodeId = :targetId",
+      `${exact("target.organizationId", "membership.organizationId")} AND ${exact("target.scopeNodeId", ":targetId")}`,
       { targetId },
     )
     .leftJoin(
       membershipScopeAssignmentEntityName,
       "assignment",
-      "assignment.organizationId = membership.organizationId "
-        + "AND assignment.membershipId = membership.membershipId",
+      `${exact("assignment.organizationId", "membership.organizationId")} AND ${exact("assignment.membershipId", "membership.membershipId")}`,
+    )
+    .leftJoin(
+      scopeNodeEntityName,
+      "ancestor",
+      `${exact("ancestor.organizationId", "assignment.organizationId")} AND ${exact("ancestor.scopeNodeId", "assignment.scopeNodeId")}`,
     )
     .leftJoin(
       scopeAncestryEntityName,
       "ancestry",
-      "ancestry.organizationId = membership.organizationId "
-        + "AND ancestry.ancestorScopeNodeId = assignment.scopeNodeId "
-        + "AND ancestry.descendantScopeNodeId = target.scopeNodeId",
+      `${exact("ancestry.organizationId", "membership.organizationId")}
+        AND ${exact("ancestry.ancestorScopeNodeId", "ancestor.scopeNodeId")}
+        AND ${exact("ancestry.descendantScopeNodeId", "target.scopeNodeId")}`,
     )
-    .where("membership.organizationId = :organizationId", { organizationId })
-    .andWhere("membership.principalId = :principalId", {
+    .where(exact("membership.organizationId", ":organizationId"), { organizationId })
+    .andWhere(exact("membership.principalId", ":principalId"), {
       principalId: context.principal.principalId,
     })
     .andWhere("membership.state = :state", { state: "ACTIVE" })

@@ -58,11 +58,12 @@ describe("reference payment provider contract", () => {
       scenarios: { [paymentInput.paymentIntentId]: "PENDING" },
     });
     const pending = await provider.createIntent(paymentInput, {});
-    const cancelled = await provider.cancel({
+    const cancelInput = {
       organizationId: paymentInput.organizationId,
       paymentIntentId: paymentInput.paymentIntentId,
       providerReference: pending.providerReference,
-    }, {});
+    };
+    const cancelled = await provider.cancel(cancelInput, {});
 
     expect(cancelled).toMatchObject({
       kind: "CANCELLED",
@@ -70,6 +71,9 @@ describe("reference payment provider contract", () => {
       simulation: true,
     });
     expect(cancelled).not.toHaveProperty("fundsMoved");
+    await expect(provider.cancel(cancelInput, {})).resolves.toEqual(cancelled);
+    await expect(provider.createIntent(paymentInput, {})).resolves.toEqual(pending);
+    await expect(provider.reconcilePayment(cancelInput, {})).resolves.toEqual(cancelled);
   });
 
   test("applies full and partial refunds idempotently", async () => {

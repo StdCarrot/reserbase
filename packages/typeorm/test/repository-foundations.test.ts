@@ -166,17 +166,20 @@ describe("repository persistence foundations", () => {
   });
 
   test("loads the selected public catalog page and its assignments in one read snapshot", async () => {
+    const connection = { options: { type: "postgres" } };
     const resource = {
       organizationId: "organization-one", resourceId: "resource-one", primaryScopeNodeId: "scope-one",
       displayName: "Resource one", ownerKind: "ORGANIZATION", capacityState: "UNLIMITED", state: "ACTIVE",
     };
     const pageQuery = {
+      connection,
       getMany: vi.fn(async () => [resource]),
       orderBy: vi.fn().mockReturnThis(),
       take: vi.fn().mockReturnThis(),
       where: vi.fn().mockReturnThis(),
     };
     const resourceQuery = {
+      connection,
       select: vi.fn().mockReturnThis(),
       addSelect: vi.fn().mockReturnThis(),
       from: vi.fn().mockReturnThis(),
@@ -192,6 +195,7 @@ describe("repository persistence foundations", () => {
       createQueryBuilder: vi.fn(() => pageQuery),
     }));
     const manager = {
+      connection,
       getRepository: getTransactionalRepository,
       createQueryBuilder: vi.fn(() => resourceQuery),
     } as unknown as EntityManager;
@@ -200,7 +204,7 @@ describe("repository persistence foundations", () => {
     const dataSource = {
       getRepository,
       isInitialized: true,
-      options: { type: "postgres" },
+      options: connection.options,
       transaction,
     } as unknown as DataSource;
     const catalog = createTypeOrmPublicCatalogRepository(dataSource);

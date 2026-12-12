@@ -239,6 +239,7 @@ export async function createOAuthOidcProvider(
     const configuration = createOAuthProviderConfiguration({
       accountClaims,
       clients: snapshot.clients,
+      permissionVersion: options.permissionVersion,
       cookiePath: new URL(issuer).pathname.replace(/\/$/u, "") || "/",
       cookieKeys,
       jwks: {

@@ -26,6 +26,8 @@ export interface ExampleProductionHostConfig {
   readonly extensions?: (namespace: DatabaseNamespace) => NonNullable<Parameters<typeof createReserbaseDataSourceConfiguration>[1]>;
   readonly extensionRegistry?: ExtensionRegistry | ((dataSource: DataSource) => ExtensionRegistry);
   readonly renderer?: AuthInteractionRenderer;
+  readonly externalProviders?: ReferenceReserbaseConfig["externalProviders"];
+  readonly permissionVersion?: ReferenceReserbaseConfig["permissionVersion"];
   readonly preparePublicCreation?: PublicBookingCreationPreparation;
   readonly schedulingCancellationReasons?: ReadonlySet<string>;
   readonly diagnostics?: ReferenceReserbaseConfig["diagnostics"];
@@ -188,6 +190,8 @@ export function createExampleProductionHost(config: ExampleProductionHostConfig)
     credentialProtectionKey: resolveReferenceCredentialProtectionKey(
       env.RESERBASE_CREDENTIAL_PROTECTION_KEY,
     ),
+    externalProviders: config.externalProviders,
+    permissionVersion: config.permissionVersion,
     extensionRegistry,
     expiredHoldActorPrincipalId: REFERENCE_DELIVERY_SERVICE_PRINCIPAL_ID,
     preparePublicCreation: config.preparePublicCreation,

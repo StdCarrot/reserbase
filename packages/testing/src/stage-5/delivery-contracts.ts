@@ -9,6 +9,7 @@ export type Stage5AuditClassification = "READ_ONLY" | "AUDITED_MUTATION";
 export interface Stage5DeliveryOperationContract {
   readonly operationId: string;
   readonly permissionId: string;
+  readonly additionalPermissionAlternatives?: readonly (readonly string[])[];
   readonly idempotency: Stage5IdempotencyClassification;
   readonly scope: "ORGANIZATION";
   readonly audit: Stage5AuditClassification;
@@ -105,6 +106,7 @@ function operation(
   operationId: string,
   permissionId: string,
   administrationPageId: string,
+  ...additionalPermissionIds: string[]
 ): Stage5DeliveryOperationContract {
   const route = routes[operationId as keyof typeof routes];
   if (route === undefined) {
@@ -113,6 +115,11 @@ function operation(
   return Object.freeze({
     operationId,
     permissionId,
+    ...(additionalPermissionIds.length === 0 ? {} : {
+      additionalPermissionAlternatives: Object.freeze(
+        additionalPermissionIds.map((id) => Object.freeze([id])),
+      ),
+    }),
     idempotency: required.has(operationId)
       ? "REQUIRED"
       : oneTime.has(operationId)
@@ -144,8 +151,8 @@ export const STAGE_5_DELIVERY_OPERATION_CONTRACTS = Object.freeze([
   operation("webhookSubscription.rotate", "reserbase.webhook.manage", "webhooks"),
   operation("webhookSubscription.test", "reserbase.webhook.manage", "webhooks"),
   operation("webhookSubscription.inspect", "reserbase.webhook.read", "webhooks"),
-  operation("paymentIntent.create", "reserbase.payment.create", "payments"),
-  operation("paymentIntent.cancel", "reserbase.payment.create", "payments"),
+  operation("paymentIntent.create", "reserbase.payment.create", "payments", "reserbase.payment.manage"),
+  operation("paymentIntent.cancel", "reserbase.payment.create", "payments", "reserbase.payment.manage"),
   operation("paymentIntent.reconcile", "reserbase.payment.manage", "payments"),
   operation("refundIntent.createFull", "reserbase.refund.manage", "refunds"),
   operation("refundIntent.createPartial", "reserbase.refund.manage", "refunds"),
@@ -213,8 +220,10 @@ export function assertStage5ServerDeliveryContracts(
     const expected = STAGE_5_DELIVERY_OPERATION_CONTRACTS[index]!;
     if (
       observed.operationId !== expected.operationId
-      || canonical(observed.permissionAlternatives)
-        !== canonical([[expected.permissionId]])
+      || canonical(observed.permissionAlternatives) !== canonical([
+        [expected.permissionId],
+        ...(expected.additionalPermissionAlternatives ?? []),
+      ])
       || observed.idempotency !== expected.idempotency
       || observed.scope !== expected.scope
       || observed.audit !== expected.audit

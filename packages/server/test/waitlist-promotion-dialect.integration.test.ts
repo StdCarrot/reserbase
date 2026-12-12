@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import * as core from "@reserbase/core";
 import {
   createDatabaseFixture,
@@ -106,6 +108,69 @@ function booking(bookingId: string): core.BookingStartInput {
     createdInstant: "2026-07-29T00:00:00.000Z",
     allocations: [],
   };
+}
+
+async function expectExpiryAfterOfferLockWait(
+  source: DataSource,
+  contender: DataSource,
+  customer: core.TrustedOrganizationContext,
+) {
+  const { organizationId } = customer;
+  const waitlistEntryId = "entry-2";
+  const bookingId = typeormAdapter.waitlistOfferBookingId(organizationId, waitlistEntryId);
+  const bookings = source.getRepository("ReserbaseBooking");
+  const entries = source.getRepository("ReserbaseWaitlistEntry");
+  const expiry = new Date((await typeormAdapter.readDatabaseTime(source.manager, { wallClock: true })).getTime() + 3_000);
+  await bookings.update({ organizationId, bookingId }, { holdExpiresAt: expiry });
+  await entries.update({ organizationId, waitlistEntryId }, { offerExpiresAt: expiry });
+  const accept = createWaitlistPromotionService({ dataSource: contender }).accept;
+  const input = { waitlistEntryId, idempotencyKey: "accept-during-expiry" };
+  const blocker = source.createQueryRunner();
+  let pending: ReturnType<typeof accept> | undefined;
+  try {
+    await blocker.startTransaction();
+    await blocker.manager.getRepository("ReserbaseWaitlistEntry").findOneOrFail({
+      where: { organizationId, waitlistEntryId }, lock: { mode: "pessimistic_write" },
+    });
+    const [backend] = await blocker.query("SELECT pg_backend_pid() AS pid") as [{ pid: number }];
+    pending = accept(customer, input);
+    void pending.catch(() => undefined);
+
+    // Observe the blocked acceptance transaction while the offer remains live.
+    const deadline = performance.now() + 2_000;
+    let waiting = false;
+    while (!waiting && performance.now() < deadline) {
+      const [observation] = await source.query(
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND xact_start < $2 AND clock_timestamp() < $2 AND query LIKE '%waitlist_entry%') AS waiting",
+        [backend.pid, expiry],
+      ) as [{ waiting: boolean }];
+      waiting = observation.waiting;
+      if (!waiting) await sleep(20);
+    }
+    expect(waiting).toBe(true);
+    // Keep the lock until PostgreSQL has crossed the same expiry used by acceptance.
+    await blocker.query("SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - clock_timestamp()))))", [expiry]);
+  } finally {
+    if (blocker.isTransactionActive) await blocker.rollbackTransaction();
+    await blocker.release();
+    await pending?.catch(() => undefined);
+  }
+  await expect(pending).rejects.toMatchObject({ code: "WAITLIST_PROMOTION_CONFLICT" });
+  await expect(accept(customer, input)).rejects.toMatchObject({ code: "WAITLIST_PROMOTION_CONFLICT" });
+  await expect(bookings.findOneByOrFail({ organizationId, bookingId }))
+    .resolves.toMatchObject({ status: "HOLD", holdExpiresAt: expiry });
+  await expect(entries.findOneByOrFail({ organizationId, waitlistEntryId }))
+    .resolves.toMatchObject({ state: "OFFERED", offerExpiresAt: expiry });
+  const outbox = source.getRepository("ReserbaseOutboxRecord");
+  await expect(outbox.countBy({ eventType: "waitlist.promoted", aggregateId: bookingId })).resolves.toBe(0);
+
+  await typeormAdapter.createTypeOrmMaintenanceJobRepository(source, { actorPrincipalId: "manager" })
+    .expireBookingHolds({ batchSize: 10 });
+  await expect(bookings.findOneByOrFail({ organizationId, bookingId })).resolves.toMatchObject({ status: "EXPIRED" });
+  await expect(entries.findOneByOrFail({ organizationId, waitlistEntryId })).resolves.toMatchObject({ state: "EXPIRED" });
+  await expect(source.getRepository("ReserbaseOccurrence").findOneByOrFail({
+    organizationId, occurrenceId: "occurrence-waitlist",
+  })).resolves.toMatchObject({ reservedQuantity: 1 });
 }
 
 liveDescribe("waitlist promotion live database contention", () => {
@@ -273,6 +338,9 @@ liveDescribe("waitlist promotion live database contention", () => {
         organizationId: "organization-waitlist",
         occurrenceId: "occurrence-waitlist",
       })).resolves.toMatchObject({ capacity: 2, reservedQuantity: 2 });
+      if (variant === "postgres") {
+        await expectExpiryAfterOfferLockWait(first, second, customer);
+      }
     } finally {
       try {
         if (second?.isInitialized) await second.destroy();

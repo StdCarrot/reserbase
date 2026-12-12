@@ -10,6 +10,7 @@ import { membershipScopeAssignmentEntityName } from "../entities/membership-scop
 import { organizationEntityName } from "../entities/organization.js";
 import { principalEntityName } from "../entities/principal.js";
 import { scopeAncestryEntityName } from "../entities/scope-ancestry.js";
+import { scopeNodeEntityName } from "../entities/scope-node.js";
 import { exactIdentityComparison } from "./exact-identity.js";
 import { tenantRecordNotFound } from "./repository-errors.js";
 
@@ -85,6 +86,10 @@ export async function coversLinkedScopes(
     .distinct(true)
     .innerJoin(scopeAncestryEntityName, "ancestry", exact("ancestry.organizationId", "assignment.organizationId")
       + ` AND ${exact("ancestry.ancestorScopeNodeId", "assignment.scopeNodeId")}`)
+    .innerJoin(scopeNodeEntityName, "ancestor", exact("ancestor.organizationId", "ancestry.organizationId")
+      + ` AND ${exact("ancestor.scopeNodeId", "ancestry.ancestorScopeNodeId")}`)
+    .innerJoin(scopeNodeEntityName, "descendant", exact("descendant.organizationId", "ancestry.organizationId")
+      + ` AND ${exact("descendant.scopeNodeId", "ancestry.descendantScopeNodeId")}`)
     .where(exact("assignment.organizationId", ":organizationId"), { organizationId })
     .andWhere("assignment.membershipId IN (:...membershipIds)", { membershipIds })
     .andWhere("ancestry.descendantScopeNodeId IN (:...scopeIds)", { scopeIds })

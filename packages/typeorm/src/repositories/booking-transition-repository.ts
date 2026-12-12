@@ -546,6 +546,13 @@ function occurrenceQuantity(booking: Booking | null) {
   return booking !== null && ["HOLD", "PENDING", "CONFIRMED"].includes(booking.status) ? booking.partySize : 0;
 }
 
+function changesOccurrenceSchedule(current: Booking, next: Booking) {
+  return next.occurrenceId !== current.occurrenceId
+    || next.startInstant !== current.startInstant
+    || next.endInstant !== current.endInstant
+    || next.timeZone !== current.timeZone;
+}
+
 function requireMatchingOccurrence(
   occurrence: OccurrenceRecord,
   booking: Booking,
@@ -811,8 +818,7 @@ async function adjustReplacementOccurrences(
   for (const { current, replacement } of pairs) {
     add(current, -occurrenceQuantity(current));
     add(replacement, occurrenceQuantity(replacement));
-    if (replacement.occurrenceId !== current.occurrenceId || replacement.startInstant !== current.startInstant
-      || replacement.endInstant !== current.endInstant || replacement.timeZone !== current.timeZone) {
+    if (changesOccurrenceSchedule(current, replacement)) {
       await requirePositiveOccurrenceEligibility(
         manager,
         replacement,
@@ -1190,7 +1196,10 @@ export function createTypeOrmBookingTransitionRepository(
         throw tenantRecordNotFound();
       }
       const databaseTime = await readDatabaseTime(activeManager);
-      if (occurrenceQuantity(next) > occurrenceQuantity(current)) {
+      if (next.occurrenceId !== null && !occurrenceTransfer && (
+        occurrenceQuantity(next) > occurrenceQuantity(current)
+        || (current !== null && changesOccurrenceSchedule(current, next))
+      )) {
         await requirePositiveOccurrenceEligibility(
           activeManager,
           next,

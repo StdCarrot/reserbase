@@ -58,7 +58,9 @@ The default REST base path is `/api/reserbase/v1`. If you supply `publicMountPat
 
 ## Run the booking flow
 
-Provision the organization, offering, schedules, and inventory through the host. The following SDK functions assume a bearer-authenticated host, with an existing credential and offering ID supplied by the caller. Use the index corresponding to the customer's selected result.
+Provision the organization, offering, schedules, and inventory through the host. Both the full and booking SDK clients require `serviceOfferingId`, `startLocalDate`, `endLocalDate`, and `durationMinutes` in the `availabilityRead` query. Supply local dates in `YYYY-MM-DD` format and a positive whole number of minutes. The optional `displayTimeZone` defaults to the offering schedule timezone.
+
+The following fixed-occurrence flow uses a bearer credential and offering ID supplied by the caller.
 
 ```ts
 import {
@@ -130,11 +132,15 @@ export function fixedBookingFlow(baseUrl: string, accessToken: string) {
 }
 ```
 
-Pass the selected row to `fixedOccurrenceId`, then use that ID in `book`. Co-timed fixed occurrences have distinct IDs. On-demand results identify candidate times by their start and end instants. Save the `bookingId` returned by `book` for `cancel`.
+Pass the selected row to `fixedOccurrenceId`, then use that ID in `book`. Co-timed fixed occurrences have distinct IDs. Save the `bookingId` returned by `book` for `cancel`.
+
+For an on-demand booking, use the selected `startInstant` and `endInstant` in `requestedTime` with `kind: "ON_DEMAND"` and an IANA `timeZone`. Those bounds and the optional fixed-occurrence `expectedInterval` accept timestamps with `Z` or an explicit numeric offset such as `+09:00`. The server normalizes the instants to UTC.
+
+Availability also returns the occupied interval as `allocationStartInstant` and `allocationEndInstant`. For each on-demand resource allocation, the server uses the larger of the offering and resource setup buffers. It applies the same rule independently to cleanup. The reported interval spans the earliest occupied start and latest occupied end across the planned allocations. A deferred pool reservation uses the offering's buffers until assignment. Schedule edits leave committed allocation intervals in place.
 
 Generate an idempotency key when the customer confirms an intent. Save the key with the original input and reuse both for retries within the booking host's 24-hour retention window. Use a distinct key for a new booking or cancellation. After the window, the same key can start a new operation. If the original outcome is unknown, check the booking history or ask the host operator to confirm it before submitting again.
 
-On-demand availability shows candidate starts for one party using current resource capacity. Existing on-demand offerings without configured resource requirements still use their offering schedule. Fixed-occurrence availability uses published occurrences with capacity for one party. Occurrence quantity governs capacity when no resource requirements apply. Date filters use each occurrence’s stored timezone. The display timezone defaults to the offering schedule timezone. Availability reads are advisory, and booking writes check the requested party size and current inventory inside the transaction.
+On-demand availability shows candidate starts for one party using current resource capacity. Existing on-demand offerings without configured resource requirements still use their offering schedule. Fixed-occurrence availability uses published occurrences with capacity for one party. Occurrence quantity governs capacity when no resource requirements apply. Date filters use each occurrence’s stored timezone. Availability reads are advisory, and booking writes check the requested party size and current inventory inside the transaction.
 
 For catalog administration, extensions, or additional public operations, use the full server composition. [Build a Reservation Product](./building-a-reservation-product.md#compose-public-operations).
 
@@ -143,6 +149,8 @@ For catalog administration, extensions, or additional public operations, use the
 The full server exposes `POST /bookings/{bookingId}/confirm-hold`. On a booking host, set `enableHoldConfirmation: true` to register the same route and include it in the host's OpenAPI document.
 
 An offering with a configured `holdMinutes` policy can return a `HOLD` when the customer books. Use the full SDK's `bookingConfirmHold` after the booking's requirements are satisfied and before the hold expires. The creator or a current booking participant with `reserbase.booking.create` can send this request. Waitlist offers use their own acceptance operation.
+
+For a new confirmation, the server compares the stored expiry with the current database time after acquiring the booking locks. The hold has expired as soon as the deadline is reached, even if cleanup is still pending.
 
 ```ts
 import { createReserbaseClient } from "@reserbase/sdk";

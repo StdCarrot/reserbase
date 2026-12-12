@@ -3,7 +3,6 @@ import {
   createPublicCursorQuery,
   requireIdentifier,
   requirePublishableNotificationTemplate,
-  WEBHOOK_PUBLIC_EVENT_TYPES,
   type NotificationTemplateAdministrationStore,
   type OutboxAdministrationStore,
   type OutboxAttempt,
@@ -11,6 +10,7 @@ import {
   type PublicCursorQuery,
   type TrustedOrganizationContext,
 } from "@reserbase/core";
+import { BOOKING_NOTIFICATION_EVENT_TYPES } from "@reserbase/notifications";
 
 import {
   operationResult,
@@ -64,18 +64,20 @@ function template(
   extraFields?: (eventType: string) => readonly string[],
 ) {
   try {
-    if (typeof input.eventType !== "string" || !WEBHOOK_PUBLIC_EVENT_TYPES.some((event) => event === input.eventType)) {
+    const eventType = input.eventType;
+    if (typeof eventType !== "string" || !BOOKING_NOTIFICATION_EVENT_TYPES.some((event) => event === eventType)) {
       throw new TypeError("Unsupported notification event.");
     }
+    const bookingEvent = eventType.startsWith("booking.") || eventType === "waitlist.offered";
     const supportedFields = new Set([
       "aggregateId",
-      ...(input.eventType.startsWith("booking.") ? ["bookingId"] : []),
-      ...(extraFields?.(input.eventType) ?? []),
+      ...(bookingEvent ? ["bookingId"] : []),
+      ...(extraFields?.(eventType) ?? []),
     ]);
     return requirePublishableNotificationTemplate({
       organizationId: context.organizationId,
       templateId: input.templateId,
-      eventType: input.eventType,
+      eventType,
       locale: input.locale,
       revision: input.revision,
       lifecycleState: input.lifecycleState,
