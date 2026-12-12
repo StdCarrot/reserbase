@@ -29,6 +29,35 @@ describe("CalDAV authorization header authentication", () => {
     expect(verifyBearer).toHaveBeenCalledWith("signed-access-token");
   });
 
+  test.each(["-", "_"])("accepts an OAuth credential identifier starting with %s", async (prefix) => {
+    const verified = { ...context, credentialId: `${prefix}${"A".repeat(42)}` };
+    const authenticate = createDavHeaderAuthenticator({
+      verifyApplicationPassword: vi.fn(),
+      verifyBearer: async () => verified,
+    });
+
+    await expect(authenticate(new Request("https://example.test/dav", {
+      headers: { authorization: "Bearer signed-access-token" },
+    }))).resolves.toEqual(verified);
+  });
+
+  test.each([
+    ["credential length", { credentialId: "A".repeat(65) }],
+    ["credential separators", { credentialId: "oauth/credential" }],
+    ["credential controls", { credentialId: "oauth-control\n" }],
+    ["tenant path format", { organizationId: "_organization-1" }],
+    ["principal path format", { principalId: "-principal-1" }],
+  ] as const)("rejects invalid %s from the verifier", async (_condition, fields) => {
+    const authenticate = createDavHeaderAuthenticator({
+      verifyApplicationPassword: vi.fn(),
+      verifyBearer: async () => ({ ...context, ...fields }),
+    });
+
+    await expect(authenticate(new Request("https://example.test/dav", {
+      headers: { authorization: "Bearer signed-access-token" },
+    }))).rejects.toThrow("CalDAV credential verifier returned an invalid context.");
+  });
+
   test("decodes tenant and principal from Basic username and delegates only the application password", async () => {
     const verifyApplicationPassword = vi.fn(async () => context);
     const authenticate = createDavHeaderAuthenticator({

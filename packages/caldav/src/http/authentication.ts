@@ -11,16 +11,22 @@ export interface DavHeaderAuthenticationVerifier {
   ): Promise<DavAuthenticationContext | undefined>;
 }
 
-const identifier = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,63}$/u;
+const pathIdentifier = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,63}$/u;
+// Opaque OAuth token identifiers can start with either base64url separator.
+const credentialIdentifier = /^[A-Za-z0-9_-][A-Za-z0-9._~-]{0,63}$/u;
+
+function matchesIdentifier(value: unknown, pattern: RegExp) {
+  return typeof value === "string" && pattern.test(value);
+}
 
 function context(value: DavAuthenticationContext | undefined) {
   if (value === undefined) return undefined;
   if (
     typeof value !== "object"
     || value === null
-    || !identifier.test(value.credentialId)
-    || !identifier.test(value.organizationId)
-    || !identifier.test(value.principalId)
+    || !matchesIdentifier(value.credentialId, credentialIdentifier)
+    || !matchesIdentifier(value.organizationId, pathIdentifier)
+    || !matchesIdentifier(value.principalId, pathIdentifier)
     || !Array.isArray(value.scopes)
     || value.scopes.length === 0
     || value.scopes.some((scope) => (
@@ -72,8 +78,8 @@ function basicCredential(value: string) {
     usernameParts.length !== 2
     || usernameParts[0] === undefined
     || usernameParts[1] === undefined
-    || !identifier.test(usernameParts[0])
-    || !identifier.test(usernameParts[1])
+    || !pathIdentifier.test(usernameParts[0])
+    || !pathIdentifier.test(usernameParts[1])
     || applicationPassword.length === 0
     || applicationPassword.length > 512
     || /[\u0000-\u001f\u007f]/u.test(applicationPassword)

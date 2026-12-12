@@ -275,6 +275,9 @@ describe("reference OAuth endpoints", () => {
     const next = await secondRefresh.json() as typeof a;
     expect(await (await resource(restPath, next.access_token)).text())
       .toContain("oauth-organization-a");
+    const refreshedDav = await resource(davPath, next.access_token, "PROPFIND");
+    expect(refreshedDav.status).toBe(207);
+    expect(await refreshedDav.text()).toContain(principalId);
 
     await dataSource.getRepository("ReserbaseMembership").update(
       { membershipId: "oauth-membership-a" },
