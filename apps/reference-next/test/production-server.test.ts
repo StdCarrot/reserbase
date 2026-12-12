@@ -9,11 +9,16 @@ import {
   createOAuthManagementStore,
 } from "@reserbase/auth";
 import { createAdminPublicClient } from "@reserbase/admin";
-import { requireOrganizationContext } from "@reserbase/core";
+import {
+  createSchedule,
+  createScheduleOwnerReference,
+  requireOrganizationContext,
+} from "@reserbase/core";
 import { createReserbaseClient } from "../../../packages/sdk/src/index.js";
 import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
+  createTypeOrmScheduleRepository,
   createTypeOrmTenancyRepositories,
   createTypeOrmMaintenanceJobRepository,
 } from "@reserbase/typeorm";
@@ -259,6 +264,7 @@ function stage4DataSource(databasePath: string) {
 async function seedStage4ProtocolDatabase(
   databasePath: string,
   credentialProtectionKey: Uint8Array,
+  window: ReturnType<typeof createReferenceBookingTestWindow>,
 ) {
   const dataSource = stage4DataSource(databasePath);
   await dataSource.initialize();
@@ -335,6 +341,29 @@ async function seedStage4ProtocolDatabase(
       state: "ACTIVE",
       visibility: "ORGANIZATION",
     });
+    await createTypeOrmScheduleRepository(dataSource).replace(context,
+      createScheduleOwnerReference({ kind: "OFFERING", ownerId: "calendar-offering" }),
+      createSchedule({
+        bookingHorizonMinutes: 14 * 24 * 60,
+        cleanupBufferMinutes: 0,
+        duration: { kind: "FIXED", minutes: 60 },
+        exceptions: [{
+          localDate: window.localDate,
+          intervals: [
+            { startTime: window.startInstant.slice(11, 16), endTime: window.endInstant.slice(11, 16) },
+            {
+              startTime: window.rescheduledStartInstant.slice(11, 16),
+              endTime: window.rescheduledEndInstant.slice(11, 16),
+            },
+          ],
+        }],
+        leadTimeMinutes: 0,
+        rules: [],
+        setupBufferMinutes: 0,
+        startIncrementMinutes: 60,
+        timeZone: "UTC",
+      }),
+    );
     const oauthManagement = createOAuthManagementStore({
       credentialProtectionKey,
       dataSource,
@@ -666,6 +695,7 @@ describe("production Next.js server", () => {
       const credentials = await seedStage4ProtocolDatabase(
         databasePath,
         credentialProtectionKey,
+        window,
       );
       const basePath = "/reserbase/dav";
       const collectionPath = `${basePath}/calendars/${
