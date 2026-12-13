@@ -14,7 +14,13 @@ import { In, type DataSource, type EntityManager } from "typeorm";
 import { paymentIntentEntityName, type PaymentIntentRow } from "../entities/payment-intent.js";
 import { refundIntentEntityName, type RefundIntentRow } from "../entities/refund-intent.js";
 import { readDatabaseTime } from "./database-time.js";
-import { requireActiveTransactionManager, runInTransaction, runSqliteImmediateTransaction } from "./transaction.js";
+import { exactIdentityComparison } from "./exact-identity.js";
+import {
+  repositoryTransactionAccess,
+  requireActiveTransactionManager,
+  runInTransaction,
+  runSqliteImmediateTransaction,
+} from "./transaction.js";
 
 export interface PaymentCreateInput {
   readonly paymentIntentId: string;
@@ -149,22 +155,36 @@ function writeTransaction<T>(dataSource: DataSource, manager: EntityManager | un
     : runInTransaction(dataSource, operation, "SERIALIZABLE");
 }
 
-function lockRows(manager: EntityManager) {
-  return manager.connection.options.type === "postgres" || manager.connection.options.type === "mysql";
+function findIntentRow<Row extends PaymentIntentRow | RefundIntentRow>(
+  manager: EntityManager,
+  entityName: string,
+  organizationId: string,
+  target: { property: keyof Row & string; identifier: string },
+  lock = false,
+) {
+  const exact = (left: string, right: string) => exactIdentityComparison(manager.connection, left, right);
+  const query = manager.getRepository<Row>(entityName).createQueryBuilder("intent")
+    .where(exact("intent.organizationId", ":organizationId"), { organizationId })
+    .andWhere(exact(`intent.${target.property}`, ":identifier"), { identifier: target.identifier });
+  const dialect = manager.connection.options.type;
+  if (lock && (dialect === "postgres" || dialect === "mysql")) {
+    query.setLock("pessimistic_write");
+  }
+  return query.getOne();
 }
 
 async function lockPayment(manager: EntityManager, organizationId: string, paymentIntentId: string) {
-  const query = manager.getRepository<PaymentIntentRow>(paymentIntentEntityName).createQueryBuilder("payment").where({ organizationId, paymentIntentId });
-  if (lockRows(manager)) query.setLock("pessimistic_write");
-  const row = await query.getOne();
+  const row = await findIntentRow<PaymentIntentRow>(manager, paymentIntentEntityName, organizationId, {
+    property: "paymentIntentId", identifier: paymentIntentId,
+  }, true);
   if (row === null) throw new StableError("PAYMENT_INTENT_NOT_FOUND", "The payment intent was not found.");
   return row;
 }
 
 async function lockRefund(manager: EntityManager, organizationId: string, refundIntentId: string) {
-  const query = manager.getRepository<RefundIntentRow>(refundIntentEntityName).createQueryBuilder("refund").where({ organizationId, refundIntentId });
-  if (lockRows(manager)) query.setLock("pessimistic_write");
-  const row = await query.getOne();
+  const row = await findIntentRow<RefundIntentRow>(manager, refundIntentEntityName, organizationId, {
+    property: "refundIntentId", identifier: refundIntentId,
+  }, true);
   if (row === null) throw new StableError("REFUND_INTENT_NOT_FOUND", "The refund intent was not found.");
   return row;
 }
@@ -179,9 +199,8 @@ function terminalRefundState(state: RefundIntentState) { return state === "SUCCE
 
 export function createTypeOrmPaymentRepository(dataSource: DataSource, suppliedManager?: EntityManager): TypeOrmPaymentRepository {
   if (!dataSource.isInitialized) throw new TypeError("The supplied DataSource must be initialized.");
-  const readManager = suppliedManager === undefined
-    ? dataSource.manager
-    : requireActiveTransactionManager(dataSource, suppliedManager);
+  if (suppliedManager !== undefined) requireActiveTransactionManager(dataSource, suppliedManager);
+  const { read } = repositoryTransactionAccess(dataSource, suppliedManager);
   return Object.freeze<TypeOrmPaymentRepository>({
     createPayment(scope, supplied) {
       const orgId = organizationId(scope);
@@ -194,7 +213,11 @@ export function createTypeOrmPaymentRepository(dataSource: DataSource, suppliedM
         const repository = manager.getRepository<PaymentIntentRow>(paymentIntentEntityName);
         const existing = await repository.findOneBy({ organizationId: orgId, paymentIntentId: input.paymentIntentId });
         if (existing !== null) {
-          if (!equivalentPayment(existing, input)) throw new StableError("PAYMENT_INTENT_CONFLICT", "The payment intent conflicts with existing state.");
+          if (
+            existing.organizationId !== orgId
+            || existing.paymentIntentId !== input.paymentIntentId
+            || !equivalentPayment(existing, input)
+          ) throw new StableError("PAYMENT_INTENT_CONFLICT", "The payment intent conflicts with existing state.");
           return paymentFromRow(existing);
         }
         if (await repository.findOneBy({ organizationId: orgId, bookingId: input.bookingId }) !== null) {
@@ -212,12 +235,16 @@ export function createTypeOrmPaymentRepository(dataSource: DataSource, suppliedM
     },
 
     async findPayment(scope, paymentIntentId) {
-      const row = await readManager.getRepository<PaymentIntentRow>(paymentIntentEntityName).findOneBy({ organizationId: organizationId(scope), paymentIntentId: requireIdentifier(paymentIntentId) });
+      const row = await read((manager) => findIntentRow<PaymentIntentRow>(manager, paymentIntentEntityName, organizationId(scope), {
+        property: "paymentIntentId", identifier: requireIdentifier(paymentIntentId),
+      }));
       return row === null ? null : paymentFromRow(row);
     },
 
     async findPaymentByBooking(scope, bookingId) {
-      const row = await readManager.getRepository<PaymentIntentRow>(paymentIntentEntityName).findOneBy({ organizationId: organizationId(scope), bookingId: requireIdentifier(bookingId) });
+      const row = await read((manager) => findIntentRow<PaymentIntentRow>(manager, paymentIntentEntityName, organizationId(scope), {
+        property: "bookingId", identifier: requireIdentifier(bookingId),
+      }));
       return row === null ? null : paymentFromRow(row);
     },
 
@@ -301,7 +328,13 @@ export function createTypeOrmPaymentRepository(dataSource: DataSource, suppliedM
         const repository = manager.getRepository<RefundIntentRow>(refundIntentEntityName);
         const existing = await repository.findOneBy({ organizationId: orgId, refundIntentId: input.refundIntentId });
         if (existing !== null) {
-          if (existing.paymentIntentId !== input.paymentIntentId || Number(existing.amountMinor) !== input.amountMinor || existing.mode !== input.mode) throw new StableError("REFUND_INTENT_CONFLICT", "The refund intent conflicts with existing state.");
+          if (
+            existing.organizationId !== orgId
+            || existing.refundIntentId !== input.refundIntentId
+            || existing.paymentIntentId !== input.paymentIntentId
+            || Number(existing.amountMinor) !== input.amountMinor
+            || existing.mode !== input.mode
+          ) throw new StableError("REFUND_INTENT_CONFLICT", "The refund intent conflicts with existing state.");
           return refundFromRow(existing);
         }
         const payment = await lockPayment(manager, orgId, input.paymentIntentId);
@@ -331,7 +364,9 @@ export function createTypeOrmPaymentRepository(dataSource: DataSource, suppliedM
     },
 
     async findRefund(scope, refundIntentId) {
-      const row = await readManager.getRepository<RefundIntentRow>(refundIntentEntityName).findOneBy({ organizationId: organizationId(scope), refundIntentId: requireIdentifier(refundIntentId) });
+      const row = await read((manager) => findIntentRow<RefundIntentRow>(manager, refundIntentEntityName, organizationId(scope), {
+        property: "refundIntentId", identifier: requireIdentifier(refundIntentId),
+      }));
       return row === null ? null : refundFromRow(row);
     },
 

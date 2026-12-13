@@ -80,6 +80,7 @@ type BookingService = Readonly<{
     startInstant: string;
     timeZone: string;
   }>): Promise<StoredOutcome>;
+  reschedulePublic(context: core.TrustedOrganizationContext, input: unknown): Promise<StoredOutcome>;
   complete(context: core.TrustedOrganizationContext, input: Readonly<{
     auditEntryId: string;
     bookingId: string;
@@ -497,6 +498,100 @@ async function createFixture(options: Readonly<{ expiredHoldActorPrincipalId?: s
 function body(outcome: StoredOutcome) {
   return outcome.payload as Readonly<Record<string, unknown>>;
 }
+
+test("uses the locked hold deadline for a backdated approval", async () => {
+  const fixture = await createFixture();
+  const bookingId = "expired-before-approval";
+  const holdExpiresInstant = "2026-07-16T00:00:00.000Z";
+  await fixture.service.create(fixture.customer, {
+    auditEntryId: "audit-expiring-hold",
+    idempotencyKey: "create-expiring-hold",
+    booking: booking(bookingId, {
+      allocations: [],
+      createdInstant: "2026-07-15T23:50:00.000Z",
+      holdExpiresInstant,
+      policySnapshot: policy({ approvalRequirementId: "approval" }),
+      unmetRequirements: ["approval"],
+    }),
+  });
+  await expect(fixture.service.approve(fixture.manager, {
+    approvedInstant: "2026-07-15T23:59:00.000Z",
+    auditEntryId: "audit-expired-approval",
+    bookingId,
+    idempotencyKey: "approve-expired-hold",
+    requirementId: "approval",
+  })).rejects.toThrow("Booking hold has expired.");
+  await expect(fixture.dataSource.getRepository("ReserbaseBooking").findOneByOrFail({
+    organizationId: "organization-a", bookingId,
+  })).resolves.toMatchObject({
+    status: "HOLD", holdExpiresAt: new Date(holdExpiresInstant), unmetRequirements: '["approval"]',
+  });
+  await expect(fixture.dataSource.getRepository("ReserbaseOutboxRecord").countBy({
+    eventType: "booking.approved", aggregateId: bookingId,
+  })).resolves.toBe(0);
+});
+
+test("releases each expired hold allocation using its committed interval", async () => {
+  const fixture = await createFixture();
+  const bookingId = "expired-with-different-allocations";
+  await fixture.service.create(fixture.customer, {
+    auditEntryId: "audit-expiring-allocations",
+    idempotencyKey: "create-expiring-allocations",
+    booking: booking(bookingId, {
+      allocations: [
+        allocation("early-resource", "resource-a", 2, "2026-07-20T09:40:00.000Z", "2026-07-20T11:00:00.000Z"),
+        allocation("late-resource", "resource-b", 1, "2026-07-20T10:00:00.000Z", "2026-07-20T11:30:00.000Z"),
+      ],
+      createdInstant: "2026-07-15T23:50:00.000Z",
+      holdExpiresInstant: "2026-07-16T00:00:00.000Z",
+    }),
+  });
+  await expect(typeormAdapter.createTypeOrmMaintenanceJobRepository(fixture.dataSource, { actorPrincipalId: "manager" })
+    .expireBookingHolds({ batchSize: 10 })).resolves.toMatchObject({ affected: 1 });
+  const releases = await fixture.dataSource.getRepository("ReserbaseOutboxRecord").findBy({
+    aggregateId: bookingId, eventType: "waitlist.promotion.requested",
+  });
+  expect(releases.map(({ payload }) => JSON.parse(payload))).toEqual(expect.arrayContaining([
+    expect.objectContaining({ releasedQuantity: 2, target: expect.objectContaining({
+      startInstant: "2026-07-20T09:40:00.000Z", endInstant: "2026-07-20T11:00:00.000Z",
+      resourcePreferences: [{ targetKind: "RESOURCE", targetId: "resource-a" }],
+    }) }),
+    expect.objectContaining({ releasedQuantity: 1, target: expect.objectContaining({
+      startInstant: "2026-07-20T10:00:00.000Z", endInstant: "2026-07-20T11:30:00.000Z",
+      resourcePreferences: [{ targetKind: "RESOURCE", targetId: "resource-b" }],
+    }) }),
+  ]));
+  expect(releases).toHaveLength(2);
+});
+
+test.each([
+  { assignment: "ASSIGN_AT_APPROVAL", selectPool: false, targetKind: "RESOURCE_POOL", targetId: "resources", status: "PENDING" },
+  { assignment: "ASSIGN_AT_APPROVAL", selectPool: true, targetKind: "RESOURCE_POOL", targetId: "resources", status: "PENDING" },
+  { assignment: "ASSIGN_AT_HOLD", selectPool: false, targetKind: "RESOURCE", targetId: "resource-b", status: "CONFIRMED" },
+] as const)("reschedules $assignment with explicit pool selection $selectPool without changing the target", async ({ assignment, selectPool, targetKind, targetId, status }) => {
+  const fixture = await createFixture();
+  await fixture.requirements.replace(fixture.customer, assignmentPolicy(assignment), [requirement("resource")]);
+  const bookingId = "reschedule-assigned-target";
+  await fixture.service.create(fixture.customer, {
+    auditEntryId: "audit-assigned-target",
+    idempotencyKey: "create-assigned-target",
+    booking: booking(bookingId, {
+      allocations: [configuredAllocation("assigned-target", "resource", targetKind, targetId)],
+      policySnapshot: policy({ assignmentPolicy: assignment, assignmentRequirementIds: ["resource"] }),
+      unmetRequirements: ["resource"],
+    }),
+  });
+  const startInstant = "2026-07-21T10:00:00.000Z";
+  const endInstant = "2026-07-21T11:00:00.000Z";
+  await expect(fixture.service.reschedulePublic(fixture.customer, {
+    bookingId,
+    idempotencyKey: "reschedule-assigned-target",
+    requestedTime: { kind: "ON_DEMAND", startInstant, endInstant, timeZone: "UTC" },
+    resourceSelections: selectPool ? [{ requirementId: "resource", targetKind, targetId }] : [],
+  })).resolves.toMatchObject({ payload: { status, startInstant, endInstant } });
+  await expect(fixture.dataSource.getRepository("ReserbaseBookingAllocation").findOneByOrFail({ bookingId }))
+    .resolves.toMatchObject({ targetKind, targetId, allocationStartAt: new Date(startInstant), allocationEndAt: new Date(endInstant) });
+});
 
 async function insertOccurrence(
   dataSource: DataSource,

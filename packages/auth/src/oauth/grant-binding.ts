@@ -17,6 +17,13 @@ export type OAuthPermissionVersionResolver = (
   identity: OAuthInteractiveIdentity,
 ) => Promise<number>;
 
+function exactComparison(dataSource: DataSource, left: string, right: string) {
+  const equality = `${left} = ${right}`;
+  if (dataSource.options.type !== "mysql") return equality;
+  return `(${equality} AND CAST(CONVERT(${left} USING utf8mb4) AS BINARY)`
+    + ` = CAST(CONVERT(${right} USING utf8mb4) AS BINARY))`;
+}
+
 export async function hasActiveOAuthMembership(
   dataSource: DataSource,
   principalId: string,
@@ -29,11 +36,17 @@ export async function hasActiveOAuthMembership(
       .innerJoin(
         "ReserbaseOrganization",
         "organization",
-        "organization.organizationId = membership.organizationId AND organization.state = :active",
+        exactComparison(dataSource, "organization.organizationId", "membership.organizationId"),
       )
-      .where("membership.organizationId = :organizationId", { organizationId })
-      .andWhere("membership.principalId = :principalId", { principalId })
-      .andWhere("membership.state = :active", { active: "ACTIVE" })
+      .innerJoin(
+        "ReserbasePrincipal",
+        "principal",
+        exactComparison(dataSource, "principal.principalId", "membership.principalId"),
+      )
+      .where(exactComparison(dataSource, "membership.organizationId", ":organizationId"), { organizationId })
+      .andWhere(exactComparison(dataSource, "membership.principalId", ":principalId"), { principalId })
+      .andWhere(exactComparison(dataSource, "organization.state", ":active"), { active: "ACTIVE" })
+      .andWhere(exactComparison(dataSource, "membership.state", ":active"))
       .getExists();
   } finally {
     await runner.release();
@@ -45,7 +58,7 @@ async function hasActiveClient(dataSource: DataSource, clientId: string) {
   try {
     return await runner.manager.getRepository("ReserbaseOAuthClient")
       .createQueryBuilder("client")
-      .where("client.clientId = :clientId", { clientId })
+      .where(exactComparison(dataSource, "client.clientId", ":clientId"), { clientId })
       .andWhere("client.revokedAt IS NULL")
       .getExists();
   } finally {

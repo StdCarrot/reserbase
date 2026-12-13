@@ -13,12 +13,46 @@ import {
   createExternalIdentityService,
 } from "../src/index.js";
 import { createOAuthClientRegistry } from "../src/oauth/client-registry.js";
+import { hasActiveOAuthMembership } from "../src/oauth/grant-binding.js";
 import { createOAuthSigningKeyService } from "../src/oauth/signing-keys.js";
 import { createTypeormOidcAdapter } from "../src/typeorm-oidc-adapter.js";
 
 type MatrixDialect = "postgres" | "mysql" | "sqlite";
 
 describe("OAuth persistence matrix", () => {
+  test("matches active OAuth memberships exactly in legacy MySQL schemas", async () => {
+    const fixture = await createDatabaseFixture("mysql");
+    const namespace = createDatabaseNamespace({ dialect: "mysql", tablePrefix: "oauth_membership_" });
+    const dataSource = fixture.createDataSource(createReserbaseDataSourceConfiguration(namespace));
+    try {
+      await dataSource.initialize();
+      await dataSource.query(`ALTER DATABASE \`${fixture.databaseName}\` COLLATE utf8mb4_unicode_ci`);
+      await dataSource.runMigrations();
+      await dataSource.getRepository("ReserbasePrincipal").insert({ principalId: "Member", kind: "principal" });
+      await dataSource.getRepository("ReserbaseOrganization").insert({
+        displayName: "Tenant", organizationId: "Tenant", state: "ACTIVE",
+      });
+      const memberships = dataSource.getRepository("ReserbaseMembership");
+      await memberships.insert({
+        membershipId: "member", organizationId: "Tenant", permissionIds: [],
+        principalId: "Member", roles: ["CUSTOMER"], state: "ACTIVE",
+      });
+      await expect(hasActiveOAuthMembership(dataSource, "Member", "Tenant")).resolves.toBe(true);
+      await expect(hasActiveOAuthMembership(dataSource, "member", "Tenant")).resolves.toBe(false);
+      await expect(hasActiveOAuthMembership(dataSource, "Member", "tenant")).resolves.toBe(false);
+
+      await memberships.delete({ membershipId: "member" });
+      await memberships.insert({
+        membershipId: "noncanonical-member", organizationId: "tenant", permissionIds: [],
+        principalId: "member", roles: ["CUSTOMER"], state: "ACTIVE",
+      });
+      await expect(hasActiveOAuthMembership(dataSource, "member", "tenant")).resolves.toBe(false);
+    } finally {
+      if (dataSource.isInitialized) await dataSource.destroy();
+      await fixture.dispose();
+    }
+  });
+
   test.each<MatrixDialect>([
     "postgres",
     "mysql",

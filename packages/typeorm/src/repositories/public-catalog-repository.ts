@@ -41,7 +41,7 @@ import {
 import { serviceEntityName } from "../entities/service.js";
 import { exactIdentityComparison } from "./exact-identity.js";
 import { applyActiveOfferingAudience, applyInviteOnlyOfferingAudience } from "./offering-invitations.js";
-import { withinManagerSubtree } from "./public-query-access.js";
+import { hasLinkedCatalogMembership, withinManagerSubtree } from "./public-query-access.js";
 import { runDatabaseOperation, runInTransaction } from "./transaction.js";
 
 function requireInitialized(dataSource: DataSource): void {
@@ -191,7 +191,12 @@ function restrictCatalogQuery<Row extends ObjectLiteral>(
 ) {
   const exact = (left: string, right: string) => exactIdentityComparison(query.connection, left, right);
   const manager = scope.readAccess?.kind === "MANAGER_SUBTREE";
-  if (manager || scope.readAccess?.kind === "LINKED_CATALOG") {
+  const linked = scope.readAccess?.kind === "LINKED_CATALOG";
+  if (linked && (scope.principal.kind !== "principal" || alias === "resource" || alias === "offering")) {
+    return query.andWhere("1 = 0");
+  }
+  if (linked) query.andWhere(hasLinkedCatalogMembership(query, scope, `${alias}.organizationId`));
+  if (manager || linked) {
     if (alias === "resource") {
       const additional = query.subQuery().select("1").from(resourceScopeAssignmentEntityName, "catalogScope")
         .where(exact("catalogScope.organizationId", "resource.organizationId"))

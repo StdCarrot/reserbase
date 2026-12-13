@@ -44,37 +44,6 @@ async function fixedWaitlistTarget(
   });
 }
 
-function resourceWaitlistTarget(booking: Booking) {
-  let startInstant = booking.startInstant;
-  let endInstant = booking.endInstant;
-  const byTarget = new Map<string, Readonly<{
-    targetKind: "RESOURCE" | "RESOURCE_POOL";
-    targetId: string;
-  }>>();
-  for (const allocation of booking.allocations) {
-    if (allocation.allocationStartInstant < startInstant) startInstant = allocation.allocationStartInstant;
-    if (allocation.allocationEndInstant > endInstant) endInstant = allocation.allocationEndInstant;
-    byTarget.set(`${allocation.targetKind}\0${allocation.targetId}`, {
-      targetKind: allocation.targetKind,
-      targetId: allocation.targetId,
-    });
-  }
-  const preferences = [...byTarget.values()].sort((left, right) => (
-    left.targetKind.localeCompare(right.targetKind)
-    || left.targetId.localeCompare(right.targetId)
-  ));
-  if (preferences.length === 0) return null;
-  return createOnDemandWaitlistTarget({
-    kind: "ON_DEMAND",
-    serviceOfferingId: booking.serviceOfferingId,
-    scopeNodeId: booking.scopeNodeId,
-    startInstant,
-    endInstant,
-    timeZone: booking.timeZone,
-    resourcePreferences: preferences,
-  });
-}
-
 async function appendRelease(
   dataSource: DataSource,
   manager: EntityManager,
@@ -112,11 +81,32 @@ export async function appendWaitlistPromotionForReleasedBooking(
   if (occurrence !== null) {
     await appendRelease(dataSource, manager, booking, sourceEventId, occurrence, booking.partySize);
   }
-  const resources = resourceWaitlistTarget(booking);
-  if (resources === null || (booking.occurrenceId !== null
-    && !await hasOnDemandWaitlistForResourceRelease(manager, booking.organizationId, resources))) return;
-  const resourceEventId = booking.occurrenceId === null ? sourceEventId : createHash("sha256")
-    .update(`fixed-booking-resource-release:${sourceEventId}`).digest("hex");
-  const releasedQuantity = booking.allocations.reduce((total, allocation) => total + allocation.quantity, 0);
-  await appendRelease(dataSource, manager, booking, resourceEventId, resources, releasedQuantity);
+  const releases = new Map<string, {
+    allocation: Booking["allocations"][number];
+    quantity: number;
+  }>();
+  for (const allocation of booking.allocations) {
+    const key = JSON.stringify([
+      allocation.targetKind, allocation.targetId, allocation.allocationStartInstant, allocation.allocationEndInstant,
+    ]);
+    const quantity = (releases.get(key)?.quantity ?? 0) + allocation.quantity;
+    releases.set(key, { allocation, quantity });
+  }
+  for (const [key, { allocation, quantity }] of releases) {
+    const target = createOnDemandWaitlistTarget({
+      kind: "ON_DEMAND",
+      serviceOfferingId: booking.serviceOfferingId,
+      scopeNodeId: booking.scopeNodeId,
+      startInstant: allocation.allocationStartInstant,
+      endInstant: allocation.allocationEndInstant,
+      timeZone: allocation.timeZone,
+      resourcePreferences: [{ targetKind: allocation.targetKind, targetId: allocation.targetId }],
+    });
+    if (booking.occurrenceId !== null
+      && !await hasOnDemandWaitlistForResourceRelease(manager, booking.organizationId, target)) continue;
+    const resourceEventId = createHash("sha256")
+      .update(JSON.stringify(["booking-resource-inventory-release", sourceEventId, key]))
+      .digest("hex");
+    await appendRelease(dataSource, manager, booking, resourceEventId, target, quantity);
+  }
 }

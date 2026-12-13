@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
 
+import { VehiclePage } from "../../../examples/auto-service/src/vehicle-page.js";
 import { CORE_ROUTES } from "../../server/src/http/core-routes.js";
 import { readJsonObject } from "../../server/src/http/request-schema.js";
 
@@ -767,7 +768,7 @@ test.each([
   { page: "assignments", granted: "bookingAssign", operation: "booking.assign", requests: 0 },
 ])("uses the booking list permission for $page automatic requests", async ({ page, granted, operation, requests }) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const fetch = vi.fn(async () => Response.json({ items: [], nextCursor: null }));
+  const fetch = vi.fn(async (_request: Request) => Response.json({ items: [], nextCursor: null }));
   vi.stubGlobal("fetch", fetch);
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -790,11 +791,26 @@ test.each([
 
     expect(container.querySelector("nav [aria-current='page']")?.getAttribute("href"))
       .toBe(`/operations/${page}`);
-    if (operation !== undefined) {
-      expect(container.querySelector(`form[aria-labelledby="admin-form-${operation.replace(".", "-")}-title"]`)).not.toBeNull();
-      expect(container.querySelector("nav a[href='/operations/bookings']")).toBeNull();
-    }
     expect(fetch).toHaveBeenCalledTimes(requests);
+    if (operation !== undefined) {
+      expect(container.querySelector("nav a[href='/operations/bookings']")).toBeNull();
+      const form = container.querySelector<HTMLFormElement>(
+        `form[aria-labelledby="admin-form-${operation.replace(".", "-")}-title"]`,
+      )!;
+      const requirementId = "sample-requirement";
+      const resourceSelections = [{ requirementId, targetKind: "RESOURCE", targetId: "sample-room" }];
+      form.querySelector<HTMLInputElement>('[name="bookingId"]')!.value = "sample-booking";
+      form.querySelector<HTMLInputElement>('[name="requirementId"]')!.value = requirementId;
+      form.querySelector<HTMLTextAreaElement>('[name="resourceSelections"]')!.value = JSON.stringify(resourceSelections);
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      expect(fetch).toHaveBeenCalledOnce();
+      const [[request]] = fetch.mock.calls;
+      expect(request.method).toBe("POST");
+      expect(new URL(request.url).pathname).toBe(`/api/reserbase/v1/bookings/sample-booking/${operation.split(".")[1]}`);
+      await expect(request.json()).resolves.toEqual({ requirementId, resourceSelections });
+    }
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
@@ -851,6 +867,76 @@ test("discards administration data on session replacement and reopens a same-ses
     expect(container.textContent).not.toContain("current-credentials");
     expect(label()).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+    document.cookie = `${cookieName}=; Max-Age=0; Path=/`;
+    vi.unstubAllGlobals();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  }
+});
+
+test.each(["before request", "during response body", "never"])("protects vehicle administration results when the session changes %s", async (when) => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const cookieName = "admin-vehicle-proof";
+  const setProof = (value: string) => { document.cookie = `${cookieName}=${value}; Path=/`; };
+  const path = "/extensions/auto-service/vehicles";
+  const capability = "extensionVehicleManage";
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const body = Promise.withResolvers<object>();
+  const response = Response.json({});
+  const readBody = vi.spyOn(response, "json").mockReturnValue(body.promise);
+  const fetch = vi.fn(async () => response);
+  vi.stubGlobal("fetch", fetch);
+  try {
+    setProof("first");
+    await act(async () => root.render(<AdminApp
+      apiBaseUrl="/api/reserbase/v1"
+      mountPath="/operations"
+      currentPath={`/operations${path}`}
+      csrfToken="first"
+      csrfCookieName={cookieName}
+      extensionPages={[{
+        id: "extension.auto-service.vehicles",
+        extensionName: "auto-service",
+        name: "vehicles",
+        label: "Vehicles",
+        path,
+        capability,
+        render: VehiclePage,
+      }]}
+      session={{
+        authenticated: true,
+        organizationId: "sample-library",
+        locale: "en",
+        timeZone: "UTC",
+        requestId: "request",
+        capabilities: { [capability]: true },
+      }}
+    />));
+    const form = container.querySelector<HTMLFormElement>("form")!;
+    form.querySelector<HTMLInputElement>('input[name="vehicleId"]')!.value = "sample-vehicle";
+    if (when === "before request") setProof("replacement");
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    if (when !== "before request") {
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(readBody).toHaveBeenCalledTimes(1);
+      if (when === "during response body") setProof("replacement");
+      await act(async () => body.resolve({
+        vehicleId: "sample-vehicle", category: "CAR", manufacturer: "Example Motors", model: null,
+      }));
+    } else {
+      expect(fetch).not.toHaveBeenCalled();
+    }
+    if (when === "never") {
+      expect(container.textContent).toContain("sample-vehicle · CAR · Example Motors");
+    } else {
+      expect(container.textContent).toContain("Your browser session changed.");
+      expect(container.textContent).not.toContain("Example Motors");
+      expect(container.querySelector("form")).toBeNull();
+    }
   } finally {
     await act(async () => root.unmount());
     document.cookie = `${cookieName}=; Max-Age=0; Path=/`;

@@ -23,6 +23,38 @@ export function jsonArrayIncludes<Row extends ObjectLiteral>(
   return `EXISTS (SELECT 1 FROM json_each(${column}) WHERE value = :${parameter})`;
 }
 
+function liveReadMembership<Row extends ObjectLiteral>(
+  query: SelectQueryBuilder<Row>, organizationColumn: string, organizationId: string,
+  principalId: string, permissionId: string,
+) {
+  const exact = (left: string, right: string) => exactIdentityComparison(query.connection, left, right);
+  const selectedMembership = query.subQuery().select("scopeCandidate.membershipId")
+    .from(membershipEntityName, "scopeCandidate")
+    .where(exact("scopeCandidate.organizationId", "scopeActor.organizationId"))
+    .andWhere(exact("scopeCandidate.principalId", "scopeActor.principalId"))
+    .orderBy("scopeCandidate.membershipId", "ASC").limit(1);
+  return query.subQuery().select("1")
+    .from(membershipEntityName, "scopeActor")
+    .innerJoin(organizationEntityName, "scopeOrganization",
+      `${exact("scopeOrganization.organizationId", "scopeActor.organizationId")} AND scopeOrganization.state = 'ACTIVE'`)
+    .innerJoin(principalEntityName, "scopePrincipal", exact("scopePrincipal.principalId", "scopeActor.principalId"))
+    .where(exact("scopeActor.organizationId", organizationColumn))
+    .andWhere(exact("scopeActor.organizationId", ":scopeActorOrganizationId"), { scopeActorOrganizationId: organizationId })
+    .andWhere(exact("scopeActor.principalId", ":scopeActorPrincipalId"), { scopeActorPrincipalId: principalId })
+    .andWhere(exact("scopeActor.membershipId", selectedMembership.getQuery()))
+    .andWhere("scopeActor.state = 'ACTIVE'")
+    .andWhere(jsonArrayIncludes(query, "scopeActor.permissionIds", "scopeActorPermission", permissionId));
+}
+
+export function hasLinkedCatalogMembership<Row extends ObjectLiteral>(
+  query: SelectQueryBuilder<Row>, scope: OrganizationOperationScope, organizationColumn: string,
+): string {
+  if (scope.principal.kind !== "principal") return "1 = 0";
+  const actor = liveReadMembership(query, organizationColumn, scope.organizationId, scope.principal.principalId, "reserbase.catalog.read");
+  query.setParameters(actor.getParameters());
+  return `EXISTS ${actor.getQuery()}`;
+}
+
 export function withinManagerSubtree<Row extends ObjectLiteral>(
   query: SelectQueryBuilder<Row>, scope: OrganizationOperationScope,
   organizationColumn: string, scopeColumn: string,
@@ -30,11 +62,7 @@ export function withinManagerSubtree<Row extends ObjectLiteral>(
   if (scope.readAccess?.kind !== "MANAGER_SUBTREE") return "1 = 1";
   if (scope.principal.kind !== "principal") return "1 = 0";
   const exact = (left: string, right: string) => exactIdentityComparison(query.connection, left, right);
-  const actor = query.subQuery().select("1")
-    .from(membershipEntityName, "scopeActor")
-    .innerJoin(organizationEntityName, "scopeOrganization",
-      `${exact("scopeOrganization.organizationId", "scopeActor.organizationId")} AND scopeOrganization.state = 'ACTIVE'`)
-    .innerJoin(principalEntityName, "scopePrincipal", exact("scopePrincipal.principalId", "scopeActor.principalId"))
+  const actor = liveReadMembership(query, organizationColumn, scope.organizationId, scope.principal.principalId, scope.readAccess.permissionId)
     .innerJoin(membershipScopeAssignmentEntityName, "scopeGrant",
       `${exact("scopeGrant.organizationId", "scopeActor.organizationId")} AND ${exact("scopeGrant.membershipId", "scopeActor.membershipId")}`)
     .innerJoin(scopeAncestryEntityName, "scopeCoverage",
@@ -43,15 +71,8 @@ export function withinManagerSubtree<Row extends ObjectLiteral>(
       `${exact("scopeAncestor.organizationId", "scopeCoverage.organizationId")} AND ${exact("scopeAncestor.scopeNodeId", "scopeCoverage.ancestorScopeNodeId")}`)
     .innerJoin(scopeNodeEntityName, "scopeDescendant",
       `${exact("scopeDescendant.organizationId", "scopeCoverage.organizationId")} AND ${exact("scopeDescendant.scopeNodeId", "scopeCoverage.descendantScopeNodeId")}`)
-    .where(exact("scopeActor.organizationId", organizationColumn))
-    .andWhere(exact("scopeActor.organizationId", ":scopeActorOrganizationId"), { scopeActorOrganizationId: scope.organizationId })
     .andWhere(exact("scopeCoverage.descendantScopeNodeId", scopeColumn))
-    .andWhere(exact("scopeActor.principalId", ":scopeActorPrincipalId"), {
-      scopeActorPrincipalId: scope.principal.principalId,
-    })
-    .andWhere("scopeActor.state = 'ACTIVE'")
-    .andWhere(jsonArrayIncludes(query, "scopeActor.roles", "scopeManagerRole", "MANAGER"))
-    .andWhere(jsonArrayIncludes(query, "scopeActor.permissionIds", "scopeActorPermission", scope.readAccess.permissionId));
+    .andWhere(jsonArrayIncludes(query, "scopeActor.roles", "scopeManagerRole", "MANAGER"));
   query.setParameters(actor.getParameters());
   return `EXISTS ${actor.getQuery()}`;
 }

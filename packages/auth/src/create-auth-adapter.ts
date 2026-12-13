@@ -4,6 +4,7 @@ import {
   isPublicPermissionId,
   readRequestCookies,
   type AuthAdapter,
+  type OrganizationMembership,
   type RevokeSessionInput,
 } from "@reserbase/core";
 import type { DataSource } from "typeorm";
@@ -22,6 +23,7 @@ import {
 import type { OAuthInteractionController } from "./oauth/interaction-contract.js";
 import { createTypeormOidcAdapter } from "./typeorm-oidc-adapter.js";
 import { verifyBearerAccessToken } from "./credentials/token-exchange.js";
+import { matchesSessionPermissionVersion } from "./sessions/session-service.js";
 
 export interface PublicAuthClient {
   readonly clientId: string;
@@ -176,23 +178,24 @@ export function createAuthAdapter(
     const runner = dataSource.createQueryRunner("master");
     try {
       const membership = await runner.manager
-        .getRepository("ReserbaseMembership")
+        .getRepository<OrganizationMembership>("ReserbaseMembership")
         .findOneBy({
           organizationId,
           principalId,
           state: "ACTIVE",
         });
-      if (membership === null) return Object.freeze([]);
-      const permissionIds = (
-        membership as { permissionIds?: unknown }
-      ).permissionIds;
+      if (membership === null || membership.organizationId !== organizationId
+        || membership.principalId !== principalId || membership.state !== "ACTIVE") {
+        return Object.freeze([]);
+      }
+      const { permissionIds } = membership;
       if (
         !Array.isArray(permissionIds)
         || permissionIds.some((value) => typeof value !== "string")
       ) {
         return Object.freeze([]);
       }
-      return Object.freeze((permissionIds as string[])
+      return Object.freeze(permissionIds
         .filter((permissionId) => (
           isPublicPermissionId(permissionId)
           && (scopes === undefined || scopeAllows(permissionId, scopes))
@@ -237,7 +240,7 @@ export function createAuthAdapter(
           const principal = await dataSource
             .getRepository("ReserbasePrincipal")
             .findOneBy({ principalId });
-          if (principal === null) {
+          if (principal === null || principal.principalId !== principalId) {
             throw new TypeError("OAuth principal is not available.");
           }
           return {
@@ -263,7 +266,7 @@ export function createAuthAdapter(
           if (session === undefined
             || (session.source !== "PASSWORD" && session.source !== "EXTERNAL")
             || (permissionVersion !== undefined
-              && await permissionVersion(session) !== session.permissionVersion)) {
+              && !await matchesSessionPermissionVersion(session, permissionVersion))) {
             return undefined;
           }
           return session;
@@ -316,19 +319,12 @@ export function createAuthAdapter(
       if (token !== undefined) {
         const session = await identity.resolveSession({ token });
         if (session !== undefined && session.source !== "RECOVERY") {
-          if (permissionVersion !== undefined) {
-            const currentPermissionVersion = await permissionVersion({
-              ...(session.organizationId === undefined
-                ? {}
-                : { organizationId: session.organizationId }),
-              principalId: session.principalId,
-            });
-            if (currentPermissionVersion !== session.permissionVersion) {
-              return {
-                principal: { kind: "anonymous" as const },
-                permissions: [],
-              };
-            }
+          if (permissionVersion !== undefined
+            && !await matchesSessionPermissionVersion(session, permissionVersion)) {
+            return {
+              principal: { kind: "anonymous" as const },
+              permissions: [],
+            };
           }
           return {
             principal: {

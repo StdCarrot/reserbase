@@ -332,10 +332,13 @@ async function limited(
   config: RestRouterConfig,
   request: Request,
   context: ReserbaseRequestContext,
+  contextReadPath?: string,
 ) {
-  const key = await config.rateLimit.key(request, context);
+  const contextKey = hashRateLimitKey(await config.rateLimit.key(request, context));
   return config.rateLimit.store.consume({
-    bucketKey: hashRateLimitKey(key),
+    bucketKey: contextReadPath === undefined
+      ? contextKey
+      : hashRateLimitKey(`rest-context-read:${contextReadPath}:${contextKey}`),
     limit: config.rateLimit.limit,
     windowSeconds: config.rateLimit.windowSeconds,
   });
@@ -447,7 +450,7 @@ export function createRestRouter(config: RestRouterConfig): RestRouter {
         const context = await config.core.resolveRequestContext(request);
         requestId = context.requestId;
         await config.initializeDataSource();
-        rateLimit = await limited(config, request, context);
+        rateLimit = await limited(config, request, context, readContext ? contextRead.path : undefined);
         requireRateLimitAllowance(rateLimit);
         if (readContext) {
           return jsonResponse(await contextRead.result(context), 200, commonHeaders(requestId, origin, rateLimit));

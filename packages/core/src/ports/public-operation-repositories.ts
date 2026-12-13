@@ -237,6 +237,11 @@ export interface PublicAuthorizationStateRepository {
     scopeNodeId: string;
     resourceIds: readonly string[];
   }> | null>;
+  /** Resolves the persisted booking for participant-authorized payment cancellation. */
+  findPaymentBookingId?(
+    scope: OrganizationOperationScope,
+    paymentIntentId: string,
+  ): Promise<string | null>;
   findBookingSeriesAuthorityTarget?(
     scope: OrganizationOperationScope,
     bookingSeriesId: string,

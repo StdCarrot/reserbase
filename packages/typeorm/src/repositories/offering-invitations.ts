@@ -54,11 +54,12 @@ export function applyInviteOnlyOfferingAudience<Row extends ObjectLiteral>(
 export function applyActiveOfferingAudience<Row extends ObjectLiteral>(
   query: SelectQueryBuilder<Row>, alias: string, principalId: string | null,
 ) {
+  const exact = (left: string, right: string) => exactIdentityComparison(query.dataSource, left, right);
   const activeOrganization = query.subQuery().select("1").from(organizationEntityName, "offeringOrganization")
-    .where(`offeringOrganization.organizationId = ${alias}.organizationId AND offeringOrganization.state = 'ACTIVE'`);
+    .where(exact("offeringOrganization.organizationId", `${alias}.organizationId`))
+    .andWhere("offeringOrganization.state = 'ACTIVE'");
   query.andWhere(`${alias}.state = 'ACTIVE'`).andWhere(`EXISTS ${activeOrganization.getQuery()}`);
   if (principalId === null) return query.andWhere(`${alias}.visibility = 'PUBLIC'`);
-  const exact = (left: string, right: string) => exactIdentityComparison(query.dataSource, left, right);
   const member = query.subQuery().select("1").from(membershipEntityName, "activeAudienceMember")
     .innerJoin(principalEntityName, "activeAudiencePrincipal", exact("activeAudiencePrincipal.principalId", "activeAudienceMember.principalId"))
     .where(exact("activeAudienceMember.organizationId", `${alias}.organizationId`))

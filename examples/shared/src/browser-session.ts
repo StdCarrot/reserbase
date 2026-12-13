@@ -17,6 +17,7 @@ export function createBrowserSessionObserver(apiPath: string) {
     getServerSnapshot: () => PENDING_BROWSER_SESSION,
     subscribe(listener: () => void) {
       let request: AbortController | undefined;
+      let retryAt = 0;
       const cookieStore = (window as Window & { cookieStore?: EventTarget }).cookieStore;
       const publish = (next: BrowserSessionSnapshot) => {
         if (next.generation === snapshot.generation && next.checking === snapshot.checking) return;
@@ -24,7 +25,7 @@ export function createBrowserSessionObserver(apiPath: string) {
         listener();
       };
       const check = async (hideWhileChecking: boolean) => {
-        if (!hideWhileChecking && request !== undefined) return;
+        if (!hideWhileChecking && (request !== undefined || Date.now() < retryAt)) return;
         if (hideWhileChecking) publish({ ...snapshot, checking: true });
         request?.abort();
         const controller = new AbortController();
@@ -37,13 +38,21 @@ export function createBrowserSessionObserver(apiPath: string) {
           const response = await fetch(new Request(`${window.location.origin}${apiPath}${CUSTOMER_SESSION_PATH}`, {
             cache: "no-store", credentials: "same-origin", redirect: "error", signal: controller.signal,
           }));
+          if (controller.signal.aborted) return;
+          if (response.status === 429) {
+            const retryDelay = Number(response.headers.get("retry-after")) * 1_000;
+            if (Number.isSafeInteger(retryDelay) && retryDelay > 0) retryAt = Date.now() + retryDelay;
+          }
           if (!response.ok || response.redirected) throw new TypeError("The session could not be checked.");
           const { generation } = await response.json() as { generation?: unknown };
           if (typeof generation !== "string"
             || (generation !== ANONYMOUS_SESSION && !/^[A-Za-z0-9_-]{43}$/u.test(generation))) {
             throw new TypeError("The session generation is invalid.");
           }
-          if (!controller.signal.aborted) publish({ generation, checking: false });
+          if (!controller.signal.aborted) {
+            retryAt = 0;
+            publish({ generation, checking: false });
+          }
         } catch {
           if (!controller.signal.aborted) publish({ ...snapshot, checking: true });
         } finally {

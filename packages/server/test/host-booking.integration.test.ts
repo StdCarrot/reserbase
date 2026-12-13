@@ -21,6 +21,7 @@ import {
 import { DataSource } from "typeorm";
 import { expect, test } from "vitest";
 
+import { createReserbaseClient } from "../../sdk/src/index.js";
 import { createBookingService } from "../src/bookings/booking-service.js";
 import { createReserbaseBookingHost } from "../src/booking-host.js";
 
@@ -306,6 +307,56 @@ test("the booking host exposes an authorized and persistent booking lifecycle", 
     }, "cancel");
     expect(canceled.status, JSON.stringify(canceled.value)).toBe(200);
     expect(await readAvailability()).toEqual(availableSlots);
+  } finally {
+    await dataSource.destroy();
+  }
+});
+
+test("the booking host validates SDK availability durations for both unscheduled inventory modes", async () => {
+  const dataSource = new DataSource({
+    type: "better-sqlite3",
+    database: ":memory:",
+    ...createReserbaseDataSourceConfiguration(createDatabaseNamespace({
+      dialect: "sqlite",
+      tablePrefix: "host_availability_",
+    })),
+  });
+  await dataSource.initialize();
+  try {
+    await dataSource.runMigrations();
+    await seedBookingInventory(dataSource);
+    const context = requireOrganizationContext({ ...identity, ...environment });
+    const { serviceOfferings } = createTypeOrmTenancyRepositories(dataSource);
+    const host = createReserbaseBookingHost({
+      dataSource,
+      publicMountPaths: { apiPath: "/booking-api" },
+      async resolveRequestContext() { return { ...environment, ...identity }; },
+    });
+    const client = createReserbaseClient({
+      baseUrl: "https://host.example/booking-api",
+      fetch: (request) => host.handle(new Request(request)),
+    });
+    for (const inventoryMode of ["ON_DEMAND", "FIXED_OCCURRENCE"] as const) {
+      const serviceOfferingId = `unscheduled-${inventoryMode.toLowerCase()}`;
+      await serviceOfferings.insert(context, {
+        serviceOfferingId,
+        scopeNodeId: "location",
+        serviceId: "service",
+        displayName: "Unscheduled offering",
+        inventoryMode,
+        ownership: { kind: "ORGANIZATION" },
+        priceDefinition: null,
+        visibility: "ORGANIZATION",
+        state: "ACTIVE",
+      });
+      const query = { serviceOfferingId, startLocalDate: "2030-08-01", endLocalDate: "2030-08-02" };
+      await expect(client.invoke("availability.read", { query }))
+        .rejects.toThrow("Query field durationMinutes is required.");
+      await expect(client.invoke("availability.read", { query: { ...query, durationMinutes: 0 } }))
+        .rejects.toMatchObject({ status: 400, code: "REQUEST_VALIDATION_FAILED" });
+      await expect(client.invoke("availability.read", { query: { ...query, durationMinutes: 60 } }))
+        .resolves.toEqual([]);
+    }
   } finally {
     await dataSource.destroy();
   }

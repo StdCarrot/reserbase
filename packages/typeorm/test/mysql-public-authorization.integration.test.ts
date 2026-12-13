@@ -1,10 +1,12 @@
-import { createOrganizationOperationScope, requireOrganizationContext } from "@reserbase/core";
+import { createAuditAppendInput, createOrganizationOperationScope, requireOrganizationContext } from "@reserbase/core";
 import { createDatabaseFixture } from "@reserbase/testing";
 import { expect, test } from "vitest";
 
 import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
+  createTypeOrmAuditRepository,
+  createTypeOrmPublicAuditQueryRepository,
   createTypeOrmPublicAuthorizationStateRepository,
   createTypeOrmPublicReservationRepositories,
   createTypeOrmPublicTenancyRepositories,
@@ -12,7 +14,8 @@ import {
 } from "../src/index.js";
 
 const permissionIds = [
-  "reserbase.booking.manage", "reserbase.booking.read", "reserbase.membership.manage", "reserbase.scope.read",
+  "reserbase.audit.read", "reserbase.booking.manage", "reserbase.booking.read",
+  "reserbase.membership.manage", "reserbase.scope.read",
 ];
 
 function context(principalId: string, organizationId = "Tenant") {
@@ -38,7 +41,7 @@ test("legacy MySQL identifier collation cannot extend live membership, subtree o
     const tenancy = createTypeOrmTenancyRepositories(dataSource);
     const queries = createTypeOrmPublicTenancyRepositories(dataSource);
     const authorization = createTypeOrmPublicAuthorizationStateRepository(dataSource);
-    const bookings = createTypeOrmPublicReservationRepositories(dataSource).bookings;
+    const { bookings, occurrences } = createTypeOrmPublicReservationRepositories(dataSource);
     const scope = createOrganizationOperationScope(context("Manager"), {
       kind: "MANAGER_SUBTREE", permissionId: "reserbase.scope.read",
     });
@@ -67,9 +70,16 @@ test("legacy MySQL identifier collation cannot extend live membership, subtree o
     await tenancy.services.insert(admin, { serviceId: "Service", displayName: "Service", state: "ACTIVE" });
     await tenancy.serviceOfferings.insert(admin, {
       serviceOfferingId: "Offering", serviceId: "Service", scopeNodeId: "Café", displayName: "Offering",
-      inventoryMode: "ON_DEMAND", ownership: { kind: "ORGANIZATION" },
-      visibility: "ORGANIZATION", priceDefinition: null, state: "ACTIVE",
+      inventoryMode: "FIXED_OCCURRENCE", ownership: { kind: "ORGANIZATION" },
+      visibility: "PUBLIC", priceDefinition: null, state: "ACTIVE",
     });
+    for (const [occurrenceId, serviceOfferingId] of [["Session", "Offering"], ["OtherSession", "offering"]]) {
+      await dataSource.getRepository("ReserbaseOccurrence").insert({
+        organizationId: "Tenant", occurrenceId, serviceOfferingId, scopeNodeId: "Café",
+        startAt: new Date("2026-07-22T10:00:00.000Z"), endAt: new Date("2026-07-22T11:00:00.000Z"),
+        timeZone: "UTC", state: "PUBLISHED", capacityState: "UNLIMITED", capacity: null, reservedQuantity: null,
+      });
+    }
     for (const [resourceId, primaryScopeNodeId, ownerPrincipalId] of [
       ["Shared", "Café", null], ["Owned", "Outside", "Manager"], ["FoldedOwner", "Outside", "Manager "],
     ] as const) {
@@ -117,6 +127,21 @@ test("legacy MySQL identifier collation cannot extend live membership, subtree o
         allocationEndAt: new Date("2026-07-22T11:00:00.000Z"), timeZone: "UTC",
       });
     }
+    const paymentTime = new Date("2026-07-21T00:00:00.000Z");
+    for (const [paymentIntentId, bookingId] of [["Payment", "d-managed"], ["Unresolved", "E-owned"]]) {
+      await dataSource.getRepository("ReserbasePaymentIntent").insert({
+        organizationId: "Tenant", paymentIntentId, bookingId, amountMinor: 100, currency: "USD",
+        paymentRequirementId: "requirement", refundPolicy: "FULL_ONLY", state: "DISPATCH_PENDING",
+        providerReference: null, lastProviderSequence: 0, lastProviderEventId: null,
+        createdAt: paymentTime, updatedAt: paymentTime, capturedAt: null, cancelledAt: null, failedAt: null,
+      });
+    }
+    await dataSource.getRepository("ReserbaseRefundIntent").insert({
+      organizationId: "Tenant", refundIntentId: "Refund", paymentIntentId: "Payment", bookingId: "d-managed",
+      amountMinor: 100, currency: "USD", mode: "FULL", state: "DISPATCH_PENDING",
+      providerReference: null, lastProviderSequence: 0, lastProviderEventId: null,
+      createdAt: paymentTime, updatedAt: paymentTime, succeededAt: null, failedAt: null,
+    });
     const listScopes = async () => (await queries.scopes.list(scope, { cursor: null, limit: 20 }))
       .items.map(({ scopeNodeId }) => scopeNodeId);
     const listBookings = async () => (await bookings.list(scope, { cursor: null, limit: 20 }, { own: true, managed: true }))
@@ -124,12 +149,51 @@ test("legacy MySQL identifier collation cannot extend live membership, subtree o
 
     await expect(authorization.findMembership(scope, "Manager")).resolves.toMatchObject({ membershipId: "ManagerGrant" });
     await expect(authorization.findMembership(scope, "Mánager")).resolves.toBeNull();
+    await expect(authorization.isCatalogTargetOwnedBy(scope, "Manager", { kind: "RESOURCE", targetId: "Owned" })).resolves.toBe(true);
+    await expect(authorization.isCatalogTargetOwnedBy(scope, "Manager", { kind: "RESOURCE", targetId: "owned" })).resolves.toBe(false);
+    await expect(authorization.isCatalogTargetOwnedBy(scope, "Manager", { kind: "RESOURCE", targetId: "FoldedOwner" })).resolves.toBe(false);
     await expect(authorization.hasActiveOrganization(createOrganizationOperationScope(context("Manager", "tenant"))))
       .resolves.toBe(false);
     await expect(listScopes()).resolves.toEqual(["Café"]);
     await expect(listBookings()).resolves.toEqual([
       "d-managed", "e-owned", "f-participant", "g-managed-resource", "i-assigned-resource", "j-owned-resource",
     ]);
+    const managedAdminBookings = await bookings.list(createOrganizationOperationScope(admin), { cursor: null, limit: 20 }, {
+      own: false, managed: true,
+    });
+    expect(managedAdminBookings.items.map(({ bookingId }) => bookingId)).toEqual([
+      "b-folded-owner", "c-folded-participant", "d-managed", "e-owned", "f-participant", "g-managed-resource",
+      "i-assigned-resource", "j-owned-resource", "k-folded-resource-owner",
+    ]);
+    const audienceScope = createOrganizationOperationScope(context("Manager"), {
+      kind: "OFFERING_AUDIENCE", serviceOfferingId: "Offering",
+    });
+    await expect(occurrences.list(audienceScope, { cursor: null, limit: 20 })).resolves.toMatchObject({
+      items: [{ occurrenceId: "Session" }],
+    });
+    await expect(authorization.findOccurrenceScope!(scope, "Session")).resolves.toBe("Café");
+    await expect(authorization.findOccurrenceScope!(scope, "session")).resolves.toBeNull();
+    await expect(occurrences.findById(audienceScope, "session")).resolves.toBeNull();
+    await expect(authorization.findPaymentBookingId!(scope, "Payment")).resolves.toBe("d-managed");
+    await expect(authorization.findPaymentBookingId!(scope, "payment")).resolves.toBeNull();
+    await expect(authorization.findPaymentBookingId!(scope, "Unresolved")).resolves.toBeNull();
+    await expect(authorization.findRecordScopeIds!(scope, { kind: "PAYMENT_INTENT", id: "Unresolved" })).resolves.toBeNull();
+    await expect(authorization.findRecordScopeIds!(scope, { kind: "REFUND_INTENT", id: "Refund" })).resolves.toEqual(["Café"]);
+    await expect(authorization.findRecordScopeIds!(scope, { kind: "REFUND_INTENT", id: "refund" })).resolves.toBeNull();
+    const auditStore = createTypeOrmAuditRepository(dataSource);
+    for (const [auditEntryId, type] of [["known-type", "scope"], ["custom-type", "Scope"]]) {
+      await auditStore.append(admin, createAuditAppendInput({
+        auditEntryId, action: "fixture.recorded", target: { type, id: "Café" }, changeSummary: {},
+      }));
+    }
+    const auditQueries = createTypeOrmPublicAuditQueryRepository(dataSource);
+    const auditScope = createOrganizationOperationScope(context("Manager"), {
+      kind: "MANAGER_SUBTREE", permissionId: "reserbase.audit.read",
+    });
+    await expect(auditQueries.list(auditScope, { cursor: null, limit: 1 })).resolves.toMatchObject({
+      items: [{ auditEntryId: "known-type" }], nextCursor: null,
+    });
+    await expect(auditQueries.findById(auditScope, "custom-type")).resolves.toBeNull();
     await expect(tenancy.memberships.update(context("Manager"), "ViewerGrant", viewer, true)).resolves.toMatchObject(viewer);
     await expect(tenancy.memberships.update(context("Mánager"), "ViewerGrant", viewer, true))
       .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });

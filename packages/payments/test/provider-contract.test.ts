@@ -34,6 +34,45 @@ describe("reference payment provider contract", () => {
     }, {})).rejects.toMatchObject({ code: "PROVIDER_IDEMPOTENCY_CONFLICT" });
   });
 
+  test("keeps identifier pairs distinct in payment and refund lookups", async () => {
+    const provider = createReferencePaymentProvider();
+    const firstInput = { ...paymentInput, organizationId: "org:part", paymentIntentId: "intent" };
+    const secondInput = { ...paymentInput, organizationId: "org", paymentIntentId: "part:intent" };
+    const first = await provider.createIntent(firstInput, {});
+    await expect(provider.reconcilePayment({ ...secondInput, providerReference: null }, {}))
+      .rejects.toMatchObject({ code: "PROVIDER_INTENT_NOT_FOUND" });
+    const second = await provider.createIntent(secondInput, {});
+    expect(first.providerReference).not.toBe(second.providerReference);
+
+    const firstRefund = await provider.refund({
+      ...firstInput, providerReference: first.providerReference, refundIntentId: "refund", mode: "FULL",
+    }, {});
+    const secondRefundInput = {
+      ...secondInput, providerReference: second.providerReference, refundIntentId: "part:refund", mode: "FULL" as const,
+    };
+    await expect(provider.reconcileRefund({ ...secondRefundInput, providerReference: null }, {}))
+      .rejects.toMatchObject({ code: "PROVIDER_INTENT_NOT_FOUND" });
+    const secondRefund = await provider.refund(secondRefundInput, {});
+    expect(firstRefund.providerReference).not.toBe(secondRefund.providerReference);
+  });
+
+  test("reconciles a refund against its original payment only", async () => {
+    const provider = createReferencePaymentProvider();
+    const captured = await provider.createIntent(paymentInput, {});
+    const refunded = await provider.refund({
+      ...paymentInput, providerReference: captured.providerReference, refundIntentId: "refund", mode: "FULL",
+    }, {});
+    const lookup = {
+      organizationId: paymentInput.organizationId,
+      paymentIntentId: paymentInput.paymentIntentId,
+      refundIntentId: "refund",
+      providerReference: refunded.providerReference,
+    };
+    await expect(provider.reconcileRefund({ ...lookup, paymentIntentId: "another-payment" }, {}))
+      .rejects.toMatchObject({ code: "PROVIDER_INTENT_NOT_FOUND" });
+    await expect(provider.reconcileRefund(lookup, {})).resolves.toEqual(refunded);
+  });
+
   test("retains an ambiguous capture for reconciliation after timeout", async () => {
     const provider = createReferencePaymentProvider({
       scenarios: { [paymentInput.paymentIntentId]: "TIMEOUT_AFTER_CAPTURE" },
@@ -136,6 +175,7 @@ describe("reference payment provider contract", () => {
       { intentKind: "PAYMENT", kind: "SUCCEEDED", providerSequence: 3 },
       { intentKind: "REFUND", kind: "CAPTURED", providerSequence: 3 },
       { intentKind: "PAYMENT", kind: "CAPTURED", providerSequence: 0 },
+      { intentKind: "PAYMENT", kind: ["CAPTURED"], providerSequence: 3 },
     ] as const) {
       const invalidBody = Buffer.from(JSON.stringify({
         amountMinor: paymentInput.amountMinor,

@@ -414,18 +414,22 @@ async function isolation(context: Context) {
     const path = `${context.origin}/admin/reserbase${extensionPath}/vehicles`;
     const token = session(context, "administrator");
     const customerToken = session(context, "customer");
-    const cookie = (value: string) => [
-      "cookies", "set", sessionCookie, value, "--url", context.origin, "--secure", "--httpOnly", "--path", "/",
+    const administratorProof = randomUUID();
+    const customerProof = randomUUID();
+    const cookieOptions = ["--url", context.origin, "--secure", "--path", "/", "--sameSite", "Lax"];
+    const cookies = (value: string, proof: string) => [
+      ["cookies", "set", sessionCookie, value, ...cookieOptions, "--httpOnly"],
+      ["cookies", "set", csrfCookie, proof, ...cookieOptions],
     ];
     const browserLocale = ["set", "headers", JSON.stringify({ "accept-language": "en" })];
     await runAgentBrowserSmoke({
       origin: context.origin,
       sessionPrefix: "reserbase-vehicle-authorized",
-      sensitiveValues: [token],
+      sensitiveValues: [token, administratorProof],
       expectedSnapshotText: "authorized-vehicle · CAR · ACME · Roadster",
       interactionCommands: [
         browserLocale,
-        cookie(token),
+        ...cookies(token, administratorProof),
         ["open", path],
         ["snapshot", "-i", "--delta"],
         ["fill", "input[name=vehicleId]", "authorized-vehicle"],
@@ -436,11 +440,11 @@ async function isolation(context: Context) {
     await runAgentBrowserSmoke({
       origin: context.origin,
       sessionPrefix: "reserbase-vehicle-unauthorized",
-      sensitiveValues: [customerToken],
+      sensitiveValues: [customerToken, customerProof],
       expectedSnapshotText: "Reserbase administration",
       interactionCommands: [
         browserLocale,
-        cookie(customerToken),
+        ...cookies(customerToken, customerProof),
         ["open", path],
         ["snapshot", "-i", "--delta"],
         ["wait", "--fn", `Boolean(document.querySelector("[data-reserbase-admin]"))

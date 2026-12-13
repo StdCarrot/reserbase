@@ -25,6 +25,7 @@ import { createIdempotencyService } from "../src/idempotency/idempotency-service
 import { createAuditQueryService } from "../src/operations/audit-query-service.js";
 import { bindAuthorizedCoreOperation } from "../src/operations/bind-authorized-core-operation.js";
 import { createCatalogService } from "../src/operations/catalog-service.js";
+import { CORE_OPERATION_CATALOG } from "../src/operations/core-operation-catalog.js";
 import { createOrganizationMutationSupport } from "../src/operations/operation-service-support.js";
 import { createScheduleAvailabilityService } from "../src/operations/schedule-availability-service.js";
 import { createScopeService } from "../src/operations/scope-service.js";
@@ -32,6 +33,7 @@ import { createPublicMutationExecutor } from "../src/operations/public-mutation-
 
 const permissionIds = [
   "reserbase.audit.read", "reserbase.catalog.read", "reserbase.schedule.manage", "reserbase.scope.manage",
+  "reserbase.scope.read",
 ];
 
 function context(principalId: string, organizationId = "organization") {
@@ -150,6 +152,37 @@ test("scope move replay requires the same live authority as a fresh top-level mo
   }
 });
 
+test("scope pages evaluate the same membership as scope detail and recheck its revocation", async () => {
+  const { admin, manager, tenancy, authorization, scopes, dataSource } = await fixture();
+  try {
+    await tenancy.memberships.insert(requireOrganizationContext(admin), {
+      membershipId: "secondary-manager", principalId: "manager", roles: ["MANAGER"], permissionIds,
+      assignedScopeNodeIds: ["outside"], state: "ACTIVE",
+    });
+    const list = bindAuthorizedCoreOperation(authorization, "scope.list", scopes.list);
+    const read = bindAuthorizedCoreOperation(authorization, "scope.read", scopes.read);
+    const query = createPublicCursorQuery({});
+    await expect(list({ context: manager, target: {}, arguments: [query] })).resolves.toMatchObject({
+      payload: { items: [{ scopeNodeId: "child" }, { scopeNodeId: "managed" }, { scopeNodeId: "unmoved" }] },
+    });
+    await expect(read({ context: manager, target: {}, arguments: ["outside"] }))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+
+    const scope = await authorization.authorize(
+      manager,
+      CORE_OPERATION_CATALOG.find(({ operationId }) => operationId === "scope.list")!,
+      {},
+    );
+    if (scope.kind !== "ORGANIZATION") throw new TypeError("Expected organization scope.");
+    await tenancy.memberships.deactivate(requireOrganizationContext(admin), "manager");
+    await expect(createTypeOrmPublicTenancyRepositories(dataSource).scopes.list(scope, query)).resolves.toMatchObject({
+      items: [], nextCursor: null,
+    });
+  } finally {
+    await dataSource.destroy();
+  }
+});
+
 test("catalog pages and detail share the authority requirement for unlinked records", async () => {
   const { admin, manager, customer, tenancy, authorization, catalog, dataSource } = await fixture();
   try {
@@ -196,6 +229,19 @@ test("catalog pages and detail share the authority requirement for unlinked reco
         }
       }
     }
+    const linkedScope = await authorization.authorize(
+      customer,
+      CORE_OPERATION_CATALOG.find(({ operationId }) => operationId === "service.list")!,
+      {},
+    );
+    if (linkedScope.kind !== "ORGANIZATION") throw new TypeError("Expected organization scope.");
+    const queries = createTypeOrmPublicCatalogRepository(dataSource);
+    const query = createPublicCursorQuery({});
+    await expect(queries.listResources(linkedScope, query)).resolves.toMatchObject({ items: [], nextCursor: null });
+    await expect(queries.findResource(linkedScope, "resource-b")).resolves.toBeNull();
+    await expect(queries.listServiceOfferings(linkedScope, query)).resolves.toMatchObject({ items: [], nextCursor: null });
+    await expect(queries.findServiceOffering(linkedScope, "offering-b")).resolves.toBeNull();
+
     const guests = {
       context: { ...customer, principal: { kind: "anonymous" as const }, permissions: [] },
       target: { visibleServiceOfferingId: "offering-b" },
@@ -207,6 +253,11 @@ test("catalog pages and detail share the authority requirement for unlinked reco
     });
     await expect(read({ ...guests, arguments: ["service-b"] })).resolves.toMatchObject({ payload: { serviceId: "service-b" } });
     await expect(read({ ...guests, arguments: ["service-c"] })).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    await tenancy.memberships.deactivate(requireOrganizationContext(admin), "customer");
+    await expect(queries.listServices(linkedScope, query)).resolves.toMatchObject({ items: [], nextCursor: null });
+    await expect(queries.findService(linkedScope, "service-b")).resolves.toBeNull();
+    await expect(queries.listResourcePools(linkedScope, query)).resolves.toMatchObject({ items: [], nextCursor: null });
+    await expect(queries.findResourcePool(linkedScope, "pool-b")).resolves.toBeNull();
   } finally {
     await dataSource.destroy();
   }

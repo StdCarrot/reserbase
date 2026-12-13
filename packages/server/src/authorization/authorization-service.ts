@@ -594,13 +594,19 @@ async function ownershipAuthorityMatches(
           principalId,
           target.catalogTarget,
         ) === true;
-    case "BOOKING_CREATOR_OR_PARTICIPANT":
-      return target.bookingId !== undefined
+    case "BOOKING_CREATOR_OR_PARTICIPANT": {
+      let bookingId = target.bookingId;
+      if (operationId === "paymentIntent.cancel") {
+        if (target.recordScopeTarget?.kind !== "PAYMENT_INTENT") return false;
+        bookingId = await state.findPaymentBookingId?.(scope, target.recordScopeTarget.id) ?? undefined;
+      }
+      return bookingId !== undefined
         && await state.isBookingOwnedOrParticipatedBy(
           scope,
           principalId,
-          target.bookingId,
+          bookingId,
         ) === true;
+    }
     case "BOOKING_SERIES_OWNER":
       return target.bookingSeriesId !== undefined
         && await state.isBookingSeriesOwnedBy(

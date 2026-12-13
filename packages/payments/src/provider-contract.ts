@@ -78,11 +78,12 @@ export function requireProviderEvent(value: unknown): PaymentProviderEvent {
     Object.keys(event).length !== keys.length
     || Object.keys(event).some((key) => !keys.includes(key))
     || (event.intentKind !== "PAYMENT" && event.intentKind !== "REFUND")
+    || typeof event.kind !== "string"
     || (
       event.intentKind === "PAYMENT"
         ? !["PENDING", "CAPTURED", "DECLINED", "CANCELLED", "FAILED"]
-            .includes(String(event.kind))
-        : !["PENDING", "SUCCEEDED", "FAILED"].includes(String(event.kind))
+            .includes(event.kind)
+        : !["PENDING", "SUCCEEDED", "FAILED"].includes(event.kind)
     )
   ) {
     throw new PaymentProviderContractError(

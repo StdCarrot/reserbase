@@ -56,6 +56,7 @@ import {
 import { serviceOfferingEntityName } from "../entities/service-offering.js";
 import { waitlistEntryEntityName } from "../entities/waitlist-entry.js";
 import { readDatabaseTime } from "./database-time.js";
+import { exactIdentityComparison } from "./exact-identity.js";
 import { activeMemberships, coversLinkedScopes } from "./live-operation-authority.js";
 import { lockMysqlInventoryGuards } from "./mysql-inventory-guards.js";
 import { tenantRecordNotFound } from "./repository-errors.js";
@@ -219,7 +220,8 @@ async function lockBooking(
 ): Promise<BookingRecord | null> {
   const query = manager.getRepository(bookingEntityName)
     .createQueryBuilder("booking")
-    .where({ organizationId, bookingId });
+    .where(exactIdentityComparison(manager.connection, "booking.organizationId", ":organizationId"), { organizationId })
+    .andWhere(exactIdentityComparison(manager.connection, "booking.bookingId", ":bookingId"), { bookingId });
   if (locksRows(manager)) {
     query.setLock("pessimistic_write");
   }
@@ -1267,6 +1269,13 @@ export function createTypeOrmBookingTransitionRepository(
           databaseTime,
           current === null ? [] : [current.bookingId],
         );
+      }
+      // Operational changes can wait for replacement inventory after constructing the transition.
+      if (options.operation !== undefined && current?.status === "HOLD" && current.holdExpiresInstant !== null) {
+        const now = await readDatabaseTime(activeManager, { wallClock: true });
+        if (now.toISOString() >= current.holdExpiresInstant) {
+          throw new TypeError("Booking hold has expired.");
+        }
       }
       if (occurrenceTransfer && current !== null) {
         await adjustReplacementOccurrences(activeManager, [{ current, replacement: persistedNext }], databaseTime);

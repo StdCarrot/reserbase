@@ -354,7 +354,7 @@ async function browserCase(ctx: ReleaseScenarioContext, host: Host, actors: Acto
   const token = ctx.id === "CX-02" ? actors[id.admin] : actors[id.manager];
   const authenticate = (actor: string) => {
     browser("cookies", "set", "__Host-reserbase_session", actor, "--url", ctx.origin, "--secure", "--httpOnly");
-    browser("cookies", "set", "__Host-reserbase.csrf", csrf, "--url", ctx.origin, "--secure");
+    browser("cookies", "set", "__Host-reserbase.csrf", randomUUID(), "--url", ctx.origin, "--secure");
   };
   const page = (name: string) => {
     browser("open", ctx.origin + "/admin/reserbase/" + name);

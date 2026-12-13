@@ -167,6 +167,9 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
   const authInteractionBasePath = identityConfiguration.interactionBasePath;
   const mfaRequiredOrganizationIds = identityConfiguration.mfaRequiredOrganizationIds;
   const permissionVersion = config.permissionVersion ?? (async () => 0);
+  const normalizeAuthRequest = config.requestContext === undefined
+    ? (request: Request) => request
+    : withCanonicalSessionCookie;
   const webhookSecrets = createReferenceWebhookSecretStore(credentialProtectionKey);
   const requiresTotp: CreateAuthAdapterOptions["requiresTotp"] = mfaRequiredOrganizationIds === undefined
     ? undefined : async (principalId, manager) => {
@@ -221,16 +224,14 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
       async handle(request: Request) {
         await initializeReferenceCompositionDataSource();
         return createdAuthAdapter.oauth.handle(withReferencePublicOrigin(
-          request,
+          normalizeAuthRequest(request),
           identityConfiguration.publicOrigin,
         ));
       },
     }),
     async resolve(request: Request) {
       await initializeReferenceCompositionDataSource();
-      return createdAuthAdapter.resolve(config.requestContext === undefined
-        ? request
-        : withCanonicalSessionCookie(request));
+      return createdAuthAdapter.resolve(normalizeAuthRequest(request));
     },
   }) satisfies typeof createdAuthAdapter;
   const initializeReferenceCompositionDataSource = async () => {
@@ -269,7 +270,10 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
       return authAdapter.identity.issueSession({
         expiresInSeconds: 12 * 60 * 60,
         organizationId,
-        permissionVersion: await permissionVersion({ organizationId, principalId }),
+        permissionVersion: await permissionVersion({
+          ...(organizationId === undefined ? {} : { organizationId }),
+          principalId,
+        }),
         principalId,
         source: "EXTERNAL",
       });

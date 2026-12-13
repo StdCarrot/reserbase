@@ -1,6 +1,6 @@
 import type { DefaultIdentityService } from "../default-identity-service.js";
 import { validateRecoveryCode } from "../credentials/recovery-code.js";
-import { recentInteractiveSessionSeconds, type IssuedSession } from "../sessions/session-service.js";
+import { matchesSessionPermissionVersion, recentInteractiveSessionSeconds, type IssuedSession } from "../sessions/session-service.js";
 import {
   createAuthInteractionViewData,
   type AuthInteractionKind,
@@ -135,11 +135,8 @@ export function createAuthInteractionService(options: Readonly<{
         && !(session.source === "RECOVERY" && input.kind === "PASSWORD_RESET")
         && !(session.source === "EXTERNAL" && input.kind === "OAUTH_CONSENT")
       ) return undefined;
-      const currentVersion = await options.permissionVersion({
-        principalId: session.principalId,
-        ...(session.organizationId === undefined ? {} : { organizationId: session.organizationId }),
-      });
-      return currentVersion === session.permissionVersion ? session : undefined;
+      return await matchesSessionPermissionVersion(session, options.permissionVersion)
+        ? session : undefined;
     },
 
     view(input: Readonly<{

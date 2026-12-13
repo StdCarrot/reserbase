@@ -19,8 +19,8 @@ import { occurrenceEntityName, type OccurrenceRecord } from "../entities/occurre
 import { organizationEntityName } from "../entities/organization.js";
 import { principalEntityName } from "../entities/principal.js";
 import { principalSystemRoleEntityName } from "../entities/principal-system-role.js";
-import { paymentIntentEntityName, type PaymentIntentRow } from "../entities/payment-intent.js";
-import { refundIntentEntityName, type RefundIntentRow } from "../entities/refund-intent.js";
+import { paymentIntentEntityName } from "../entities/payment-intent.js";
+import { refundIntentEntityName } from "../entities/refund-intent.js";
 import {
   resourceEntityName,
   type ResourceRecord,
@@ -166,6 +166,21 @@ export function createTypeOrmPublicAuthorizationStateRepository(
   const publicTenancy = createTypeOrmPublicTenancyRepositories(dataSource);
   const exact = (left: string, right: string) => exactIdentityComparison(dataSource, left, right);
 
+  function findIntentBooking(
+    ownerOrganizationId: string,
+    kind: "PAYMENT_INTENT" | "REFUND_INTENT",
+    intentId: string,
+  ) {
+    const entity = kind === "PAYMENT_INTENT" ? paymentIntentEntityName : refundIntentEntityName;
+    const idColumn = kind === "PAYMENT_INTENT" ? "intent.paymentIntentId" : "intent.refundIntentId";
+    return dataSource.getRepository<BookingRecord>(bookingEntityName).createQueryBuilder("booking")
+      .select(["booking.bookingId", "booking.scopeNodeId"])
+      .innerJoin(entity, "intent",
+        `${exact("intent.organizationId", "booking.organizationId")} AND ${exact("intent.bookingId", "booking.bookingId")}`)
+      .where(exact("booking.organizationId", ":organizationId"), { organizationId: ownerOrganizationId })
+      .andWhere(exact(idColumn, ":intentId"), { intentId }).getOne();
+  }
+
   async function findExactMembership(scope: OrganizationOperationScope, principalId: string) {
     const normalizedPrincipalId = requireIdentifier(principalId);
     const membership = await publicTenancy.memberships.findByPrincipalId(scope, normalizedPrincipalId);
@@ -238,10 +253,12 @@ export function createTypeOrmPublicAuthorizationStateRepository(
 
     async findOccurrenceScope(scope, occurrenceId) {
       return runDatabaseOperation(dataSource, async () => (
-        (await dataSource.getRepository<OccurrenceRecord>(occurrenceEntityName).findOne({
-          where: { organizationId: organizationId(scope), occurrenceId: requireIdentifier(occurrenceId) },
-          select: { scopeNodeId: true },
-        }))?.scopeNodeId ?? null
+        (await dataSource.getRepository<OccurrenceRecord>(occurrenceEntityName).createQueryBuilder("occurrence")
+          .select("occurrence.scopeNodeId")
+          .where(exact("occurrence.organizationId", ":organizationId"), { organizationId: organizationId(scope) })
+          .andWhere(exact("occurrence.occurrenceId", ":occurrenceId"), {
+            occurrenceId: requireIdentifier(occurrenceId),
+          }).getOne())?.scopeNodeId ?? null
       ));
     },
 
@@ -275,6 +292,12 @@ export function createTypeOrmPublicAuthorizationStateRepository(
           resourceIds: identifiers(allocations.map(({ targetId }) => requireIdentifier(targetId))),
         };
       });
+    },
+
+    async findPaymentBookingId(scope, paymentIntentId) {
+      return runDatabaseOperation(dataSource, async () => (
+        (await findIntentBooking(organizationId(scope), "PAYMENT_INTENT", requireIdentifier(paymentIntentId)))?.bookingId ?? null
+      ));
     },
 
     async findBookingSeriesAuthorityTarget(scope, suppliedSeriesId, suppliedRecurrenceId) {
@@ -339,19 +362,14 @@ export function createTypeOrmPublicAuthorizationStateRepository(
           }
           case "WAITLIST_ENTRY": {
             const entry = await dataSource.getRepository<WaitlistEntryRecord>(waitlistEntryEntityName)
-              .findOneBy({ organizationId, waitlistEntryId: id });
+              .createQueryBuilder("entry").select("entry.scopeNodeId")
+              .where(exact("entry.organizationId", ":organizationId"), { organizationId })
+              .andWhere(exact("entry.waitlistEntryId", ":waitlistEntryId"), { waitlistEntryId: id }).getOne();
             return entry === null ? null : [entry.scopeNodeId];
           }
           case "PAYMENT_INTENT":
           case "REFUND_INTENT": {
-            const intent = target.kind === "PAYMENT_INTENT"
-              ? await dataSource.getRepository<PaymentIntentRow>(paymentIntentEntityName)
-                .findOneBy({ organizationId, paymentIntentId: id })
-              : await dataSource.getRepository<RefundIntentRow>(refundIntentEntityName)
-                .findOneBy({ organizationId, refundIntentId: id });
-            if (intent === null) return null;
-            const booking = await dataSource.getRepository<BookingRecord>(bookingEntityName)
-              .findOneBy({ organizationId, bookingId: intent.bookingId });
+            const booking = await findIntentBooking(organizationId, target.kind, id);
             return booking === null ? null : [booking.scopeNodeId];
           }
         }
@@ -431,20 +449,15 @@ export function createTypeOrmPublicAuthorizationStateRepository(
       const activeOrganizationId = organizationId(scope);
       const normalizedPrincipalId = requireIdentifier(principalId);
       const normalizedTargetId = requireIdentifier(target.targetId);
-      return runDatabaseOperation(dataSource, async () => {
-        const where = {
-          organizationId: activeOrganizationId,
-          ownerKind: "PRINCIPAL",
-          ownerPrincipalId: normalizedPrincipalId,
-          ...(target.kind === "RESOURCE"
-            ? { resourceId: normalizedTargetId }
-            : { serviceOfferingId: normalizedTargetId }),
-        };
-        return target.kind === "RESOURCE"
-          ? await dataSource.getRepository(resourceEntityName).countBy(where) === 1
-          : await dataSource.getRepository(serviceOfferingEntityName)
-              .countBy(where) === 1;
-      });
+      const entity = target.kind === "RESOURCE" ? resourceEntityName : serviceOfferingEntityName;
+      const idColumn = target.kind === "RESOURCE" ? "target.resourceId" : "target.serviceOfferingId";
+      return runDatabaseOperation(dataSource, () =>
+        dataSource.getRepository(entity).createQueryBuilder("target")
+          .where(exact("target.organizationId", ":organizationId"), { organizationId: activeOrganizationId })
+          .andWhere(exact(idColumn, ":targetId"), { targetId: normalizedTargetId })
+          .andWhere("target.ownerKind = 'PRINCIPAL'")
+          .andWhere(exact("target.ownerPrincipalId", ":principalId"), { principalId: normalizedPrincipalId })
+          .getExists());
     },
 
     async isBookingOwnedOrParticipatedBy(scope, principalId, bookingId) {
@@ -479,15 +492,12 @@ export function createTypeOrmPublicAuthorizationStateRepository(
 
     async isWaitlistEntryOwnedBy(scope, principalId, waitlistEntryId) {
       const activeOrganizationId = organizationId(scope);
-      return runDatabaseOperation(dataSource, async () => (
-        await dataSource.getRepository<WaitlistEntryRecord>(
-          waitlistEntryEntityName,
-        ).countBy({
-          organizationId: activeOrganizationId,
-          waitlistEntryId: requireIdentifier(waitlistEntryId),
-          createdByPrincipalId: requireIdentifier(principalId),
-        }) === 1
-      ));
+      return runDatabaseOperation(dataSource, () => dataSource.getRepository<WaitlistEntryRecord>(waitlistEntryEntityName)
+        .createQueryBuilder("entry")
+        .where(exact("entry.organizationId", ":organizationId"), { organizationId: activeOrganizationId })
+        .andWhere(exact("entry.waitlistEntryId", ":waitlistEntryId"), { waitlistEntryId: requireIdentifier(waitlistEntryId) })
+        .andWhere(exact("entry.createdByPrincipalId", ":principalId"), { principalId: requireIdentifier(principalId) })
+        .getExists());
     },
 
     async isOfferingVisible(scope, principalId, serviceOfferingId) {

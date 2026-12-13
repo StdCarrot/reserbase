@@ -1,3 +1,5 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
+
 import * as core from "@reserbase/core";
 import { createDatabaseFixture } from "@reserbase/testing";
 import { DataSource } from "typeorm";
@@ -8,6 +10,7 @@ import {
   createReserbaseDataSourceConfiguration,
   createTypeOrmPaymentRepository,
   createTypeOrmTenancyRepositories,
+  runTypeOrmBookingTransitionTransaction,
 } from "../src/index.js";
 import { createBookingService } from "../../server/src/index.js";
 
@@ -44,6 +47,10 @@ async function fixture() {
   openDataSources.add(dataSource);
   await dataSource.initialize();
   await dataSource.runMigrations();
+  return seedFixture(dataSource);
+}
+
+async function seedFixture(dataSource: DataSource) {
   const trusted = context();
   const tenancy = createTypeOrmTenancyRepositories(dataSource);
   await tenancy.systemOrganizations.insert({
@@ -127,6 +134,58 @@ const paymentInput = Object.freeze({
   paymentRequirementId: "payment",
   refundPolicy: "FULL_OR_PARTIAL" as const,
 });
+
+test.runIf(process.env.RESERBASE_STAGE5_DIALECT === undefined || process.env.RESERBASE_STAGE5_DIALECT === "mysql-prefix")(
+  "requires exact financial intent identities in a legacy MySQL namespace",
+  async () => {
+    const database = await createDatabaseFixture("mysql");
+    const namespace = createDatabaseNamespace({ dialect: "mysql", tablePrefix: "payment_" });
+    const source = database.createDataSource(createReserbaseDataSourceConfiguration(namespace));
+    try {
+      await source.initialize();
+      await source.query(`ALTER DATABASE \`${database.databaseName}\` COLLATE utf8mb4_unicode_ci`);
+      await source.runMigrations();
+      const { scope } = await seedFixture(source);
+      const repository = createTypeOrmPaymentRepository(source);
+      const payment = { ...paymentInput, paymentIntentId: "Café-payment" };
+      const refund = { paymentIntentId: payment.paymentIntentId, refundIntentId: "Café-refund", amountMinor: 2_500, mode: "PARTIAL" as const };
+      await repository.createPayment(scope, payment);
+      await repository.applyPaymentResult(scope, {
+        paymentIntentId: payment.paymentIntentId,
+        providerEventId: "captured",
+        providerReference: "provider-payment",
+        providerSequence: 1,
+        result: "CAPTURED",
+      });
+      await repository.createRefund(scope, refund);
+      await expect(repository.findPayment(scope, payment.paymentIntentId)).resolves.toMatchObject({ state: "CAPTURED" });
+      await expect(repository.findRefund(scope, refund.refundIntentId)).resolves.toMatchObject({ state: "DISPATCH_PENDING" });
+
+      const foldedOrganization = core.createOrganizationOperationScope(context("Organization-a"));
+      await expect(repository.findPayment(foldedOrganization, payment.paymentIntentId)).resolves.toBeNull();
+      await expect(repository.findPayment(scope, "cafe-payment")).resolves.toBeNull();
+      await expect(repository.findPaymentByBooking(scope, "Booking-payment")).resolves.toBeNull();
+      await expect(repository.findRefund(foldedOrganization, refund.refundIntentId)).resolves.toBeNull();
+      await expect(repository.findRefund(scope, "cafe-refund ")).resolves.toBeNull();
+      await expect(repository.createPayment(scope, { ...payment, paymentIntentId: "cafe-payment" }))
+        .rejects.toMatchObject({ code: "PAYMENT_INTENT_CONFLICT" });
+      await expect(repository.createRefund(scope, { ...refund, refundIntentId: "cafe-refund" }))
+        .rejects.toMatchObject({ code: "REFUND_INTENT_CONFLICT" });
+      await expect(repository.remainingRefundableAmount(scope, "cafe-payment"))
+        .rejects.toMatchObject({ code: "PAYMENT_INTENT_NOT_FOUND" });
+      await expect(repository.markRefundReconciling(scope, "cafe-refund"))
+        .rejects.toMatchObject({ code: "REFUND_INTENT_NOT_FOUND" });
+      await expect(repository.findRefund(scope, refund.refundIntentId)).resolves.toMatchObject({ state: "DISPATCH_PENDING" });
+    } finally {
+      try {
+        if (source.isInitialized) await source.destroy();
+      } finally {
+        await database.dispose();
+      }
+    }
+  },
+  120_000,
+);
 
 describe("payment repository", () => {
   test("migration 21 creates and reverses exactly payment and refund intent tables", async () => {
@@ -239,6 +298,38 @@ describe("payment repository", () => {
       providerSequence: 2,
       result: "CANCELLED",
     })).rejects.toMatchObject({ code: "PAYMENT_PROVIDER_SEQUENCE_CONFLICT" });
+  });
+
+  test("reads committed payment state after an overlapping SQLite transaction rolls back", async () => {
+    const { dataSource, scope } = await fixture();
+    const repository = createTypeOrmPaymentRepository(dataSource);
+    const paymentIntentId = paymentInput.paymentIntentId;
+    await repository.createPayment(scope, paymentInput);
+
+    let signalUpdate!: () => void;
+    const updated = new Promise<void>((resolve) => { signalUpdate = resolve; });
+    let endTransaction!: () => void;
+    const finish = new Promise<void>((resolve) => { endTransaction = resolve; });
+    const rollback = new Error("Rollback provider observation");
+    const transition = runTypeOrmBookingTransitionTransaction(dataSource, async (manager) => {
+      await createTypeOrmPaymentRepository(dataSource, manager).applyPaymentResult(scope, {
+        paymentIntentId,
+        providerEventId: "uncommitted-observation",
+        providerReference: "provider-payment",
+        providerSequence: 1,
+        result: "CAPTURED",
+      });
+      signalUpdate();
+      await finish;
+      throw rollback;
+    });
+    await Promise.race([updated, transition]);
+    const observed = repository.findPayment(scope, paymentIntentId);
+    await nextTurn();
+    endTransaction();
+
+    await expect(transition).rejects.toBe(rollback);
+    await expect(observed).resolves.toMatchObject({ state: "DISPATCH_PENDING", lastProviderSequence: 0 });
   });
 
   test("enforces refund policy and captured amount across partial and full refunds", async () => {

@@ -952,14 +952,14 @@ export function createBookingService(config: Readonly<{
               approvedInstant: await currentInstant(manager),
               requirementId: input.requirementId,
             }),
-            replacements.length === 0
-              ? undefined
-              : {
-                  allowOperationalSelection: true,
-                  deriveResourceTimeZones: true,
-                  operation: "APPROVAL",
-                  replacementAllocations: replacements,
-                },
+            {
+              operation: "APPROVAL",
+              ...(replacements.length === 0 ? {} : {
+                allowOperationalSelection: true,
+                deriveResourceTimeZones: true,
+                replacementAllocations: replacements,
+              }),
+            },
           );
         },
       });
@@ -1135,13 +1135,20 @@ export function createBookingService(config: Readonly<{
             ?? (input.requestedTime.kind === "ON_DEMAND"
               ? input.requestedTime.timeZone
               : "");
-          const replacements = preparePublicOperationalAllocations(
-            source,
-            input.resourceSelections,
-            startInstant,
-            endInstant,
-            timeZone,
-          );
+          const hasPendingAssignment = booking.policySnapshot.assignmentRequirementIds.some((requirementId) => (
+            booking.unmetRequirements.includes(requirementId)
+          ));
+          const replacements = input.resourceSelections.length === 0
+            ? createInventoryAllocationInputs(booking.allocations.map((allocation) => ({
+                ...allocation,
+                bookingAllocationId: randomUUID(),
+                allocationStartInstant: startInstant,
+                allocationEndInstant: endInstant,
+                timeZone,
+              })))
+            : (hasPendingAssignment ? allocationInputs : preparePublicOperationalAllocations)(
+                source, input.resourceSelections, startInstant, endInstant, timeZone,
+              );
           const authority = await requireParticipantOrManager(
             repository,
             context,
@@ -1447,13 +1454,13 @@ export function createBookingService(config: Readonly<{
               approvedInstant: input.approvedInstant,
               requirementId: input.requirementId,
             }),
-            input.replacementAllocations === undefined
-              ? undefined
-              : {
-                  allowOperationalSelection: true,
-                  operation: "APPROVAL",
-                  replacementAllocations: input.replacementAllocations,
-                },
+            {
+              operation: "APPROVAL",
+              ...(input.replacementAllocations === undefined ? {} : {
+                allowOperationalSelection: true,
+                replacementAllocations: input.replacementAllocations,
+              }),
+            },
           );
         },
       });

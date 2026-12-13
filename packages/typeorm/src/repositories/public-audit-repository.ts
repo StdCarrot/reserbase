@@ -123,6 +123,7 @@ async function listOrganization(
 function restrictAuditQuery(builder: SelectQueryBuilder<AuditEntryRecord>, scope: OrganizationOperationScope) {
   if (scope.readAccess?.kind !== "MANAGER_SUBTREE") return builder;
   const exact = (left: string, right: string) => exactIdentityComparison(builder.connection, left, right);
+  const matchesTarget = (type: string) => exact("entry.targetType", `'${type}'`);
   const scopedTargets = [
     ["scope", scopeNodeEntityName, "scopeNodeId", "scopeNodeId"],
     ["policy_scope", scopeNodeEntityName, "scopeNodeId", "scopeNodeId"],
@@ -152,14 +153,14 @@ function restrictAuditQuery(builder: SelectQueryBuilder<AuditEntryRecord>, scope
     } else {
       target.andWhere(inside);
     }
-    return `entry.targetType = '${type}' AND EXISTS ${target.getQuery()}`;
+    return `${matchesTarget(type)} AND EXISTS ${target.getQuery()}`;
   });
   const service = builder.subQuery().select("1").from(serviceOfferingEntityName, "auditOffering")
     .where(exact("auditOffering.organizationId", "entry.organizationId"))
     .andWhere(exact("auditOffering.serviceId", "entry.targetId"));
   const serviceExists = service.getQuery();
   const serviceScope = withinManagerSubtree(builder, scope, "auditOffering.organizationId", "auditOffering.scopeNodeId");
-  allowedTargets.push(`entry.targetType = 'service' AND EXISTS ${serviceExists} AND NOT EXISTS ${service.andWhere(`NOT (${serviceScope})`).getQuery()}`);
+  allowedTargets.push(`${matchesTarget("service")} AND EXISTS ${serviceExists} AND NOT EXISTS ${service.andWhere(`NOT (${serviceScope})`).getQuery()}`);
   const pool = builder.subQuery().select("1").from(resourcePoolMembershipEntityName, "auditPoolMember")
     .leftJoin(resourceEntityName, "auditPoolResource",
       `${exact("auditPoolResource.organizationId", "auditPoolMember.organizationId")} AND ${exact("auditPoolResource.resourceId", "auditPoolMember.resourceId")}`)
@@ -167,14 +168,14 @@ function restrictAuditQuery(builder: SelectQueryBuilder<AuditEntryRecord>, scope
     .andWhere(exact("auditPoolMember.resourcePoolId", "entry.targetId"));
   const poolExists = pool.getQuery();
   const poolScope = withinManagerSubtree(builder, scope, "auditPoolResource.organizationId", "auditPoolResource.primaryScopeNodeId");
-  allowedTargets.push(`entry.targetType = 'resource_pool' AND EXISTS ${poolExists} AND NOT EXISTS ${pool.andWhere(`NOT (${poolScope})`).getQuery()}`);
+  allowedTargets.push(`${matchesTarget("resource_pool")} AND EXISTS ${poolExists} AND NOT EXISTS ${pool.andWhere(`NOT (${poolScope})`).getQuery()}`);
   const override = builder.subQuery().select("1").from(bookingOccurrenceOverrideEntityName, "auditOverride")
     .innerJoin(bookingSeriesEntityName, "auditSeries",
       `${exact("auditSeries.organizationId", "auditOverride.organizationId")} AND ${exact("auditSeries.bookingSeriesId", "auditOverride.bookingSeriesId")}`)
     .where(exact("auditOverride.organizationId", "entry.organizationId"))
     .andWhere(exact("auditOverride.overrideId", "entry.targetId"))
     .andWhere(withinManagerSubtree(builder, scope, "auditSeries.organizationId", "auditSeries.scopeNodeId"));
-  allowedTargets.push(`entry.targetType = 'booking_occurrence_override' AND EXISTS ${override.getQuery()}`);
+  allowedTargets.push(`${matchesTarget("booking_occurrence_override")} AND EXISTS ${override.getQuery()}`);
   for (const [type, entity, id] of [
     ["payment-intent", paymentIntentEntityName, "paymentIntentId"],
     ["refund-intent", refundIntentEntityName, "refundIntentId"],
@@ -185,13 +186,13 @@ function restrictAuditQuery(builder: SelectQueryBuilder<AuditEntryRecord>, scope
       .where(exact("auditIntent.organizationId", "entry.organizationId"))
       .andWhere(exact(`auditIntent.${id}`, "entry.targetId"))
       .andWhere(withinManagerSubtree(builder, scope, "auditBooking.organizationId", "auditBooking.scopeNodeId"));
-    allowedTargets.push(`entry.targetType = '${type}' AND EXISTS ${target.getQuery()}`);
+    allowedTargets.push(`${matchesTarget(type)} AND EXISTS ${target.getQuery()}`);
   }
   const membership = builder.subQuery().select("1").from(membershipEntityName, "auditMembership")
     .where(exact("auditMembership.organizationId", "entry.organizationId"))
     .andWhere(exact("auditMembership.membershipId", "entry.targetId"))
     .andWhere(withinManagedMembership(builder, scope, "auditMembership.organizationId", "auditMembership.membershipId", "auditMembership.roles"));
-  allowedTargets.push(`entry.targetType = 'membership' AND EXISTS ${membership.getQuery()}`);
+  allowedTargets.push(`${matchesTarget("membership")} AND EXISTS ${membership.getQuery()}`);
   return builder.andWhere(`(${allowedTargets.join(" OR ")})`);
 }
 

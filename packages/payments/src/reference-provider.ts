@@ -30,6 +30,7 @@ type StoredPayment = Readonly<{
 }>;
 type StoredRefund = Readonly<{
   fingerprint: string;
+  paymentIntentId: string;
   result: PaymentProviderRefundResult;
 }>;
 
@@ -37,8 +38,12 @@ function digest(value: string) {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
+function intentKey(organizationId: string, intentId: string) {
+  return `${organizationId.length}:${organizationId}${intentId.length}:${intentId}`;
+}
+
 function reference(prefix: string, organizationId: string, intentId: string) {
-  return `${prefix}_${digest(`${organizationId.length}:${organizationId}${intentId.length}:${intentId}`).slice(0, 48)}`;
+  return `${prefix}_${digest(intentKey(organizationId, intentId)).slice(0, 48)}`;
 }
 
 function fingerprint(value: object) {
@@ -87,7 +92,7 @@ export function createReferencePaymentProvider(config: Readonly<{
     async createIntent(supplied, options) {
       throwIfAborted(options.signal);
       const input = createPaymentProviderInput(supplied);
-      const key = `${input.organizationId}:${input.paymentIntentId}`;
+      const key = intentKey(input.organizationId, input.paymentIntentId);
       const inputFingerprint = fingerprint(input);
       const existing = payments.get(key);
       if (existing !== undefined) {
@@ -123,7 +128,7 @@ export function createReferencePaymentProvider(config: Readonly<{
       const organizationId = requireIdentifier(input.organizationId);
       const paymentIntentId = requireIdentifier(input.paymentIntentId);
       const providerReference = requireProviderReference(input.providerReference);
-      const key = `${organizationId}:${paymentIntentId}`;
+      const key = intentKey(organizationId, paymentIntentId);
       const existing = payments.get(key);
       if (
         existing === undefined
@@ -149,7 +154,7 @@ export function createReferencePaymentProvider(config: Readonly<{
       throwIfAborted(options.signal);
       const input = createRefundProviderInput(supplied);
       const payment = payments.get(
-        `${input.organizationId}:${input.paymentIntentId}`,
+        intentKey(input.organizationId, input.paymentIntentId),
       );
       if (
         payment === undefined
@@ -161,7 +166,7 @@ export function createReferencePaymentProvider(config: Readonly<{
           "The captured provider payment intent was not found.",
         );
       }
-      const key = `${input.organizationId}:${input.refundIntentId}`;
+      const key = intentKey(input.organizationId, input.refundIntentId);
       const inputFingerprint = fingerprint(input);
       const existing = refunds.get(key);
       if (existing !== undefined) {
@@ -178,13 +183,17 @@ export function createReferencePaymentProvider(config: Readonly<{
         providerSequence: 1,
         simulation: true,
       });
-      refunds.set(key, Object.freeze({ fingerprint: inputFingerprint, result }));
+      refunds.set(key, Object.freeze({
+        fingerprint: inputFingerprint,
+        paymentIntentId: input.paymentIntentId,
+        result,
+      }));
       return result;
     },
 
     async reconcilePayment(input, options) {
       throwIfAborted(options.signal);
-      const key = `${requireIdentifier(input.organizationId)}:${requireIdentifier(input.paymentIntentId)}`;
+      const key = intentKey(requireIdentifier(input.organizationId), requireIdentifier(input.paymentIntentId));
       const existing = payments.get(key);
       if (existing === undefined) {
         throw new PaymentProviderContractError(
@@ -207,19 +216,14 @@ export function createReferencePaymentProvider(config: Readonly<{
 
     async reconcileRefund(input, options) {
       throwIfAborted(options.signal);
-      const key = `${requireIdentifier(input.organizationId)}:${requireIdentifier(input.refundIntentId)}`;
-      requireIdentifier(input.paymentIntentId);
+      const key = intentKey(requireIdentifier(input.organizationId), requireIdentifier(input.refundIntentId));
+      const paymentIntentId = requireIdentifier(input.paymentIntentId);
       const existing = refunds.get(key);
-      if (existing === undefined) {
-        throw new PaymentProviderContractError(
-          "PROVIDER_INTENT_NOT_FOUND",
-          "The provider refund intent was not found.",
-        );
-      }
       if (
-        input.providerReference !== null
-        && requireProviderReference(input.providerReference)
-          !== existing.result.providerReference
+        existing === undefined
+        || existing.paymentIntentId !== paymentIntentId
+        || (input.providerReference !== null
+          && requireProviderReference(input.providerReference) !== existing.result.providerReference)
       ) {
         throw new PaymentProviderContractError(
           "PROVIDER_INTENT_NOT_FOUND",

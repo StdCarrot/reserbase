@@ -250,6 +250,22 @@ describe("public authorization service", () => {
       .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
   });
 
+  test("carries linked catalog access to detail and collection handlers", async () => {
+    const state = new AuthorizationStateFixture();
+    const permissionIds = ["reserbase.catalog.read"];
+    const context = requestContext({ principalId: "principal-1", organizationId: "organization-1", permissionIds });
+    state.currentMembership = membership({ roles: ["CUSTOMER"], permissionIds });
+    const authorization = createPublicAuthorizationService({ state: Object.assign(state, {
+      async findRecordScopeIds() { return ["scope-root"]; },
+    }) });
+    for (const [family, kind] of [["service", "SERVICE"], ["resourcePool", "RESOURCE_POOL"]] as const) {
+      await expect(authorization.authorize(context, operation(`${family}.list`), {}))
+        .resolves.toMatchObject({ readAccess: { kind: "LINKED_CATALOG" } });
+      await expect(authorization.authorize(context, operation(`${family}.read`), { recordScopeTarget: { kind, id: "record" } }))
+        .resolves.toMatchObject({ readAccess: { kind: "LINKED_CATALOG" } });
+    }
+  });
+
   test("requires persisted targets for scoped series and finance operations", async () => {
     const state = new AuthorizationStateFixture();
     const permissions = ["reserbase.booking-series.manage", "reserbase.payment.manage", "reserbase.refund.manage", "reserbase.waitlist.manage"];
@@ -277,6 +293,34 @@ describe("public authorization service", () => {
     incomplete.currentMembership = state.currentMembership;
     await expect(createPublicAuthorizationService({ state: incomplete })
       .authorize(context, operation("bookingSeries.read"), { bookingSeriesId: "series" }))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+  });
+
+  test("binds the payment creation and cancellation grant to booking participation", async () => {
+    const state = new AuthorizationStateFixture();
+    const permissionIds = ["reserbase.payment.create"];
+    const context = requestContext({ principalId: "principal-1", organizationId: "organization-1", permissionIds });
+    state.currentMembership = membership({ roles: ["CUSTOMER"], permissionIds });
+    const authorization = createPublicAuthorizationService({ state });
+    const creation = operation("paymentIntent.create");
+    const cancellation = operation("paymentIntent.cancel");
+    const payment = { recordScopeTarget: { kind: "PAYMENT_INTENT", id: "payment-1" } } as const;
+
+    await expect(authorization.authorize(context, creation, { bookingId: "booking-1" }))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    state.bookingOwnerOrParticipant = true;
+    expectOrganizationScope(await authorization.authorize(context, creation, { bookingId: "booking-1" }));
+    await expect(authorization.authorize(context, cancellation, { ...payment, bookingId: "booking-1" }))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+
+    const withPayment = createPublicAuthorizationService({ state: Object.assign(state, {
+      async findPaymentBookingId(_scope: OrganizationOperationScope, paymentIntentId: string) {
+        return paymentIntentId === "payment-1" ? "booking-1" : null;
+      },
+    }) });
+    expectOrganizationScope(await withPayment.authorize(context, cancellation, payment));
+    state.bookingOwnerOrParticipant = false;
+    await expect(withPayment.authorize(context, cancellation, payment))
       .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
   });
 

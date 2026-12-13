@@ -5,10 +5,13 @@ import { createDatabaseFixture } from "@reserbase/testing";
 import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
+  createTypeOrmBookingTransitionRepository,
   createTypeOrmMaintenanceJobRepository,
   createTypeOrmTenancyRepositories,
   readDatabaseTime,
+  runTypeOrmBookingTransitionTransaction,
 } from "@reserbase/typeorm";
+import type { QueryRunner } from "typeorm";
 import { expect, test } from "vitest";
 
 import { createBookingService } from "../src/bookings/booking-service.js";
@@ -32,8 +35,13 @@ for (const dialect of ["postgres", "mysql"] as const) {
     const proceed = deferred();
     const committing = deferred();
     const expirySelected = deferred();
+    let partyChangeLock: QueryRunner | undefined;
+    let partyChange: ReturnType<ReturnType<typeof createBookingService>["changePartySizePublic"]> | undefined;
     try {
       await writer.initialize();
+      if (dialect === "mysql") {
+        await writer.query(`ALTER DATABASE \`${fixture.namespaceDatabaseName}\` COLLATE utf8mb4_unicode_ci`);
+      }
       await writer.runMigrations();
       await contender.initialize();
       const tenancy = createTypeOrmTenancyRepositories(writer);
@@ -76,6 +84,37 @@ for (const dialect of ["postgres", "mysql"] as const) {
       });
       await reserve("confirm-first", expiry);
       await reserve("expire-first", expiry);
+      if (dialect === "mysql") {
+        await runTypeOrmBookingTransitionTransaction(writer, async (manager) => {
+          const repository = createTypeOrmBookingTransitionRepository(writer, manager);
+          await expect(repository.findById(actor, "confirm-first")).resolves.toMatchObject({ bookingId: "confirm-first" });
+          await expect(repository.findById(actor, "CONFIRM-FIRST")).resolves.toBeNull();
+          await expect(repository.findById(requireOrganizationContext({
+            organizationId: "HOLD-ORGANIZATION", principal: actor.principal, permissions: actor.permissions,
+            locale: "en", timeZone: "UTC", requestId: actor.requestId,
+          }), "confirm-first")).resolves.toBeNull();
+        });
+      }
+      if (dialect === "postgres") {
+        partyChangeLock = writer.createQueryRunner();
+        await partyChangeLock.startTransaction();
+        await partyChangeLock.manager.getRepository("ReserbaseBooking").findOneOrFail({
+          where: { organizationId: actor.organizationId, bookingId: "expire-first" },
+          lock: { mode: "pessimistic_write" },
+        });
+        const [backend] = await partyChangeLock.query("SELECT pg_backend_pid() AS pid") as [{ pid: number }];
+        partyChange = createBookingService({ dataSource: contender }).changePartySizePublic(actor, {
+          bookingId: "expire-first", partySize: 2, resourceSelections: [], idempotencyKey: "grow-before-expiry",
+        });
+        void partyChange.catch(() => undefined);
+        await expect.poll(async () => {
+          const [observation] = await writer.query(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND clock_timestamp() < $2) AS waiting",
+            [backend.pid, expiry],
+          ) as [{ waiting: boolean }];
+          return observation.waiting;
+        }, { timeout: 2_000 }).toBe(true);
+      }
       const confirm = createBookingService({
         dataSource: writer,
         async transactionProbe() {
@@ -89,6 +128,15 @@ for (const dialect of ["postgres", "mysql"] as const) {
 
       const elapsed = expiry.getTime() - (await readDatabaseTime(contender.manager, { wallClock: true })).getTime();
       if (elapsed >= 0) await delay(elapsed + 5);
+      if (partyChangeLock !== undefined) {
+        await partyChangeLock.rollbackTransaction();
+        await partyChangeLock.release();
+        partyChangeLock = undefined;
+        await expect(partyChange).rejects.toThrow("Booking hold has expired.");
+        await expect(writer.getRepository("ReserbaseBooking").findOneByOrFail({
+          organizationId: actor.organizationId, bookingId: "expire-first",
+        })).resolves.toMatchObject({ status: "HOLD", partySize: 1 });
+      }
       const createQueryRunner = contender.createQueryRunner.bind(contender);
       contender.createQueryRunner = (mode) => {
         const runner = createQueryRunner(mode);
@@ -115,6 +163,9 @@ for (const dialect of ["postgres", "mysql"] as const) {
       await expect(writer.getRepository("ReserbaseOutboxRecord").countBy({ eventType: "booking.hold.expired" })).resolves.toBe(1);
     } finally {
       proceed.resolve();
+      if (partyChangeLock?.isTransactionActive) await partyChangeLock.rollbackTransaction();
+      await partyChangeLock?.release();
+      await partyChange?.catch(() => undefined);
       if (contender.isInitialized) await contender.destroy();
       if (writer.isInitialized) await writer.destroy();
       await fixture.dispose();

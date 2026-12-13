@@ -887,13 +887,33 @@ describe("waitlist promotion", () => {
   });
 
   test("delivers and retries a FIFO offer notice for the persisted booking owner", async () => {
-    const { dataSource, manager, service, target } = await fixture();
+    const { customer, dataSource, manager, repository: waitlist, service, target } = await fixture();
+    const nextCustomer = context("next-customer");
+    await dataSource.getRepository("ReserbasePrincipal").insert({ principalId: "next-customer", kind: "principal" });
+    await typeormAdapter.createTypeOrmTenancyRepositories(dataSource).memberships.insert(manager, {
+      membershipId: "next-customer-membership",
+      principalId: "next-customer",
+      roles: ["CUSTOMER"],
+      assignedScopeNodeIds: [],
+      permissionIds: ["reserbase.booking.create"],
+      state: "ACTIVE",
+    });
+    const firstEntry = (await waitlist.findById(customer, "entry-1"))!;
+    await waitlist.insert(nextCustomer, core.createWaitlistEntry({
+      ...firstEntry,
+      waitlistEntryId: "entry-2",
+      createdByPrincipalId: "next-customer",
+      createdAt: "2026-07-29T00:00:01.000Z",
+      updatedAt: "2026-07-29T00:00:01.000Z",
+    }));
     const promoted = await service.promote(manager, { target, idempotencyKey: "offer-email" });
     const { bookingId } = promoted.payload as { bookingId: string };
+    await expect(waitlist.findById(nextCustomer, "entry-2")).resolves.toMatchObject({ state: "WAITING" });
     const outbox = dataSource.getRepository("ReserbaseOutboxRecord");
     const { eventId } = await outbox.findOneByOrFail({ eventType: "waitlist.offered", aggregateId: bookingId });
     const addresses = new Map([
       ["organization-a:customer", "customer@example.test"],
+      ["organization-a:next-customer", "next-customer@example.test"],
       ["organization-a:manager", "manager@example.test"],
       ["organization-b:customer", "other-organization@example.test"],
     ]);

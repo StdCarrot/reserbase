@@ -32,6 +32,7 @@ import {
   hasActiveOAuthMembership,
 } from "../oauth/grant-binding.js";
 import { createOAuthSigningKeyService } from "../oauth/signing-keys.js";
+import { requirePermissionVersion } from "../sessions/session-service.js";
 
 const accessTokenLifetimeSeconds = 900;
 
@@ -306,9 +307,6 @@ export async function verifyBearerAccessToken(
     || !Number.isSafeInteger(payload.exp)
     || typeof payload.iat !== "number"
     || !Number.isSafeInteger(payload.iat)
-    || typeof payload.permission_version !== "number"
-    || !Number.isSafeInteger(payload.permission_version)
-    || payload.permission_version < 0
     || (
       payload.active_organization !== undefined
       && (
@@ -319,6 +317,7 @@ export async function verifyBearerAccessToken(
   ) {
     throw new TypeError("Bearer token claims are invalid.");
   }
+  const permissionVersion = requirePermissionVersion(payload.permission_version);
   const now = Math.floor(Date.now() / 1_000);
   if (payload.exp <= now || payload.iat > now + 60) {
     throw new TypeError("Bearer token is expired or not active.");
@@ -368,6 +367,9 @@ export async function verifyBearerAccessToken(
       organizationId,
       payload.sub,
     );
+    if (!await hasActiveOAuthMembership(options.dataSource, payload.sub, organizationId)) {
+      invalidApiCredential();
+    }
   }
   if (payload.credential_type === "oauth_grant") {
     if (organizationId === undefined || typeof payload.oauth_grant_id !== "string"
@@ -392,13 +394,13 @@ export async function verifyBearerAccessToken(
       ...(organizationId === undefined ? {} : { organizationId }),
       principalId: payload.sub,
     });
-    if (current !== payload.permission_version) {
+    if (current !== permissionVersion) {
       throw new TypeError("Bearer token permission version is stale.");
     }
   }
   return Object.freeze({
     ...(organizationId === undefined ? {} : { organizationId }),
-    permissionVersion: payload.permission_version,
+    permissionVersion,
     principalId: payload.sub,
     scope: typeof payload.scope === "string" ? payload.scope : "",
     sessionOrCredentialId: credentialId
@@ -568,6 +570,8 @@ export function createExchangeCredentialService(options: Readonly<{
       });
       if (
         row === null
+        || row.credentialId !== parsed.credentialId
+        || row.organizationId !== input.organizationId
         || row.revokedAt !== null
         || !equalCredentialDigest(
           credentialDigest(
@@ -580,6 +584,17 @@ export function createExchangeCredentialService(options: Readonly<{
       ) {
         invalidApiCredential();
       }
+      if (!await hasActiveOAuthMembership(options.dataSource, row.principalId, row.organizationId)) {
+        invalidApiCredential();
+      }
+      if (row.expiresAt !== null
+        && new Date(row.expiresAt).getTime() <= (await options.repository.now()).getTime()) {
+        invalidApiCredential();
+      }
+      const permissionVersion = requirePermissionVersion(await options.permissionVersion({
+        organizationId: row.organizationId,
+        principalId: row.principalId,
+      }));
       const usedAt = await options.repository.touchApiCredential({
         credentialId: row.credentialId,
         organizationId: row.organizationId,
@@ -592,16 +607,6 @@ export function createExchangeCredentialService(options: Readonly<{
         )
       ) {
         invalidApiCredential();
-      }
-      const permissionVersion = await options.permissionVersion({
-        organizationId: row.organizationId,
-        principalId: row.principalId,
-      });
-      if (
-        !Number.isSafeInteger(permissionVersion)
-        || permissionVersion < 0
-      ) {
-        throw new TypeError("Permission version is invalid.");
       }
       const issuedAt = Math.floor(usedAt.getTime() / 1_000);
       const scopes = parseScopes(row.scopes);
@@ -711,6 +716,9 @@ export function createExchangeCredentialService(options: Readonly<{
       });
       if (
         row === null
+        || row.applicationPasswordId !== parsed.applicationPasswordId
+        || row.organizationId !== input.organizationId
+        || row.principalId !== input.principalId
         || row.revokedAt !== null
         || !equalCredentialDigest(
           credentialDigest(

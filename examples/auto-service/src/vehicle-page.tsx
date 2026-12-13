@@ -1,15 +1,16 @@
 "use client";
 
 import type { ExtensionAdminPageRegistration } from "@reserbase/admin";
-import { useState } from "react";
+import * as React from "react";
 
-export const VehiclePage: ExtensionAdminPageRegistration["render"] = ({ apiBaseUrl, session }) => {
-  const [result, setResult] = useState("");
+export const VehiclePage: ExtensionAdminPageRegistration["render"] = ({ apiBaseUrl, session, verifySession }) => {
+  const [result, setResult] = React.useState("");
 
   return (
     <section>
       <h1>Vehicles</h1>
       <form action={async (form) => {
+        if (verifySession?.() === false) return;
         const vehicleId = String(form.get("vehicleId") ?? "");
         setResult("");
         try {
@@ -26,6 +27,7 @@ export const VehiclePage: ExtensionAdminPageRegistration["render"] = ({ apiBaseU
                 : { "x-organization-id": session.organizationId },
             },
           );
+          if (verifySession?.() === false) return;
           if (!response.ok || response.redirected) {
             setResult(response.status === 404 ? "Vehicle unavailable" : "Vehicle lookup failed");
             return;
@@ -33,6 +35,7 @@ export const VehiclePage: ExtensionAdminPageRegistration["render"] = ({ apiBaseU
           const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
           if (mediaType !== "application/json") throw new TypeError("Vehicle facts are invalid.");
           const vehicle: unknown = await response.json();
+          if (verifySession?.() === false) return;
           if (typeof vehicle !== "object" || vehicle === null || Array.isArray(vehicle)) {
             throw new TypeError("Vehicle facts are invalid.");
           }
@@ -44,7 +47,7 @@ export const VehiclePage: ExtensionAdminPageRegistration["render"] = ({ apiBaseU
           setResult([fields.vehicleId, ...facts]
             .filter((value) => value !== null).join(" · "));
         } catch {
-          setResult("Vehicle lookup failed");
+          if (verifySession?.() !== false) setResult("Vehicle lookup failed");
         }
       }}>
         <label>Vehicle identifier <input name="vehicleId" required /></label>

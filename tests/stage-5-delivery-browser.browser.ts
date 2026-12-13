@@ -110,34 +110,45 @@ function sessionCookie(
   ];
 }
 
+function csrfCookie(token: string, origin: string): BrowserCommand {
+  return [
+    "cookies",
+    "set",
+    "__Host-reserbase.csrf",
+    token,
+    "--url",
+    origin,
+    "--secure",
+    "--path",
+    "/",
+    "--sameSite",
+    "Lax",
+  ];
+}
+
 function createBrowserCommands(input: Readonly<{
   administratorSessionToken: string;
   csrfToken: string;
   origin: string;
   paymentIntentId: string;
+  readOnlyCsrfToken: string;
   readOnlySessionToken: string;
   refundIntentId: string;
 }>) {
   const fixture = STAGE_5_DELIVERY_BROWSER_FIXTURE;
   const commands: BrowserCommand[] = [
     sessionCookie(input.administratorSessionToken, input.origin),
-    [
-      "cookies",
-      "set",
-      "__Host-reserbase.csrf",
-      input.csrfToken,
-      "--url",
-      input.origin,
-      "--httpOnly",
-      "--secure",
-      "--path",
-      "/",
-      "--sameSite",
-      "Lax",
-    ],
+    csrfCookie(input.csrfToken, input.origin),
   ];
 
   openPage(commands, input.origin, "waitlists");
+  commands.push(["eval", `(() => {
+    const names = document.cookie.split(';').map((entry) => entry.trim().split('=', 1)[0]);
+    if (!names.includes('__Host-reserbase.csrf') || names.includes('__Host-reserbase_session')) {
+      throw new Error('The REST proof must be readable and the session must be HttpOnly');
+    }
+    return true;
+  })()`]);
   fillForm(commands, "waitlist.promote", {
     waitlistEntryId: fixture.waitlistEntryId,
   });
@@ -278,7 +289,10 @@ function createBrowserCommands(input: Readonly<{
     ),
   );
 
-  commands.push(sessionCookie(input.readOnlySessionToken, input.origin));
+  commands.push(
+    sessionCookie(input.readOnlySessionToken, input.origin),
+    csrfCookie(input.readOnlyCsrfToken, input.origin),
+  );
   openPage(commands, input.origin, "webhooks");
   commands.push(evidence(
     "READ-ONLY-WEBHOOK",
@@ -413,6 +427,7 @@ const temporaryDirectory = await mkdtemp(
 const databasePath = join(temporaryDirectory, "delivery.sqlite");
 const credentialProtectionKey = randomBytes(32);
 const csrfToken = randomBytes(32).toString("base64url");
+const readOnlyCsrfToken = randomBytes(32).toString("base64url");
 const seeded = await seedStage5DeliveryBrowserFixture(
   databasePath,
   credentialProtectionKey,
@@ -461,10 +476,12 @@ try {
         seeded.administratorSessionToken,
         seeded.readOnlySessionToken,
         csrfToken,
+        readOnlyCsrfToken,
       ],
       interactionCommands: createBrowserCommands({
         ...seeded,
         csrfToken,
+        readOnlyCsrfToken,
         origin,
       }),
     });

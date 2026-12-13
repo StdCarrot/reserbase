@@ -1142,6 +1142,28 @@ describe("payment saga", () => {
     await expectCallbackIngressAuthorizationDenied(scenario);
   });
 
+  test("rejects malformed provider outcomes before they reserve a callback event ID", async () => {
+    const scenario = await callbackScenario({
+      authority: { roles: ["ORG_ADMIN"], permissionIds: ["reserbase.payment.manage"], state: "ACTIVE" },
+      eventId: "callback-with-array-outcome",
+    });
+    const ingress = createPaymentProviderCallbackIngress({
+      attemptLimit: 8,
+      authorization: scenario.authorization,
+      outbox: scenario.outbox,
+      servicePrincipalId: scenario.servicePrincipalId,
+      provider: {
+        ...createTestPaymentProvider(),
+        async verifyWebhook() {
+          return { ...scenario.event, kind: ["CAPTURED"] } as unknown as core.PaymentProviderEvent;
+        },
+      },
+    });
+    const callback = { body: scenario.body, signature: scenario.signature };
+    await expect(ingress.accept(callback)).rejects.toThrow("Payment provider callback event is invalid.");
+    await expect(scenario.ingress.accept(callback)).resolves.toMatchObject({ providerEventId: scenario.event.eventId });
+  });
+
   test("denies a correctly signed callback when the service membership is inactive", async () => {
     const scenario = await callbackScenario({
       authority: {

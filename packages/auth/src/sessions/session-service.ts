@@ -36,8 +36,22 @@ export function requireSessionSource(
 }
 
 export function requirePermissionVersion(value: unknown) {
-  if (!Number.isSafeInteger(value) || (value as number) < 0) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 2_147_483_647) {
     throw new TypeError("Permission version is invalid.");
   }
-  return value as number;
+  return value;
+}
+
+export async function matchesSessionPermissionVersion(
+  session: ResolvedDefaultSession,
+  resolveVersion: (identity: Readonly<{ organizationId?: string; principalId: string }>) => Promise<number>,
+) {
+  try {
+    return requirePermissionVersion(await resolveVersion({
+      ...(session.organizationId === undefined ? {} : { organizationId: session.organizationId }),
+      principalId: session.principalId,
+    })) === session.permissionVersion;
+  } catch {
+    return false;
+  }
 }

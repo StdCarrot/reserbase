@@ -5,6 +5,8 @@ import {
   createScheduleOwnerReference,
   type CreateScheduleInput,
   requireIdentifier,
+  requireLocalDate,
+  requireTimeZone,
   type ReserbaseRequestContext,
 } from "@reserbase/core";
 
@@ -767,13 +769,22 @@ export function coreRouteArguments(
         ? {}
         : { idempotencyKey: input.idempotencyKey }),
     })]);
-    case "AVAILABILITY": return Object.freeze([Object.freeze({
-      serviceOfferingId: input.query.serviceOfferingId,
-      startLocalDate: input.query.startLocalDate,
-      endLocalDate: input.query.endLocalDate,
-      durationMinutes: input.query.durationMinutes,
-      displayTimeZone: input.query.displayTimeZone,
-    })]);
+    case "AVAILABILITY": {
+      const startLocalDate = requireLocalDate(input.query.startLocalDate);
+      const endLocalDate = requireLocalDate(input.query.endLocalDate);
+      if (startLocalDate > endLocalDate) {
+        throw new TypeError("Availability local date range must be ordered.");
+      }
+      const displayTimeZone = input.query.displayTimeZone;
+      if (displayTimeZone !== undefined) requireTimeZone(displayTimeZone);
+      return Object.freeze([Object.freeze({
+        serviceOfferingId: requireIdentifier(input.query.serviceOfferingId),
+        startLocalDate,
+        endLocalDate,
+        durationMinutes: input.query.durationMinutes,
+        displayTimeZone,
+      })]);
+    }
     case "BOOKING_CREATE": return Object.freeze([
       createPublicBookingCreateCommand(idempotentBody(input)),
     ]);

@@ -152,7 +152,55 @@ describe("versioned REST API", () => {
     expect(second.bodyUsed).toBe(false);
   });
 
-  test("requires all availability query inputs before invoking the operation", async () => {
+  test("limits context reads without consuming the operations quota", async () => {
+    const coreInstance = core();
+    const resolveRequestContext = vi.fn(coreInstance.resolveRequestContext);
+    const admission = vi.fn(createMemoryRateLimitStore().consume);
+    const contextual = vi.fn(createMemoryRateLimitStore().consume);
+    const operations = operationRegistry();
+    const read = vi.fn(() => ({ generation: "anonymous" }));
+    const check = vi.fn();
+    const instance = createReserbaseServer({
+      core: { ...coreInstance, resolveRequestContext },
+      dataSource: { isInitialized: true },
+      operations,
+      rateLimit: {
+        limit: 2,
+        store: { consume: contextual },
+        admission: { limit: 6, store: { consume: admission } },
+      },
+      restContextPolicy: { check, read: { path: "/browser-session", result: read } },
+    });
+    const request = (path: string) => instance.handle(new Request(`https://example.test/api/reserbase/v1${path}`));
+    const probe = "/browser-session";
+    const scopes = "/scopes";
+
+    const initial = await request(probe);
+    expect(initial.status).toBe(200);
+    expect(initial.headers.get("cache-control")).toBe("no-store");
+    expect(initial.headers.get("x-ratelimit-remaining")).toBe("1");
+    expect(await initial.json()).toEqual({ generation: "anonymous" });
+    expect((await request(probe)).status).toBe(200);
+    const throttledProbe = await request(probe);
+    expect(throttledProbe.status).toBe(429);
+    expect(throttledProbe.headers.get("retry-after")).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+
+    expect((await request(scopes)).status).toBe(200);
+    expect((await request(scopes)).status).toBe(200);
+    expect((await request(scopes)).status).toBe(429);
+    expect(check).toHaveBeenCalledTimes(2);
+
+    const admissionRejected = await request(probe);
+    expect(admissionRejected.status).toBe(429);
+    expect(admissionRejected.headers.get("x-ratelimit-limit")).toBe("6");
+    expect(admission).toHaveBeenCalledTimes(7);
+    expect(new Set(admission.mock.calls.map(([{ bucketKey }]) => bucketKey)).size).toBe(1);
+    expect(resolveRequestContext).toHaveBeenCalledTimes(6);
+    expect(contextual).toHaveBeenCalledTimes(6);
+  });
+
+  test("validates availability query inputs before invoking the operation", async () => {
     const operations = operationRegistry();
     const instance = server({ operations });
     const path = "https://example.test/api/reserbase/v1/availability";
@@ -167,6 +215,20 @@ describe("versioned REST API", () => {
       incomplete.delete(field);
       const response = await instance.handle(new Request(`${path}?${incomplete}`));
       expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ code: "REQUEST_VALIDATION_FAILED" });
+    }
+    for (const [field, value] of [
+      ["serviceOfferingId", " "],
+      ["startLocalDate", "2030-08-32"],
+      ["endLocalDate", "2030-07-31"],
+      ["durationMinutes", "45.5"],
+      ["displayTimeZone", ""],
+      ["displayTimeZone", "Invalid/Timezone"],
+    ] as const) {
+      const invalid = new URLSearchParams(validQuery);
+      invalid.set(field, value);
+      const response = await instance.handle(new Request(`${path}?${invalid}`));
+      expect(response.status, field).toBe(400);
       expect(await response.json()).toMatchObject({ code: "REQUEST_VALIDATION_FAILED" });
     }
     expect(operations["availability.read"]).not.toHaveBeenCalled();

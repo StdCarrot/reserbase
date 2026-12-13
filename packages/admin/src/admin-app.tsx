@@ -174,6 +174,8 @@ export interface ExtensionAdminPageRegistration {
     apiBaseUrl: string;
     client: AdminPublicClient;
     session: AdminClientSession;
+    /** Supplied by AdminApp to check direct API requests and their results. */
+    verifySession?: () => boolean;
   }>) => ReactNode;
 }
 
@@ -660,7 +662,13 @@ function AdminAppContent(props: Omit<AdminAppProps, "csrfCookieName"> & Readonly
               translator={translator}
             />
           ) : ExtensionPage !== undefined ? (
-            <ExtensionPage key={currentContextGeneration} apiBaseUrl={props.apiBaseUrl} client={client} session={props.session} />
+            <ExtensionPage
+              key={currentContextGeneration}
+              apiBaseUrl={props.apiBaseUrl}
+              client={client}
+              session={props.session}
+              verifySession={verifySession}
+            />
           ) : null}
         </div>
       )}

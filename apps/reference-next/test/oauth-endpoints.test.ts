@@ -86,16 +86,25 @@ describe("reference OAuth endpoints", () => {
     const credentialProtectionKey = randomBytes(32);
     const organizationVersions = new Map([["oauth-organization-a", 4], ["oauth-organization-b", 7]]);
     const clientVersions = new Map([["oauth-resource-service", 9]]);
-    const permissionVersion = async ({ organizationId, principalId }: { organizationId?: string; principalId: string }) => (
-      organizationId === undefined ? clientVersions.get(principalId) ?? 0 : organizationVersions.get(organizationId) ?? 0
-    );
-    const { authAdapter, server } = createReferenceReserbase({
+    let unavailableOrganization: string | undefined;
+    let organizationAVersionReads = 0;
+    const permissionVersion = async ({ organizationId, principalId }: { organizationId?: string; principalId: string }) => {
+      if (organizationId === "oauth-organization-a") organizationAVersionReads += 1;
+      if (organizationId !== undefined && organizationId === unavailableOrganization) {
+        throw new Error("The permission version source is unavailable.");
+      }
+      return organizationId === undefined
+        ? clientVersions.get(principalId) ?? 0
+        : organizationVersions.get(organizationId) ?? 0;
+    };
+    const { authAdapter, authInteractionService, server } = createReferenceReserbase({
       checkReadiness: async () => ({ components: [] }),
       credentialProtectionKey,
       dataSource,
       identityConfiguration: resolveReferenceIdentityConfiguration({}),
       initializeDataSource: initializeReferenceDataSource,
       permissionVersion,
+      requestContext: { sessionCookieName: "__Host-reserbase_session" },
     });
     const { identity } = authAdapter;
     const principalId = "oauth-resource-principal";
@@ -229,6 +238,7 @@ describe("reference OAuth endpoints", () => {
 
     const restPath = "/api/reserbase/v1/organization";
     const davPath = "/reserbase/dav";
+    const anonymous = await server.handle(new Request(`${origin}${restPath}`));
     const a = await authorize("openid offline_access api:read calendar:read", {
       loginOrganizationId: "oauth-organization-a",
     });
@@ -262,22 +272,29 @@ describe("reference OAuth endpoints", () => {
     }));
     expect((await basicDav()).status).toBe(207);
 
-    const { secret } = await credentials.createApiCredential({
+    const { credential, secret } = await credentials.createApiCredential({
       label: "Versioned REST and calendar access",
       organizationId: "oauth-organization-a",
       principalId,
       scopes: ["api:read", "calendar:read"],
       subjectKind: "USER",
     });
-    async function exchange() {
-      const response = await server.handle(new Request(`${issuer}/exchange`, {
+    function requestExchange() {
+      return server.handle(new Request(`${issuer}/exchange`, {
         body: JSON.stringify({ apiCredential: secret, organizationId: "oauth-organization-a" }),
         headers: { "content-type": "application/json" },
         method: "POST",
       }));
+    }
+    async function exchange() {
+      const response = await requestExchange();
       expect(response.status).toBe(200);
       return (await response.json() as { access_token: string }).access_token;
     }
+    const refresh = (refreshToken: string) => requestTokens({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+    });
     const exchanged = await exchange();
     expect((await resource(restPath, exchanged)).status).toBe(200);
     expect((await resource(davPath, exchanged, "PROPFIND")).status).toBe(207);
@@ -286,7 +303,34 @@ describe("reference OAuth endpoints", () => {
     const sessionRequest = () => server.handle(new Request(`${origin}${restPath}`, {
       headers: { cookie: sessionCookie },
     }));
+    const apiCredentialRows = dataSource.getRepository("ReserbaseApiCredential");
+    const findApiCredential = () => apiCredentialRows.findOneByOrFail({ credentialId: credential.credentialId });
+    const beforeFailure = await findApiCredential();
     expect((await sessionRequest()).status).toBe(200);
+    unavailableOrganization = "oauth-organization-a";
+    expect((await sessionRequest()).status).toBe(anonymous.status);
+    await expect(authInteractionService.resolveInteractiveSession({
+      kind: "OAUTH_CONSENT", token: cookies.get("__Host-reserbase_session")!,
+    })).resolves.toBeUndefined();
+    for (const token of [a.access_token, exchanged]) {
+      expect((await resource(restPath, token)).status).toBe(anonymous.status);
+      expect((await resource(davPath, token, "PROPFIND")).status).toBe(401);
+    }
+    expect((await requestExchange()).status).toBe(401);
+    expect((await findApiCredential()).lastUsedAt).toEqual(beforeFailure.lastUsedAt);
+    expect((await basicDav()).status).toBe(207);
+    const failedRefresh = await refresh(a.refresh_token);
+    expect(failedRefresh.ok).toBe(false);
+    expect(await failedRefresh.json()).not.toHaveProperty("access_token");
+    unavailableOrganization = undefined;
+
+    for (const invalidVersion of [-1, 2_147_483_648]) {
+      organizationVersions.set("oauth-organization-a", invalidVersion);
+      const invalidVersionRefresh = await refresh(a.refresh_token);
+      expect(invalidVersionRefresh.ok).toBe(false);
+      expect(await invalidVersionRefresh.json()).not.toHaveProperty("access_token");
+    }
+
     organizationVersions.set("oauth-organization-a", 5);
     expect((await sessionRequest()).ok).toBe(false);
     for (const staleToken of [a.access_token, exchanged]) {
@@ -305,12 +349,10 @@ describe("reference OAuth endpoints", () => {
     expect(await organizationB.text()).toContain("oauth-organization-b");
     expect((await resource(davPath, b.access_token, "PROPFIND")).status).toBe(401);
 
-    const refresh = (refreshToken: string) => requestTokens({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-    });
+    const readsBeforeRefresh = organizationAVersionReads;
     const firstRefresh = await refresh(a.refresh_token);
     expect(firstRefresh.status).toBe(200);
+    expect(organizationAVersionReads).toBe(readsBeforeRefresh + 1);
     const rotated = await firstRefresh.json() as typeof a;
     expect(rotated.refresh_token).toEqual(expect.any(String));
     expect(rotated.refresh_token).not.toBe(a.refresh_token);
@@ -328,19 +370,51 @@ describe("reference OAuth endpoints", () => {
       { state: "INACTIVE" },
     );
     const inactive = await resource(restPath, next.access_token);
-    const anonymous = await referenceServerReserbase.handle(new Request(`${origin}${restPath}`));
     expect(inactive.status).toBe(anonymous.status);
     expect(inactive.ok).toBe(false);
     expect((await resource(davPath, next.access_token, "PROPFIND")).status).toBe(401);
     expect((await basicDav()).status).toBe(401);
+    expect((await requestExchange()).status).toBe(401);
+    expect((await resource(restPath, exchangedAgain)).status).toBe(anonymous.status);
+    expect((await resource(davPath, exchangedAgain, "PROPFIND")).status).toBe(401);
     const removed = await refresh(next.refresh_token);
     expect(removed.status).toBe(400);
     expect(await removed.json()).toMatchObject({ error: "invalid_grant" });
     expect((await resource(restPath, b.access_token)).status).toBe(200);
 
+    await dataSource.getRepository("ReserbaseMembership").update(
+      { membershipId: "oauth-membership-a" },
+      { state: "ACTIVE" },
+    );
+    expect((await resource(restPath, next.access_token)).status).toBe(200);
+    const replay = await refresh(a.refresh_token);
+    expect(replay.status).toBe(400);
+    expect(await replay.json()).toMatchObject({ error: "invalid_grant" });
+    expect((await resource(restPath, next.access_token)).status).toBe(anonymous.status);
+    expect((await resource(restPath, b.access_token)).status).toBe(200);
+
     const reused = await authorize("openid api:read", { silent: true });
     expect(await (await resource(restPath, reused.access_token)).text())
       .toContain("oauth-organization-b");
+
+    const proof = cookies.get("__Host-reserbase_session")!;
+    cookies.delete("__Host-reserbase_session");
+    cookies.set("reserbase_session", proof);
+    const silentLegacyAuthorization = new URL(`${issuer}/auth`);
+    silentLegacyAuthorization.search = new URLSearchParams({
+      client_id: "reserbase-reference-public",
+      code_challenge: createHash("sha256").update(randomBytes(32)).digest("base64url"),
+      code_challenge_method: "S256",
+      prompt: "none",
+      redirect_uri: callback,
+      resource: `${origin}/api/reserbase/v1`,
+      response_type: "code",
+      scope: "openid api:read",
+    }).toString();
+    expect(redirect(await browserRequest(silentLegacyAuthorization.href)).searchParams.get("error"))
+      .toBe("login_required");
+    cookies.delete("reserbase_session");
+    cookies.set("__Host-reserbase_session", proof);
 
     const userinfo = await authorize("openid", { resourceAudience: false });
     expect(userinfo.access_token.split(".")).toHaveLength(1);

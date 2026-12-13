@@ -966,7 +966,7 @@ const paymentManagement = alternative(
 );
 const paymentCreateOrManage = authorization(alternative(
   "reserbase.payment.create",
-  { kind: "ORGANIZATION", roles: ALL_ORGANIZATION_ROLES },
+  { kind: "OWNERSHIP", relation: "BOOKING_CREATOR_OR_PARTICIPANT" },
 ), paymentManagement);
 const paymentManage = authorization(paymentManagement);
 const refundManage = authorization(alternative(

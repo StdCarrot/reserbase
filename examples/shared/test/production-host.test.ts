@@ -120,7 +120,7 @@ describe("shared production example host", () => {
     const principalId = "external-principal";
     const organizationId = "external-organization";
     const credentialProtectionKey = randomBytes(32);
-    let version = 3;
+    let version: number | undefined = 3;
     const host = createExampleProductionHost({
       scenario: "meeting-room",
       env: {
@@ -129,7 +129,10 @@ describe("shared production example host", () => {
         RESERBASE_MFA_REQUIRED_ORGANIZATIONS: organizationId,
       },
       externalProviders: [{ id: providerId, label: "Fixture provider", href: "/auth/external/start" }],
-      permissionVersion: async () => version,
+      permissionVersion: async () => {
+        if (version === undefined) throw new Error("The permission version source is unavailable.");
+        return version;
+      },
     });
     try {
       await host.migrateDataSource();
@@ -159,17 +162,19 @@ describe("shared production example host", () => {
       const redirectUri = `${origin}/auth/external/callback`;
       const start = () => host.externalSignIn.begin({ providerId, redirectUri });
       const { state, nonce } = await start();
-      const complete = (returnedNonce: string, expectedProviderId = providerId) => host.externalSignIn.complete({
+      const complete = (returnedNonce: string, expected: { providerId?: string; redirectUri?: string; issuer?: string } = {}) => host.externalSignIn.complete({
         async authorize(linked) {
           expect(linked.principalId).toBe(principalId);
           return { organizationId };
         },
-        providerId: expectedProviderId,
-        redirectUri,
+        providerId: expected.providerId ?? providerId,
+        redirectUri: expected.redirectUri ?? redirectUri,
         state,
-        verifier: async () => ({ issuer, subject, nonce: returnedNonce }),
+        verifier: async () => ({ issuer: expected.issuer ?? issuer, subject, nonce: returnedNonce }),
       });
-      await expect(complete(nonce, "different-provider")).rejects.toThrow("External identity transaction is invalid.");
+      await expect(complete(nonce, { providerId: "different-provider" })).rejects.toThrow("External identity transaction is invalid.");
+      await expect(complete(nonce, { redirectUri: `${redirectUri}/different` })).rejects.toThrow("External identity transaction is invalid.");
+      await expect(complete(nonce, { issuer: "https://other-identity.example.test" })).rejects.toThrow("External identity is not linked.");
       await expect(complete("wrong-nonce")).rejects.toThrow("External identity transaction is invalid.");
       const session = await complete(nonce);
       await expect(complete(nonce)).rejects.toThrow("External identity transaction is invalid.");
@@ -179,7 +184,7 @@ describe("shared production example host", () => {
       const authenticated = await requestOrganization();
       expect(authenticated.status).toBe(200);
       expect(await authenticated.json()).toMatchObject({ organizationId });
-      version += 1;
+      version = 4;
       expect((await requestOrganization()).ok).toBe(false);
 
       const completeNew = async (authorize: Parameters<typeof host.externalSignIn.complete>[0]["authorize"]) => {
@@ -195,11 +200,19 @@ describe("shared production example host", () => {
       await expect(completeNew(async () => undefined)).rejects.toThrow("The external identity cannot sign in.");
       await expect(completeNew(async () => ({ organizationId: "another-organization" })))
         .rejects.toThrow("The external identity has no active membership in this organization.");
+      const sessions = host.dataSource.getRepository("ReserbaseAuthSession");
+      const sessionCount = await sessions.countBy({ principalId });
+      version = undefined;
+      await expect(completeNew(async () => ({ organizationId })))
+        .rejects.toThrow("The permission version source is unavailable.");
+      expect(await sessions.countBy({ principalId })).toBe(sessionCount);
+      version = 3;
       await host.dataSource.getRepository("ReserbaseMembership").update({
         membershipId: "external-membership",
       }, { roles: ["ORG_ADMIN"] });
       await expect(completeNew(async () => ({ organizationId })))
         .rejects.toThrow("The account requires local multi-factor authentication.");
+      expect((await requestOrganization()).ok).toBe(false);
 
       await externalIdentities.revoke(link.externalIdentityId);
       await expect(completeNew(async () => ({ organizationId }))).rejects.toThrow("External identity is not linked.");

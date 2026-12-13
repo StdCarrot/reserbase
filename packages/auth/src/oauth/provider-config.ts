@@ -6,8 +6,10 @@ import {
   type ClientMetadata,
   type Configuration,
   type JWKS,
+  type KoaContextWithOIDC,
 } from "oidc-provider";
 
+import { requirePermissionVersion } from "../sessions/session-service.js";
 import {
   createAccountFinder,
   type OAuthAccountClaimsResolver,
@@ -151,6 +153,7 @@ export function createOAuthProviderConfiguration(
   }
   const lifecycle = input.grantLifecycle;
   const permissionVersion = input.permissionVersion ?? (async () => 0);
+  const refreshPermissionVersions = new WeakMap<KoaContextWithOIDC, number>();
   async function requireActiveGrant(
     grantId: string | undefined,
     accountId: string,
@@ -271,7 +274,7 @@ export function createOAuthProviderConfiguration(
     }),
     formats: {
       customizers: {
-        async jwt(_context, token, jwt) {
+        async jwt(context, token, jwt) {
           const candidate = token as unknown as {
             accountId?: string;
             clientId?: string;
@@ -286,15 +289,18 @@ export function createOAuthProviderConfiguration(
               token.accountId,
               typeof clientId === "string" ? clientId : undefined,
             );
-            jwt.payload.permission_version = await lifecycle.permissionVersion(binding);
+            jwt.payload.permission_version = refreshPermissionVersions.get(context)
+              ?? requirePermissionVersion(await lifecycle.permissionVersion(binding));
             jwt.payload.active_organization = binding.organizationId;
             jwt.payload.credential_type = "oauth_grant";
             jwt.payload.oauth_grant_id = token.grantId;
           } else {
             const principalId = jwt.payload.sub;
-            jwt.payload.permission_version = typeof principalId === "string"
-              ? await permissionVersion({ principalId })
-              : 0;
+            if (typeof principalId !== "string") {
+              throw new TypeError("OAuth token subject is unavailable.");
+            }
+            jwt.payload.permission_version = refreshPermissionVersions.get(context)
+              ?? requirePermissionVersion(await permissionVersion({ principalId }));
           }
           return jwt;
         },
@@ -314,14 +320,21 @@ export function createOAuthProviderConfiguration(
     jwks: input.jwks,
     pkce: { required: requirePkceForPublicClient },
     responseTypes: ["code"],
-    rotateRefreshToken: lifecycle === undefined ? true : async (context) => {
-      const token = context.oidc.entities.RefreshToken;
-      if (token?.resource !== undefined) {
-        // Check the grant before consuming a refresh token or writing its replacement.
-        await requireActiveGrant(token.grantId, token.accountId, context.oidc.client?.clientId);
-      }
-      return true;
-    },
+    rotateRefreshToken: lifecycle === undefined && input.permissionVersion === undefined
+      ? true
+      : async (context) => {
+          const token = context.oidc.entities.RefreshToken;
+          if (token?.resource !== undefined) {
+            // Resolve authority and its version before consuming the refresh token.
+            const version = lifecycle === undefined
+              ? await permissionVersion({ principalId: token.accountId })
+              : await lifecycle.permissionVersion(await requireActiveGrant(
+                token.grantId, token.accountId, context.oidc.client?.clientId,
+              ));
+            refreshPermissionVersions.set(context, requirePermissionVersion(version));
+          }
+          return true;
+        },
     scopes: [...allScopes],
     ttl: {
       AccessToken: 15 * 60,
