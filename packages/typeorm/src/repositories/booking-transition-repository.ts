@@ -57,6 +57,7 @@ import { serviceOfferingEntityName } from "../entities/service-offering.js";
 import { waitlistEntryEntityName } from "../entities/waitlist-entry.js";
 import { readDatabaseTime } from "./database-time.js";
 import { exactIdentityComparison } from "./exact-identity.js";
+import { FixedHoldReclamationRace } from "./inventory-retry.js";
 import { activeMemberships, coversLinkedScopes } from "./live-operation-authority.js";
 import { lockMysqlInventoryGuards } from "./mysql-inventory-guards.js";
 import { tenantRecordNotFound } from "./repository-errors.js";
@@ -79,6 +80,8 @@ export type BookingTransitionApplyOptions = Readonly<{
     | "RESCHEDULE";
   preserveResourceTargets?: boolean;
   replacementAllocations?: readonly InventoryAllocationInput[];
+  /** Enable when the caller reclaims fixed holds and can restart the complete transaction. */
+  retryFixedHoldReclamation?: boolean;
 }>;
 
 export type BookingHistoricalReplacementInput = Readonly<{
@@ -609,6 +612,7 @@ async function adjustOccurrence(
   manager: EntityManager,
   previous: Booking | null,
   next: Booking,
+  retryFixedHoldReclamation: boolean,
 ) {
   if (next.occurrenceId === null) {
     return;
@@ -643,8 +647,34 @@ async function adjustOccurrence(
     query.andWhere("reserved_quantity >= :release", { release: -delta });
   }
   if ((await query.execute()).affected !== 1) {
+    if (retryFixedHoldReclamation && previous === null && delta > 0
+      && await expiredHoldsCanCoverShortage(manager, occurrence, delta)) {
+      throw new FixedHoldReclamationRace();
+    }
     throw inventoryCapacityConflict();
   }
+}
+
+async function expiredHoldsCanCoverShortage(manager: EntityManager, occurrence: OccurrenceRecord, quantity: number) {
+  const { organizationId, occurrenceId, state, capacity, reservedQuantity } = occurrence;
+  if (state !== "PUBLISHED" || capacity === null || reservedQuantity === null || quantity > capacity) {
+    return false;
+  }
+  const shortage = quantity - (capacity - reservedQuantity);
+  if (shortage <= 0) return false;
+
+  // The occurrence is already locked. Read committed bookings without taking
+  // locks so the retried transaction can reclaim them in booking-first order.
+  const now = await readDatabaseTime(manager, { wallClock: true });
+  const matchingHolds = await manager.getRepository<BookingRecord>(bookingEntityName)
+    .createQueryBuilder("booking")
+    .select("SUM(booking.partySize)", "quantity")
+    .where(exactIdentityComparison(manager.connection, "booking.organizationId", ":organizationId"), { organizationId })
+    .andWhere(exactIdentityComparison(manager.connection, "booking.occurrenceId", ":occurrenceId"), { occurrenceId })
+    .andWhere("booking.status = :status AND booking.holdExpiresAt <= :now", { status: "HOLD", now })
+    .having("SUM(booking.partySize) BETWEEN :shortage AND :reservedQuantity", { shortage, reservedQuantity })
+    .getRawOne();
+  return matchingHolds !== undefined;
 }
 
 function sameAllocationSet(
@@ -1287,7 +1317,7 @@ export function createTypeOrmBookingTransitionRepository(
       if (occurrenceTransfer && current !== null) {
         await adjustReplacementOccurrences(activeManager, [{ current, replacement: persistedNext }], databaseTime);
       } else {
-        await adjustOccurrence(activeManager, current, persistedNext);
+        await adjustOccurrence(activeManager, current, persistedNext, options.retryFixedHoldReclamation === true);
       }
 
       if (creating) {

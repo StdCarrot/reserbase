@@ -1,4 +1,4 @@
-import { inventoryContention } from "@reserbase/core";
+import { inventoryCapacityConflict, inventoryContention } from "@reserbase/core";
 
 import { observeInventoryRetry } from "../diagnostics.js";
 
@@ -6,6 +6,12 @@ export interface InventoryRetryOptions {
   readonly baseDelayMilliseconds?: number;
   readonly delay?: (milliseconds: number) => Promise<void>;
   readonly random?: () => number;
+}
+
+export class FixedHoldReclamationRace extends Error {
+  constructor() {
+    super("Expired fixed holds can cover the occurrence capacity shortage.");
+  }
 }
 
 function errorProperties(error: unknown) {
@@ -55,11 +61,17 @@ export async function retryInventoryTransaction<T>(
   const delay = options.delay ?? defaultDelay;
   const random = options.random ?? Math.random;
   let lastTransientFailure: unknown;
+  let retriedFixedHoldReclamation = false;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       return await operation();
     } catch (error) {
-      if (!isTransientInventoryError(error)) {
+      if (error instanceof FixedHoldReclamationRace) {
+        if (retriedFixedHoldReclamation || attempt === 3) {
+          throw inventoryCapacityConflict();
+        }
+        retriedFixedHoldReclamation = true;
+      } else if (!isTransientInventoryError(error)) {
         throw error;
       }
       lastTransientFailure = error;

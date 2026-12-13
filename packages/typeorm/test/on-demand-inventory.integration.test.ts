@@ -39,6 +39,7 @@ import {
   type TypeOrmMetric,
 } from "../src/index.js";
 import { namespaceTableName } from "../src/namespace.js";
+import { FixedHoldReclamationRace } from "../src/repositories/inventory-retry.js";
 
 const openDataSources = new Set<DataSource>();
 
@@ -1649,5 +1650,16 @@ describe("TypeORM on-demand inventory", () => {
       random: () => 0,
     })).rejects.toBe(capacityConflict);
     expect(attempts).toBe(1);
+
+    attempts = 0;
+    await expect(retryInventoryTransaction(async () => {
+      attempts += 1;
+      throw new FixedHoldReclamationRace();
+    }, {
+      baseDelayMilliseconds: 0,
+      delay: async () => undefined,
+      random: () => 0,
+    })).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
+    expect(attempts).toBe(2);
   });
 });

@@ -934,7 +934,7 @@ export function createBookingService(config: Readonly<{
           const booking = await repository.apply(context, startBooking({
             ...prepared,
             externalIdentifiers: extension?.externalIdentifiers ?? prepared.externalIdentifiers,
-          }), { deriveResourceTimeZones: true });
+          }), { deriveResourceTimeZones: true, retryFixedHoldReclamation: true });
           await extension?.persist(booking.bookingId);
           return booking;
         },
@@ -1415,7 +1415,9 @@ export function createBookingService(config: Readonly<{
           );
           const created = await repository.apply(context, extension === undefined
             ? transition
-            : startBooking({ ...input, externalIdentifiers: extension.externalIdentifiers }));
+            : startBooking({ ...input, externalIdentifiers: extension.externalIdentifiers }), {
+            retryFixedHoldReclamation: true,
+          });
           await extension?.persist(created.bookingId);
           return created;
         },

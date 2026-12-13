@@ -142,6 +142,8 @@ Generate an idempotency key when the customer confirms an intent. Save the key w
 
 On-demand availability shows candidate starts for one party using current resource capacity. Existing on-demand offerings without configured resource requirements still use their offering schedule. Fixed-occurrence availability uses published occurrences with capacity for one party. Occurrence quantity governs capacity when no resource requirements apply. Date filters use each occurrence’s stored timezone. Availability reads are advisory, and booking writes check the requested party size and current inventory inside the transaction.
 
+If expired holds can cover a fixed occurrence's capacity shortage during booking creation, the server can retry the transaction once. An `INVENTORY_CAPACITY_CONFLICT` rolls back the creation and its idempotency claim. If capacity changes, you can submit the same input and key again.
+
 For catalog administration, extensions, or additional public operations, use the full server composition. [Build a Reservation Product](./building-a-reservation-product.md#compose-public-operations).
 
 ### Confirming a hold
