@@ -112,6 +112,37 @@ describe("shared production example host", () => {
     }
   });
 
+  test("keeps external sign-in disabled without configured providers", async () => {
+    const origin = "http://127.0.0.1:3101";
+    const providerId = "fixture-provider";
+    const redirectUri = `${origin}/auth/external/callback`;
+    const dataSource = new DataSource({ type: "better-sqlite3", database: ":memory:" });
+    const initializeDataSource = vi.fn(async () => dataSource.initialize());
+    const host = createReferenceReserbase({
+      checkReadiness: async () => ({ components: [] }),
+      credentialProtectionKey: randomBytes(32),
+      dataSource,
+      identityConfiguration: resolveReferenceIdentityConfiguration({ RESERBASE_PUBLIC_ORIGIN: origin }),
+      initializeDataSource,
+    });
+    const verifier = vi.fn(async () => ({ issuer: "https://identity.example.test", subject: "subject", nonce: "nonce" }));
+    try {
+      await expect(host.externalSignIn.begin({ providerId, redirectUri }))
+        .rejects.toThrow("External identity transaction is invalid.");
+      await expect(host.externalSignIn.complete({
+        authorize: async () => ({}),
+        providerId,
+        redirectUri,
+        state: randomBytes(32).toString("base64url"),
+        verifier,
+      })).rejects.toThrow("External identity transaction is invalid.");
+      expect(initializeDataSource).not.toHaveBeenCalled();
+      expect(verifier).not.toHaveBeenCalled();
+    } finally {
+      if (dataSource.isInitialized) await dataSource.destroy();
+    }
+  });
+
   test("accepts a linked external identity through the host verification boundary", async () => {
     const origin = "http://127.0.0.1:3101";
     const providerId = "fixture-provider";
@@ -160,6 +191,10 @@ describe("shared production example host", () => {
       expect(await signIn.text()).toContain('href="/auth/external/start">Fixture provider</a>');
 
       const redirectUri = `${origin}/auth/external/callback`;
+      const transactions = host.dataSource.getRepository("ReserbaseExternalIdentityTransaction");
+      await expect(host.externalSignIn.begin({ providerId: "different-provider", redirectUri }))
+        .rejects.toThrow("External identity transaction is invalid.");
+      expect(await transactions.count()).toBe(0);
       const start = () => host.externalSignIn.begin({ providerId, redirectUri });
       const { state, nonce } = await start();
       const complete = (returnedNonce: string, expected: { providerId?: string; redirectUri?: string; issuer?: string } = {}) => host.externalSignIn.complete({
@@ -176,6 +211,7 @@ describe("shared production example host", () => {
       await expect(complete(nonce, { redirectUri: `${redirectUri}/different` })).rejects.toThrow("External identity transaction is invalid.");
       await expect(complete(nonce, { issuer: "https://other-identity.example.test" })).rejects.toThrow("External identity is not linked.");
       await expect(complete("wrong-nonce")).rejects.toThrow("External identity transaction is invalid.");
+      expect(await transactions.find()).toEqual([expect.objectContaining({ consumedAt: null })]);
       const session = await complete(nonce);
       await expect(complete(nonce)).rejects.toThrow("External identity transaction is invalid.");
       const requestOrganization = () => host.next.GET(new Request(`${origin}/api/reserbase/v1/organization`, {
@@ -382,10 +418,12 @@ describe("shared production example host", () => {
         headers: { "x-example-role": "admin", "x-organization-id": organizationId },
       }));
       expect(injectedRole.status).not.toBe(200);
-      const oldCookie = await host.next.GET(new Request(authorizationPath, {
-        headers: { cookie: `reserbase_session=${session.token}` },
-      }));
-      expect(oldCookie.status).not.toBe(200);
+      for (const legacyName of ["reserbase_session", "reserbase_session "]) {
+        const oldCookie = await host.next.GET(new Request(authorizationPath, {
+          headers: { cookie: `${legacyName}=${session.token}` },
+        }));
+        expect(oldCookie.status).not.toBe(200);
+      }
       const missingCsrf = await host.next.POST(new Request(origin + "/api/reserbase/v1/bookings", {
         method: "POST",
         headers: { cookie, "content-type": "application/json" },

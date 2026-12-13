@@ -160,6 +160,14 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     "/api/reserbase/health/migrations",
     `${apiPath}/migrations`,
   ]);
+  const legacyHealthPath = "/api/reserbase/health";
+  const contextRead = config.restContextPolicy?.read;
+  if (contextRead !== undefined) {
+    const path = `${apiPath}${contextRead.path}`;
+    if (livenessPaths.has(path) || readinessPaths.has(path) || migrationPaths.has(path) || path === legacyHealthPath) {
+      throw new TypeError("The REST context read path collides with an operational probe.");
+    }
+  }
   const decorate = config.decorateResponse ?? ((response: Response) => response);
   const initializeDataSource = async () => {
     if (
@@ -362,7 +370,7 @@ export function createReserbaseServer<TDataSource extends ReserbaseDataSource>(
     }
     const isReadiness = readinessPaths.has(pathname);
     const isMigrationDiagnostics = migrationPaths.has(pathname);
-    const isHealthRequest = pathname === "/api/reserbase/health";
+    const isHealthRequest = pathname === legacyHealthPath;
     if ((isReadiness || isMigrationDiagnostics || isHealthRequest)
       && !config.authorizeOperationalProbe(request)) {
       return decorate(new Response(null, { status: 404, headers: PROBE_HEADERS }));

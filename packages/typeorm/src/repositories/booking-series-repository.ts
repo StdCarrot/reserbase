@@ -14,6 +14,7 @@ import {
   type BookingSeriesForwardSplitPersistenceInput,
   type BookingSeriesOccurrenceOverridePersistenceInput,
   type BookingSeriesPersistenceResult,
+  type BookingSeriesReplacementInput,
   type BookingSeriesRepository,
   type BookingSeriesWholeEditPersistenceInput,
   type Booking,
@@ -61,6 +62,7 @@ import {
   createTypeOrmBookingTransitionRepository,
 } from "./booking-transition-repository.js";
 import { readDatabaseTime } from "./database-time.js";
+import { exactIdentityComparison } from "./exact-identity.js";
 import { lockMysqlInventoryGuards } from "./mysql-inventory-guards.js";
 import {
   lockAndCheckAllocationCapacity,
@@ -75,7 +77,26 @@ import {
   runInventoryInTransaction,
 } from "./transaction.js";
 
-export interface TypeOrmBookingSeriesRepository extends BookingSeriesRepository {}
+type TypeOrmOccurrenceOverrideInput = Omit<BookingSeriesOccurrenceOverridePersistenceInput, "replacement"> & {
+  readonly replacement: BookingSeriesReplacementInput | null
+    | ((booking: Booking) => Promise<BookingSeriesReplacementInput>);
+};
+
+type TypeOrmWholeEditInput = Omit<BookingSeriesWholeEditPersistenceInput, "replacements"> & {
+  readonly replacements: readonly BookingSeriesReplacementInput[]
+    | ((bookings: readonly Booking[]) => Promise<readonly BookingSeriesReplacementInput[]>);
+};
+
+export interface TypeOrmBookingSeriesRepository extends BookingSeriesRepository {
+  recordOccurrenceOverride(
+    context: TrustedOrganizationContext,
+    input: TypeOrmOccurrenceOverrideInput,
+  ): Promise<BookingSeriesPersistenceResult>;
+  editWhole(
+    context: TrustedOrganizationContext,
+    input: TypeOrmWholeEditInput,
+  ): Promise<BookingSeriesPersistenceResult>;
+}
 
 export type TypeOrmBookingSeriesRepositoryOptions = Readonly<{
   deriveResourceTimeZones?: boolean;
@@ -628,7 +649,10 @@ async function lockSeries(
   const bookingSeriesId = requireIdentifier(bookingSeriesIdValue);
   const query = manager.getRepository(bookingSeriesEntityName)
     .createQueryBuilder("series")
-    .where({ organizationId: identity.organizationId, bookingSeriesId });
+    .where(exactIdentityComparison(manager.connection, "series.organizationId", ":organizationId"), {
+      organizationId: identity.organizationId,
+    })
+    .andWhere(exactIdentityComparison(manager.connection, "series.bookingSeriesId", ":bookingSeriesId"), { bookingSeriesId });
   if (locksRows(manager)) {
     query.setLock("pessimistic_write");
   }
@@ -699,15 +723,23 @@ async function memberRows(
   manager: EntityManager,
   organizationId: string,
   bookingSeriesId: string,
+  includeHistory = false,
 ) {
-  return manager.getRepository(bookingEntityName).find({
-    where: {
-      organizationId,
-      bookingSeriesId,
-      status: In(["HOLD", "PENDING", "CONFIRMED"]),
-    },
-    order: { recurrenceId: "ASC", bookingId: "ASC" },
-  }) as Promise<BookingRecord[]>;
+  const query = manager.getRepository<BookingRecord>(bookingEntityName).createQueryBuilder("booking")
+    .where(exactIdentityComparison(manager.connection, "booking.organizationId", ":organizationId"), { organizationId })
+    .andWhere(exactIdentityComparison(manager.connection, "booking.bookingSeriesId", ":bookingSeriesId"), { bookingSeriesId })
+    .orderBy("booking.recurrenceId", "ASC").addOrderBy("booking.bookingId", "ASC");
+  if (!includeHistory) {
+    query.andWhere("booking.status IN (:...active)", { active: ["HOLD", "PENDING", "CONFIRMED"] });
+  }
+  return query.getMany();
+}
+
+function seriesOverrides(manager: EntityManager, organizationId: string, bookingSeriesId: string) {
+  return manager.getRepository<BookingOccurrenceOverrideRecord>(bookingOccurrenceOverrideEntityName)
+    .createQueryBuilder("override")
+    .where(exactIdentityComparison(manager.connection, "override.organizationId", ":organizationId"), { organizationId })
+    .andWhere(exactIdentityComparison(manager.connection, "override.bookingSeriesId", ":bookingSeriesId"), { bookingSeriesId });
 }
 
 function requireSelectedMember(
@@ -883,7 +915,6 @@ export function createTypeOrmBookingSeriesRepository(
         identity.organizationId,
         series.timeZone,
         plannedAllocationSet.allocations,
-        databaseTime,
         [],
         completeGuardSet(
           identity.organizationId,
@@ -937,25 +968,26 @@ export function createTypeOrmBookingSeriesRepository(
         throw tenantRecordNotFound();
       }
       const changedInstant = requireUtcInstant(input.changedInstant);
+      const replacement = typeof input.replacement === "function"
+        ? await input.replacement(current)
+        : input.replacement;
       await requireSeriesEditAuthority(
         transitions,
         context,
         identity,
         record,
         [current],
-        input.replacement === null
-          ? []
-          : replacementResourceIds([input.replacement]),
+        replacement === null ? [] : replacementResourceIds([replacement]),
       );
       let persistedReplacement: Booking | null = null;
-      if (input.replacement !== null) {
+      if (replacement !== null) {
         const [extension] = await options.prepareReplacements?.([current]) ?? [];
         [persistedReplacement] = await transitions.replaceHistory(
           context,
           [{
             changedInstant,
             currentBookingId: current.bookingId,
-            replacement: input.replacement,
+            replacement,
             externalIdentifiers: extension?.externalIdentifiers,
           }],
           { deriveResourceTimeZones: options.deriveResourceTimeZones },
@@ -977,11 +1009,13 @@ export function createTypeOrmBookingSeriesRepository(
       const overrideRepository = activeManager.getRepository(
         bookingOccurrenceOverrideEntityName,
       );
-      await overrideRepository.delete({
-        organizationId: identity.organizationId,
-        bookingSeriesId: record.bookingSeriesId,
-        recurrenceId: selected.recurrenceId,
-      });
+      const priorOverride = await seriesOverrides(activeManager, identity.organizationId, record.bookingSeriesId)
+        .andWhere(exactIdentityComparison(activeManager.connection, "override.recurrenceId", ":recurrenceId"), {
+          recurrenceId: selected.recurrenceId,
+        }).getOne();
+      if (priorOverride !== null) {
+        await overrideRepository.delete({ organizationId: identity.organizationId, overrideId: priorOverride.overrideId });
+      }
       await overrideRepository.insert(overrideRecord(
         identity.organizationId,
         record.bookingSeriesId,
@@ -1043,16 +1077,8 @@ export function createTypeOrmBookingSeriesRepository(
       const overrideRepository = activeManager.getRepository(
         bookingOccurrenceOverrideEntityName,
       );
-      const storedOverrides = await overrideRepository.findBy({
-        organizationId: identity.organizationId,
-        bookingSeriesId: record.bookingSeriesId,
-      }) as BookingOccurrenceOverrideRecord[];
-      const historicalRows = await activeManager.getRepository(
-        bookingEntityName,
-      ).findBy({
-        organizationId: identity.organizationId,
-        bookingSeriesId: record.bookingSeriesId,
-      }) as BookingRecord[];
+      const storedOverrides = await seriesOverrides(activeManager, identity.organizationId, record.bookingSeriesId).getMany();
+      const historicalRows = await memberRows(activeManager, identity.organizationId, record.bookingSeriesId, true);
       const metadata = splitSeriesMetadata(
         record,
         selected.recurrenceId,
@@ -1150,28 +1176,28 @@ export function createTypeOrmBookingSeriesRepository(
         identity.organizationId,
         record.bookingSeriesId,
       );
-      if (
-        !Array.isArray(input.replacements)
-        || input.replacements.length !== rows.length
-      ) {
-        throw new TypeError(
-          "Whole-series edits require one replacement per active recurrence.",
-        );
-      }
       const changedInstant = requireUtcInstant(input.changedInstant);
       const transitions = createTypeOrmBookingTransitionRepository(
         dataSource,
         activeManager,
       );
       const currentBookings = [];
-      for (const [index, row] of rows.entries()) {
+      for (const row of rows) {
         const current = await transitions.findById(context, row.bookingId, {
           deferInventoryLocks: true,
         });
-        const replacement = input.replacements[index];
-        if (current === null || replacement === undefined) {
+        if (current === null) {
           throw tenantRecordNotFound();
         }
+        currentBookings.push(current);
+      }
+      const replacements = typeof input.replacements === "function"
+        ? await input.replacements(currentBookings)
+        : input.replacements;
+      if (!Array.isArray(replacements) || replacements.length !== rows.length) {
+        throw new TypeError("Whole-series edits require one replacement per active recurrence.");
+      }
+      for (const replacement of replacements) {
         const replacementDuration = (
           new Date(replacement.endInstant).getTime()
           - new Date(replacement.startInstant).getTime()
@@ -1181,19 +1207,10 @@ export function createTypeOrmBookingSeriesRepository(
             "Whole-series replacement duration must match the series duration.",
           );
         }
-        currentBookings.push(current);
       }
       let authorityBookings = currentBookings;
       if (authorityBookings.length === 0) {
-        const historicalRows = await activeManager.getRepository(
-          bookingEntityName,
-        ).find({
-          where: {
-            organizationId: identity.organizationId,
-            bookingSeriesId: record.bookingSeriesId,
-          },
-          order: { recurrenceId: "ASC", bookingId: "ASC" },
-        }) as BookingRecord[];
+        const historicalRows = await memberRows(activeManager, identity.organizationId, record.bookingSeriesId, true);
         const historicalBookings = [];
         for (const row of historicalRows) {
           const historical = await transitions.findById(
@@ -1213,7 +1230,7 @@ export function createTypeOrmBookingSeriesRepository(
         identity,
         record,
         authorityBookings,
-        replacementResourceIds(input.replacements),
+        replacementResourceIds(replacements),
       );
       const extensions = currentBookings.length === 0
         ? undefined
@@ -1225,12 +1242,12 @@ export function createTypeOrmBookingSeriesRepository(
             currentBookings.map((current, index) => ({
               changedInstant,
               currentBookingId: current.bookingId,
-              replacement: input.replacements[index]!,
+              replacement: replacements[index]!,
               externalIdentifiers: extensions?.[index]?.externalIdentifiers,
             })),
             { deriveResourceTimeZones: options.deriveResourceTimeZones },
           );
-      for (const [index, replacement] of input.replacements.entries()) {
+      for (const [index, replacement] of replacements.entries()) {
         await extensions?.[index]?.persist(replacement.bookingId);
       }
       await options.recordInventoryChange?.(currentBookings, persisted);

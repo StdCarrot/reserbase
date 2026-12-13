@@ -26,6 +26,12 @@ import {
 
 const openDataSources = new Set<DataSource>();
 
+function transportFailure() {
+  return new TypeError("fetch failed", {
+    cause: Object.assign(new Error("connection reset"), { code: "ECONNRESET" }),
+  });
+}
+
 function createTestPaymentProvider(config: Readonly<{
   scenarios?: Readonly<Record<string, "CAPTURED" | "DECLINED" | "PENDING" | "TIMEOUT_AFTER_CAPTURE">>;
 }> = {}): core.PaymentProvider {
@@ -479,7 +485,7 @@ describe("payment saga", () => {
       .resolves.toBe(0);
   });
 
-  test("reconciles an uncertain provider capture after hold expiry without a second create call", async () => {
+  test.each(["provider timeout", "transport failure"] as const)("reconciles capture after hold expiry and a %s without a second create call", async (failure) => {
     const { context, dataSource } = await fixture({ hold: true });
     const bookingId = "booking-payment-saga";
     const service = createPaymentSagaService({ dataSource });
@@ -487,11 +493,21 @@ describe("payment saga", () => {
     const { paymentIntentId } = receipt.payload as { paymentIntentId: string };
     const reference = createTestPaymentProvider({ scenarios: { [paymentIntentId]: "TIMEOUT_AFTER_CAPTURE" } });
     let providerCreates = 0;
+    const reconciliations: core.PaymentProviderReconcileInput[] = [];
     const provider: core.PaymentProvider = {
       ...reference,
       async createIntent(input, options) {
         providerCreates += 1;
-        return reference.createIntent(input, options);
+        try {
+          return await reference.createIntent(input, options);
+        } catch (error) {
+          if (failure === "transport failure") throw transportFailure();
+          throw error;
+        }
+      },
+      reconcilePayment(input, options) {
+        reconciliations.push(input);
+        return reference.reconcilePayment(input, options);
       },
     };
     await expect(runner(dataSource, provider)).resolves.toMatchObject({ retried: 1 });
@@ -503,6 +519,9 @@ describe("payment saga", () => {
     );
     await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
     expect(providerCreates).toBe(1);
+    expect(reconciliations).toEqual([{
+      organizationId: context.organizationId, paymentIntentId, providerReference: null,
+    }]);
     await expect(dataSource.getRepository("ReserbasePaymentIntent").findOneByOrFail({ paymentIntentId }))
       .resolves.toMatchObject({ state: "CAPTURED" });
     await expect(bookings.findOneByOrFail({ bookingId })).resolves.toMatchObject({
@@ -873,19 +892,38 @@ describe("payment saga", () => {
     })).resolves.toBe(1);
   });
 
-  test.each(["PAYMENT", "REFUND"] as const)("keeps one %s reconciliation audit across ambiguous retries", async (intentKind) => {
+  test.each([
+    ["PAYMENT", "provider timeout"],
+    ["REFUND", "provider timeout"],
+    ["PAYMENT", "transport failure"],
+    ["REFUND", "transport failure"],
+  ] as const)("keeps one %s reconciliation audit across %s retries", async (intentKind, failure) => {
     const { context, dataSource, intentId } = await callbackScenario({
       authority: null, intentKind, eventId: "repeated-provider-timeout",
     });
-    const fail = async () => { throw new payments.PaymentProviderTimeoutError(); };
+    const fail = async () => {
+      if (failure === "provider timeout") throw new payments.PaymentProviderTimeoutError();
+      throw transportFailure();
+    };
+    const attemptedIds: string[] = [];
     const provider: core.PaymentProvider = {
-      ...createTestPaymentProvider(), createIntent: fail, refund: fail,
+      ...createTestPaymentProvider(),
+      createIntent(input) {
+        attemptedIds.push(input.paymentIntentId);
+        return fail();
+      },
+      refund(input) {
+        attemptedIds.push(input.refundIntentId);
+        return fail();
+      },
     };
     if (intentKind === "REFUND") {
       await expect(runner(dataSource, provider)).resolves.toMatchObject({ succeeded: 1 });
     }
     const audit = dataSource.getRepository("ReserbaseAuditEntry");
     const outbox = dataSource.getRepository("ReserbaseOutboxRecord");
+    const scope = core.createOrganizationOperationScope(context);
+    const repository = typeormAdapter.createTypeOrmPaymentRepository(dataSource);
     for (const expectedAttemptCount of [1, 2]) {
       await expect(runner(dataSource, provider)).resolves.toMatchObject({ retried: 1 });
       await expect(outbox.findOneByOrFail({ aggregateId: intentId, jobId: PAYMENT_PROVIDER_JOB_ID }))
@@ -893,10 +931,38 @@ describe("payment saga", () => {
       await expect(audit.countBy({
         action: `${intentKind.toLowerCase()}.reconciling`, targetId: intentId,
       })).resolves.toBe(1);
+      await expect(intentKind === "PAYMENT"
+        ? repository.findPayment(scope, intentId)
+        : repository.findRefund(scope, intentId)).resolves.toMatchObject({ state: "RECONCILING" });
       await outbox.update({ aggregateId: intentId, jobId: PAYMENT_PROVIDER_JOB_ID }, {
         availableAt: new Date("2000-01-01T00:00:00.000Z"),
       });
     }
+    expect(attemptedIds).toEqual([intentId, intentId]);
+  });
+
+  test.each([
+    ["declined payment", "FAILED", { succeeded: 1 }, 1],
+    ["rejected provider request", "DISPATCH_PENDING", { deadLettered: 1 }, 0],
+  ] as const)("preserves the outcome of a %s", async (outcome, state, jobResult, failureAudits) => {
+    const { context, dataSource } = await fixture();
+    const { payload } = await createPaymentSagaService({ dataSource }).paymentIntent.create(context, {
+      bookingId: "booking-payment-saga", idempotencyKey: "dispatch-outcome",
+    });
+    const { paymentIntentId } = payload as { paymentIntentId: string };
+    const provider = createTestPaymentProvider({ scenarios: { [paymentIntentId]: "DECLINED" } });
+    const dispatched = outcome === "declined payment" ? provider : {
+      ...provider,
+      async createIntent() {
+        throw new payments.PaymentProviderContractError("PROVIDER_IDEMPOTENCY_CONFLICT", "Intent conflict.");
+      },
+    };
+    await expect(runner(dataSource, dispatched)).resolves.toMatchObject(jobResult);
+    await expect(dataSource.getRepository("ReserbasePaymentIntent").findOneByOrFail({ paymentIntentId }))
+      .resolves.toMatchObject({ state });
+    await expect(dataSource.getRepository("ReserbaseAuditEntry").countBy({
+      targetId: paymentIntentId, action: "payment.failed",
+    })).resolves.toBe(failureAudits);
   });
 
   test.each(["OWNER", "MANAGER"] as const)("authorizes %s payment create and cancel through the public binding and live transaction", async (role) => {

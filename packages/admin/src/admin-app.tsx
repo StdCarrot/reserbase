@@ -425,12 +425,7 @@ function AdminAppContent(props: Omit<AdminAppProps, "csrfCookieName"> & Readonly
   ]);
   const client = useMemo(() => createAdminPublicClient({
     apiBaseUrl: browserApiBaseUrl(props.apiBaseUrl),
-    async fetch(input, init) {
-      if (!verifySession()) throw new DOMException("Administration session changed.", "AbortError");
-      const response = await globalThis.fetch(input, init);
-      if (!verifySession()) throw new DOMException("Administration session changed.", "AbortError");
-      return response;
-    },
+    verifySession,
     ...(props.session.organizationId === undefined
       ? {}
       : { organizationId: props.session.organizationId }),

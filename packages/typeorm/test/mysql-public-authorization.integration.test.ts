@@ -1,4 +1,11 @@
-import { createAuditAppendInput, createOrganizationOperationScope, requireOrganizationContext } from "@reserbase/core";
+import {
+  createAuditAppendInput,
+  createOrganizationOperationScope,
+  createPolicyOwnerReference,
+  createWeeklyBookingSeriesPlan,
+  requireOrganizationContext,
+  resolveInheritedPolicy,
+} from "@reserbase/core";
 import { createDatabaseFixture } from "@reserbase/testing";
 import { expect, test } from "vitest";
 
@@ -6,11 +13,13 @@ import {
   createDatabaseNamespace,
   createReserbaseDataSourceConfiguration,
   createTypeOrmAuditRepository,
+  createTypeOrmBookingSeriesRepository,
   createTypeOrmPublicAuditQueryRepository,
   createTypeOrmPublicAuthorizationStateRepository,
   createTypeOrmPublicReservationRepositories,
   createTypeOrmPublicTenancyRepositories,
   createTypeOrmTenancyRepositories,
+  runTypeOrmBookingSeriesTransaction,
 } from "../src/index.js";
 
 const permissionIds = [
@@ -29,7 +38,7 @@ function context(principalId: string, organizationId = "Tenant") {
   });
 }
 
-test("legacy MySQL identifier collation cannot extend live membership, subtree or booking page access", async () => {
+test("legacy MySQL collation preserves exact identifiers across public authorization and reads", async () => {
   const fixture = await createDatabaseFixture("mysql");
   const namespace = createDatabaseNamespace({ dialect: "mysql", tablePrefix: "exact_access_" });
   const dataSource = fixture.createDataSource(createReserbaseDataSourceConfiguration(namespace));
@@ -50,6 +59,10 @@ test("legacy MySQL identifier collation cannot extend live membership, subtree o
     for (const principalId of ["Administrator", "Manager", "Viewer"]) {
       await dataSource.getRepository("ReserbasePrincipal").insert({ principalId, kind: "principal" });
     }
+    await dataSource.getRepository("ReserbasePrincipalSystemRole").insert([
+      { principalId: "Administrator", role: "SYSTEM_ADMIN" },
+      { principalId: "Viewer", role: "system_admin" },
+    ]);
     for (const scopeNodeId of ["Café", "Outside"]) {
       await tenancy.scopeHierarchy.createScope(admin, {
         scopeNodeId, displayName: scopeNodeId, kind: "LOCATION", parentScopeNodeId: null, state: "ACTIVE",
@@ -142,6 +155,35 @@ test("legacy MySQL identifier collation cannot extend live membership, subtree o
       providerReference: null, lastProviderSequence: 0, lastProviderEventId: null,
       createdAt: paymentTime, updatedAt: paymentTime, succeededAt: null, failedAt: null,
     });
+    const series = createWeeklyBookingSeriesPlan({
+      organizationId: "Tenant", bookingSeriesId: "Series", serviceOfferingId: "Offering",
+      scopeNodeId: "Café", createdByPrincipalId: "Manager", firstLocalDate: "2026-07-22",
+      localStartTime: "10:00", durationMinutes: 60, timeZone: "UTC",
+      rule: { frequency: "WEEKLY", intervalWeeks: 1, byWeekday: [3], boundary: { kind: "COUNT", count: 1 } },
+    });
+    const recurrenceId = series.occurrences[0]!.recurrenceId;
+    const { organizationId, bookingSeriesId, serviceOfferingId, scopeNodeId, createdByPrincipalId,
+      firstLocalDate, localStartTime, durationMinutes, timeZone } = series;
+    await dataSource.getRepository("ReserbaseBookingSeries").insert({
+      organizationId, bookingSeriesId, serviceOfferingId, scopeNodeId, createdByPrincipalId,
+      firstLocalDate, localStartTime, durationMinutes, timeZone,
+      firstRecurrenceId: recurrenceId, lastRecurrenceId: recurrenceId,
+      recurrenceRule: JSON.stringify(series.rule), limitsSnapshot: JSON.stringify(series.limits),
+      exclusions: "[]", createdAt: paymentTime, updatedAt: paymentTime,
+    });
+    const bookingRecords = dataSource.getRepository("ReserbaseBooking");
+    await bookingRecords.update({ organizationId, bookingId: "g-managed-resource" }, { bookingSeriesId, recurrenceId });
+    await bookingRecords.update({ organizationId, bookingId: "h-folded-resource" }, {
+      bookingSeriesId: "series", recurrenceId: recurrenceId.toLowerCase(),
+    });
+    await dataSource.getRepository("ReserbasePolicyAssignment").insert([
+      { organizationId, ownerKind: "ORGANIZATION", ownerId: organizationId,
+        policyKey: "booking-window", state: "VALUE", value: "30" },
+      { organizationId, ownerKind: "OFFERING", ownerId: "offering",
+        policyKey: "booking-window", state: "VALUE", value: "60" },
+      { organizationId, ownerKind: "SCOPE", ownerId: "Cafe",
+        policyKey: "booking-window", state: "VALUE", value: "90" },
+    ]);
     const listScopes = async () => (await queries.scopes.list(scope, { cursor: null, limit: 20 }))
       .items.map(({ scopeNodeId }) => scopeNodeId);
     const listBookings = async () => (await bookings.list(scope, { cursor: null, limit: 20 }, { own: true, managed: true }))
@@ -180,6 +222,58 @@ test("legacy MySQL identifier collation cannot extend live membership, subtree o
     await expect(authorization.findRecordScopeIds!(scope, { kind: "PAYMENT_INTENT", id: "Unresolved" })).resolves.toBeNull();
     await expect(authorization.findRecordScopeIds!(scope, { kind: "REFUND_INTENT", id: "Refund" })).resolves.toEqual(["Café"]);
     await expect(authorization.findRecordScopeIds!(scope, { kind: "REFUND_INTENT", id: "refund" })).resolves.toBeNull();
+    await expect(authorization.hasSystemAdministrator("Administrator")).resolves.toBe(true);
+    await expect(authorization.hasSystemAdministrator("Viewer")).resolves.toBe(false);
+    await expect(authorization.isBookingSeriesOwnedBy(scope, "Manager", "Series")).resolves.toBe(true);
+    await expect(authorization.isBookingSeriesOwnedBy(scope, "Manager", "series")).resolves.toBe(false);
+    await expect(authorization.isBookingSeriesOwnedBy(scope, "manager", "Series")).resolves.toBe(false);
+    await expect(bookings.findSeriesById(scope, "Series")).resolves.toMatchObject({ bookingSeriesId: "Series" });
+    await expect(bookings.findSeriesById(scope, "series")).resolves.toBeNull();
+    const canonicalSeriesAuthority = { scopeNodeIds: ["Café"], resourceIds: ["Shared"] };
+    await expect(authorization.findBookingSeriesAuthorityTarget!(scope, "Series")).resolves.toEqual(canonicalSeriesAuthority);
+    await expect(authorization.findBookingSeriesAuthorityTarget!(scope, "Series", recurrenceId))
+      .resolves.toEqual(canonicalSeriesAuthority);
+    await expect(authorization.findBookingSeriesAuthorityTarget!(scope, "Series", recurrenceId.toLowerCase())).resolves.toBeNull();
+    await expect(authorization.findBookingSeriesAuthorityTarget!(scope, "series")).resolves.toBeNull();
+    const checkedSeriesMembers = new Error("Checked series edit members.");
+    const attemptSeriesEdit = (bookingSeriesId: string) => runTypeOrmBookingSeriesTransaction(dataSource, (manager) =>
+      createTypeOrmBookingSeriesRepository(dataSource, manager).editWhole(context("Manager"), {
+        bookingSeriesId, changedInstant: paymentTime.toISOString(), durationMinutes: 60,
+        async replacements(currentBookings) {
+          expect(currentBookings.map(({ bookingId }) => bookingId)).toEqual(["g-managed-resource"]);
+          throw checkedSeriesMembers;
+        },
+      }));
+    await expect(attemptSeriesEdit("series")).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    await expect(attemptSeriesEdit("Series")).rejects.toBe(checkedSeriesMembers);
+    const policyInput = { localOwner: { kind: "OFFERING", ownerId: "Offering" }, policyKey: "booking-window" } as const;
+    await expect(tenancy.policyAssignments.find(admin, createPolicyOwnerReference({
+      ...policyInput.localOwner, organizationId,
+    }), policyInput.policyKey)).resolves.toBeNull();
+    expect(resolveInheritedPolicy(await tenancy.policyAssignments.loadResolutionInput(admin, policyInput, "Offering")))
+      .toMatchObject({ state: "VALUE", value: 30 });
+    await expect(tenancy.policyAssignments.loadResolutionInput(admin, {
+      ...policyInput, localOwner: { kind: "OFFERING", ownerId: "offering" },
+    }, "offering")).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    const policyOwner = createPolicyOwnerReference({ ...policyInput.localOwner, organizationId });
+    const assignment = { owner: policyOwner, policyKey: policyInput.policyKey, value: { state: "VALUE", value: 120 } } as const;
+    await expect(tenancy.policyAssignments.put(admin, assignment)).rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    await expect(tenancy.policyAssignments.remove(admin, policyOwner, policyInput.policyKey))
+      .rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    await expect(dataSource.getRepository("ReserbasePolicyAssignment").findOneBy({
+      organizationId, ownerKind: "OFFERING", ownerId: "offering", policyKey: policyInput.policyKey,
+    })).resolves.toMatchObject({ ownerId: "offering", value: "60" });
+    const canonical = { ...assignment, policyKey: "canonical-policy" };
+    await expect(tenancy.policyAssignments.put(admin, canonical)).resolves.toEqual(canonical);
+    const updated = { ...canonical, value: { state: "VALUE", value: 150 } } as const;
+    await expect(tenancy.policyAssignments.put(admin, updated)).resolves.toEqual(updated);
+    await expect(tenancy.policyAssignments.put(admin, { ...updated, policyKey: "Canonical-policy" }))
+      .rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    await expect(tenancy.policyAssignments.remove(admin, policyOwner, "Canonical-policy"))
+      .rejects.toMatchObject({ code: "TENANT_RECORD_NOT_FOUND" });
+    await expect(tenancy.policyAssignments.find(admin, policyOwner, canonical.policyKey)).resolves.toEqual(updated);
+    await tenancy.policyAssignments.remove(admin, policyOwner, canonical.policyKey);
+    await expect(tenancy.policyAssignments.find(admin, policyOwner, canonical.policyKey)).resolves.toBeNull();
     const auditStore = createTypeOrmAuditRepository(dataSource);
     for (const [auditEntryId, type] of [["known-type", "scope"], ["custom-type", "Scope"]]) {
       await auditStore.append(admin, createAuditAppendInput({

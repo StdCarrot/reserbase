@@ -62,15 +62,23 @@ export function createAdminPublicClient(config: Readonly<{
   csrfToken?: string;
   csrfHeaderName?: string;
   fetch?: typeof globalThis.fetch;
+  verifySession?: () => boolean;
   createIdempotencyKey?: () => string;
 }>): AdminPublicClient {
   const fetch = config.fetch ?? globalThis.fetch.bind(globalThis);
+  const verifySession = () => {
+    if (config.verifySession?.() === false) {
+      throw new DOMException("Administration session changed.", "AbortError");
+    }
+  };
   const client = createReserbaseClient({
     baseUrl: config.apiBaseUrl,
     credentials: "same-origin",
     async fetch(request, init) {
       try {
-        return await fetch(request, init);
+        const response = await fetch(request, init);
+        verifySession();
+        return response;
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") throw error;
         throw new ReserbaseApiError(0, {
@@ -93,6 +101,16 @@ export function createAdminPublicClient(config: Readonly<{
       ? {}
       : { headers: Object.freeze({ ...headers, ...(input.headers ?? {}) }) }),
   });
+  async function invoke(operationId: CoreOperationId, input: OperationInput) {
+    verifySession();
+    try {
+      return await client.invoke(operationId, commonInput(input));
+    } catch (error) {
+      return normalizeError(error);
+    } finally {
+      verifySession();
+    }
+  }
 
   return Object.freeze({
     async query(operationId: CoreOperationId, input: OperationInput = {}) {
@@ -100,11 +118,7 @@ export function createAdminPublicClient(config: Readonly<{
       if (operation === undefined || operation.method !== "GET") {
         throw new TypeError("Administration query operation is invalid.");
       }
-      try {
-        return await client.invoke(operationId, commonInput(input));
-      } catch (error) {
-        return normalizeError(error);
-      }
+      return invoke(operationId, input);
     },
     createMutation(operationId: CoreOperationId): AdminMutation {
       const operation = operations.get(operationId);
@@ -120,11 +134,7 @@ export function createAdminPublicClient(config: Readonly<{
                 "One-time administration issuance does not support idempotency.",
               );
             }
-            try {
-              return await client.invoke(operationId, commonInput(input));
-            } catch (error) {
-              return normalizeError(error);
-            }
+            return invoke(operationId, input);
           },
         });
       }
@@ -138,14 +148,7 @@ export function createAdminPublicClient(config: Readonly<{
         resultPolicy: operation.resultPolicy,
         idempotencyKey,
         async submit(input: OperationInput = {}) {
-          try {
-            return await client.invoke(operationId, commonInput({
-              ...input,
-              idempotencyKey,
-            }));
-          } catch (error) {
-            return normalizeError(error);
-          }
+          return invoke(operationId, { ...input, idempotencyKey });
         },
       });
     },

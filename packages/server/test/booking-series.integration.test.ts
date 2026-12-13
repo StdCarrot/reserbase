@@ -478,6 +478,7 @@ function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
       if (
         arguments_[0] === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS current_time"
         || arguments_[0] === 'SELECT CURRENT_TIMESTAMP AS "current_time"'
+        || arguments_[0] === 'SELECT clock_timestamp() AS "current_time"'
       ) {
         reads += 1;
         return [{ current_time: instant }];
@@ -708,6 +709,7 @@ async function configureAutomaticSeries(
   fixture: Awaited<ReturnType<typeof createFixture>>,
   resourceIds: readonly string[] = ["auto-a", "auto-b"],
   assignmentPolicy: core.AssignmentPolicy = "ASSIGN_AT_HOLD",
+  inventoryMode: "FIXED_OCCURRENCE" | "ON_DEMAND" = "FIXED_OCCURRENCE",
 ) {
   const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(
     fixture.dataSource,
@@ -717,7 +719,7 @@ async function configureAutomaticSeries(
     serviceId: "service-math",
     scopeNodeId: "location",
     displayName: "Automatically assigned class",
-    inventoryMode: "FIXED_OCCURRENCE",
+    inventoryMode,
     ownership: { kind: "ORGANIZATION" },
     visibility: "ORGANIZATION",
     priceDefinition: null,
@@ -747,7 +749,9 @@ async function configureAutomaticSeries(
     await schedules.replace(
       fixture.activeContext,
       core.createScheduleOwnerReference({ kind: "RESOURCE", ownerId: resourceId }),
-      automaticResourceSchedule(),
+      inventoryMode === "FIXED_OCCURRENCE" ? automaticResourceSchedule() : core.createSchedule({
+        ...schedule(), setupBufferMinutes: 45,
+      }),
     );
   }
   await schedules.replace(
@@ -756,7 +760,9 @@ async function configureAutomaticSeries(
       kind: "OFFERING",
       ownerId: "offering-auto",
     }),
-    schedule(),
+    inventoryMode === "FIXED_OCCURRENCE" ? schedule() : core.createSchedule({
+      ...schedule(), setupBufferMinutes: 30, cleanupBufferMinutes: 15,
+    }),
   );
   const requirements = typeormAdapter
     .createTypeOrmResourceRequirementRepository(fixture.dataSource);
@@ -780,6 +786,7 @@ async function configureAutomaticSeries(
       eligibleResourceIds: resourceIds,
     })],
   );
+  if (inventoryMode === "ON_DEMAND") return;
   await fixture.dataSource.getRepository("ReserbaseOccurrence").insert([
     ["auto-occurrence-1", "2026-07-20T10:00:00.000Z"],
     ["auto-occurrence-overlap-2", "2026-07-21T10:00:00.000Z"],
@@ -854,6 +861,73 @@ function createInput(plan: SeriesPlan, occurrenceIds: readonly string[]) {
 }
 
 describe("atomic booking series persistence", () => {
+  test("preserves deferred and later concrete targets in public series time edits", async () => {
+    const fixture = await createFixture();
+    const { activeContext, dataSource } = fixture;
+    await configureAutomaticSeries(fixture, ["auto-a", "auto-b"], "ASSIGN_AT_APPROVAL", "ON_DEMAND");
+    const series = server.createBookingSeriesService({ dataSource });
+    const bookings = server.createBookingService({ dataSource });
+    const created = await series.createPublic(activeContext, {
+      serviceOfferingId: "offering-auto",
+      firstLocalDate: core.requireLocalDate("2026-07-20"),
+      localStartTime: core.requireLocalTime("10:00"),
+      durationMinutes: 60,
+      timeZone: core.requireTimeZone("UTC"),
+      recurrence: {
+        frequency: "WEEKLY", intervalWeeks: 1, byWeekday: [1], boundary: { kind: "COUNT", count: 2 },
+      },
+      exclusionRecurrenceIds: [], occurrenceIds: [], partySize: 1, participantIds: [],
+      resourceSelections: [], idempotencyKey: "create-deferred-series",
+    });
+    const { bookingSeriesId, bookingIds, recurrenceIds } = created.payload as {
+      bookingSeriesId: string; bookingIds: string[]; recurrenceIds: string[];
+    };
+    const permissions = [{ permissionId: "reserbase.booking.assign" }];
+    await dataSource.getRepository("ReserbaseMembership").update({
+      organizationId: "organization-a", principalId: "manager",
+    }, { permissionIds: permissions.map(({ permissionId }) => permissionId) });
+    const manager = core.requireOrganizationContext({ ...context("manager"), permissions, locale: "en", timeZone: "UTC" });
+    await bookings.assignPublic(manager, {
+      bookingId: bookingIds[1]!, requirementId: "auto-resource",
+      resourceSelections: [{ requirementId: "auto-resource", targetKind: "RESOURCE", targetId: "auto-b" }],
+      idempotencyKey: "assign-later-series-member",
+    });
+
+    for (const [index, date] of ["2026-07-20", "2026-07-27"].entries()) {
+      await expect(series.editOccurrencePublic(activeContext, {
+        bookingSeriesId, selectedRecurrenceId: recurrenceIds[index]!,
+        replacement: {
+          kind: "ON_DEMAND", timeZone: core.requireTimeZone("UTC"),
+          startInstant: core.requireUtcInstant(`${date}T12:00:00.000Z`),
+          endInstant: core.requireUtcInstant(`${date}T13:00:00.000Z`),
+        },
+        resourceSelections: [], idempotencyKey: `move-series-member-${index}`,
+      })).resolves.toMatchObject({ category: "VALUE" });
+    }
+    const edit = { bookingSeriesId, durationMinutes: 45, resourceSelections: [], idempotencyKey: "shorten-series" };
+    const resized = await series.editWholePublic(activeContext, edit);
+    await expect(series.editWholePublic(activeContext, edit)).resolves.toEqual(resized);
+    const { bookingIds: replacementIds } = resized.payload as { bookingIds: string[] };
+    const allocations = dataSource.getRepository("ReserbaseBookingAllocation");
+    await expect(allocations.findOneByOrFail({ bookingId: replacementIds[0] })).resolves.toMatchObject({
+      targetKind: "RESOURCE_POOL", targetId: "auto-pool", quantity: 1,
+      allocationStartAt: new Date("2026-07-20T11:30:00.000Z"),
+      allocationEndAt: new Date("2026-07-20T13:00:00.000Z"),
+    });
+    await expect(allocations.findOneByOrFail({ bookingId: replacementIds[1] })).resolves.toMatchObject({
+      targetKind: "RESOURCE", targetId: "auto-b", quantity: 1,
+      allocationStartAt: new Date("2026-07-27T11:15:00.000Z"),
+      allocationEndAt: new Date("2026-07-27T13:00:00.000Z"),
+    });
+    const bookingRows = dataSource.getRepository("ReserbaseBooking");
+    await expect(bookingRows.findOneByOrFail({ bookingId: replacementIds[0] })).resolves.toMatchObject({
+      recurrenceId: recurrenceIds[0], status: "PENDING", unmetRequirements: JSON.stringify(["auto-resource"]),
+    });
+    await expect(bookingRows.findOneByOrFail({ bookingId: replacementIds[1] })).resolves.toMatchObject({
+      recurrenceId: recurrenceIds[1], status: "CONFIRMED", unmetRequirements: JSON.stringify([]),
+    });
+  });
+
   test("derives a public on-demand series from current command state", async () => {
     const fixture = await createFixture();
     const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(
@@ -3846,6 +3920,55 @@ test("typed finite series creation reclaims expired holds for all members", asyn
   await expect(dataSource.getRepository("ReserbaseAuditEntry")
     .countBy({ action: "booking.hold.expired" })).resolves.toBe(2);
 });
+
+test.each(["occurrence", "whole"] as const)(
+  "rejects a held %s series replacement at the database deadline",
+  async (kind) => {
+    const { activeContext, dataSource } = await createFixture();
+    const service = serviceFactory()({ dataSource });
+    const plan = createPlan(`held-${kind}-series`, 1);
+    const command = createInput(plan, ["occurrence-1"]);
+    const holdExpiresInstant = core.requireUtcInstant("2026-07-16T00:01:00.000Z");
+    await service.create(activeContext, {
+      ...command,
+      bookings: command.bookings.map((member) => ({ ...member, holdExpiresInstant })),
+    });
+    useFixedDatabaseTime(dataSource, holdExpiresInstant);
+
+    const replacement = replacementBooking(
+      plan, 0, "expired-series-replacement", "occurrence-4", "2026-08-10T10:00:00.000Z",
+    );
+    const edit = {
+      auditEntryId: "expired-series-edit-audit", bookingSeriesId: plan.bookingSeriesId,
+      changedInstant: "2026-07-16T00:00:30.000Z", idempotencyKey: "expired-series-edit",
+    };
+    const occurrence = dataSource.getRepository("ReserbaseOccurrence");
+    const counters = () => occurrence.find({
+      select: { occurrenceId: true, reservedQuantity: true },
+      where: { occurrenceId: In(["occurrence-1", "occurrence-4"]) },
+      order: { occurrenceId: "ASC" },
+    });
+    const snapshot = await counters();
+    const audit = dataSource.getRepository("ReserbaseAuditEntry");
+    const outbox = dataSource.getRepository("ReserbaseOutboxRecord");
+    const counts = [await audit.count(), await outbox.count()];
+
+    await expect(kind === "occurrence"
+      ? service.editOccurrence(activeContext, {
+          ...edit, occurrenceAuditEntryId: "expired-series-override-audit", overrideId: "expired-series-override",
+          recurrenceId: plan.occurrences[0]!.recurrenceId, replacement,
+        })
+      : service.editWhole(activeContext, { ...edit, durationMinutes: 60, replacements: [replacement] }),
+    ).rejects.toThrow("Booking hold has expired.");
+    const bookingRows = dataSource.getRepository("ReserbaseBooking");
+    await expect(bookingRows.findBy({ bookingSeriesId: plan.bookingSeriesId })).resolves.toEqual([
+      expect.objectContaining({ bookingId: command.bookings[0]!.bookingId, status: "HOLD" }),
+    ]);
+    await expect(counters()).resolves.toEqual(snapshot);
+    expect([await audit.count(), await outbox.count()]).toEqual(counts);
+    await expect(dataSource.getRepository("ReserbaseBookingOccurrenceOverride").count()).resolves.toBe(0);
+  },
+);
 
 test.each(["occurrence", "whole"] as const)(
   "typed %s series edit reclaims destination inventory",

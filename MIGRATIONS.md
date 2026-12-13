@@ -70,7 +70,7 @@ Rehearse the column and foreign-key changes on a restored backup with the host a
 
 ## Upgrade notes
 
-Upgrade application processes and workers with the same package set. Pause writes and job triggers, take a consistent backup, and apply migrations before starting the upgraded processes. Confirm authorized readiness and migration diagnostics, then resume workers and traffic. [Probe configuration and worker compatibility](OPERATIONS.md).
+Upgrade application processes and workers with the same package set. Pause writes and job triggers, take a consistent backup, and apply migrations before starting the upgraded processes. Update [existing administration mounts](INSTALLATION.md#upgrade-an-existing-host) and check [custom repositories](docs/en/building-a-reservation-product.md#compose-public-operations) and [SDK availability calls](docs/en/booking-host.md#run-the-booking-flow) before deploying. Confirm authorized readiness and migration diagnostics, then resume workers and traffic. [Probe configuration and worker compatibility](OPERATIONS.md).
 
 For rollback, stop the upgraded processes and triggers before reversing a migration or restoring the backup. Validate the schema and migration ledger with the earlier application on an isolated database. Before enabling workers or traffic, reconcile external effects, outstanding delivery work, and writes made since the backup. [Backup and recovery](RECOVERY.md).
 

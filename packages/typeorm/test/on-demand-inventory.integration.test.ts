@@ -5,8 +5,10 @@ import {
   StableError,
   createBookingLifecyclePolicySnapshot,
   createInventoryGuardKeys,
+  createOfferingAssignmentPolicy,
   createOnDemandReservationInput,
   createOrganizationOperationScope,
+  createResourceRequirement,
   createSchedule,
   createScheduleOwnerReference,
   requireOrganizationContext,
@@ -27,6 +29,7 @@ import {
   createTypeOrmOnDemandInventoryRepository,
   createTypeOrmBookingTransitionRepository,
   createTypeOrmPublicScheduleAvailabilityRepository,
+  createTypeOrmResourceRequirementRepository,
   createTypeOrmScheduleRepository,
   createTypeOrmTenancyRepositories,
   retryInventoryTransaction,
@@ -1188,6 +1191,64 @@ describe("TypeORM on-demand inventory", () => {
       "resource-hold",
     ))).rejects.toMatchObject({ code: "INVENTORY_CAPACITY_CONFLICT" });
   });
+
+  test.each(["explicit", "configured"] as const)(
+    "observes hold expiry after acquiring %s allocation guards",
+    async (kind) => {
+      const { contextA, dataSource, inventory, namespace, schedules } = await createFixture();
+      const expiry = "2026-07-16T00:01:00.000Z";
+      await inventory.reserve(contextA, reservationInput("expiring-during-lock", "resource-hold", {
+        status: "HOLD", holdExpiresInstant: expiry,
+      }));
+      const request = reservationInput("after-guard-expiry", "resource-hold");
+      if (kind === "configured") {
+        await schedules.replace(contextA, scheduleOwner("RESOURCE", "resource-hold"), createSchedule({
+          ...resourceSchedule("UTC"), setupBufferMinutes: 15,
+        }));
+        await createTypeOrmResourceRequirementRepository(dataSource).replace(contextA, createOfferingAssignmentPolicy({
+          organizationId: contextA.organizationId, serviceOfferingId: request.serviceOfferingId,
+          assignmentPolicy: "ASSIGN_AT_HOLD",
+        }), [createResourceRequirement({
+          organizationId: contextA.organizationId, serviceOfferingId: request.serviceOfferingId,
+          resourceRequirementId: "hold-resource", targetKind: "RESOURCE", targetId: "resource-hold",
+          resourceCount: 1, capacityUnitsPerResource: 1, customerSelectionAllowed: true,
+          deferredPoolCapacity: null, eligibleResourceIds: [],
+        })]);
+      }
+      const guardTable = namespaceTableName(namespace, "inventory_guard");
+      const originalCreateQueryRunner = dataSource.createQueryRunner.bind(dataSource);
+      let guardAcquired = false;
+      dataSource.createQueryRunner = ((mode) => {
+        const runner = originalCreateQueryRunner(mode);
+        const query = runner.query.bind(runner);
+        runner.query = (async (...parameters: Parameters<typeof runner.query>) => {
+          if (parameters[0] === "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS current_time") {
+            return [{ current_time: guardAcquired ? expiry : "2026-07-16T00:00:00.000Z" }];
+          }
+          const result = await query(...parameters);
+          if (parameters[0].startsWith("INSERT") && parameters[0].includes(guardTable)) guardAcquired = true;
+          return result;
+        }) as typeof runner.query;
+        return runner;
+      }) as typeof dataSource.createQueryRunner;
+
+      await expect(inventory.reserve(contextA, kind === "explicit" ? request : {
+        ...request,
+        allocations: request.allocations.map((allocation) => ({
+          ...allocation, resourceRequirementId: "hold-resource",
+          allocationStartInstant: request.startInstant, allocationEndInstant: request.endInstant,
+        })),
+      })).resolves.toMatchObject({ bookingId: request.bookingId });
+      await expect(dataSource.getRepository("ReserbaseBooking").findOneByOrFail({
+        bookingId: "expiring-during-lock",
+      })).resolves.toMatchObject({ status: "HOLD" });
+      await expect(dataSource.getRepository("ReserbaseBookingAllocation").findOneByOrFail({
+        bookingId: request.bookingId,
+      })).resolves.toMatchObject({
+        allocationStartAt: new Date(kind === "configured" ? "2026-07-20T09:45:00.000Z" : request.allocations[0]!.allocationStartInstant),
+      });
+    },
+  );
 
   test("derives every local guard date from the effective buffered range", async () => {
     const { contextA, dataSource, inventory } = await createFixture();

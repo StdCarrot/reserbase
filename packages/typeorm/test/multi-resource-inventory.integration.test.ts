@@ -1735,7 +1735,8 @@ describe("atomic multi-resource inventory", () => {
         });
       }
     }
-    expect(boundaryDatabaseTimeReads()).toBe(8);
+    // The two viable candidates each check capacity during planning and before persistence.
+    expect(boundaryDatabaseTimeReads()).toBe(12);
   });
 
   test("keeps duplicate DST local starts as distinct offset-qualified allocations", async () => {
@@ -1786,7 +1787,7 @@ describe("atomic multi-resource inventory", () => {
         ),
       )).resolves.toMatchObject({ bookingId });
     }
-    expect(dstDatabaseTimeReads()).toBe(4);
+    expect(dstDatabaseTimeReads()).toBe(8);
     const stored = await fixture.dataSource
       .getRepository("ReserbaseBookingAllocation").find({
         where: { organizationId: "organization-a", targetId: "bay" },
@@ -2381,7 +2382,7 @@ describe("atomic multi-resource inventory", () => {
       [allocation("configured-retry", "bay", "RESOURCE", "bay")],
     ))).resolves.toMatchObject({ bookingId: "configured-retry" });
     expect(configuredReads()).toBeGreaterThanOrEqual(2);
-    expect(databaseTimeReads()).toBe(3);
+    expect(databaseTimeReads()).toBe(5);
     expect(delays).toEqual([10]);
     await expect(fixture.dataSource.getRepository("ReserbaseBooking").countBy({
       organizationId: "organization-a",

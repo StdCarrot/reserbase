@@ -857,6 +857,20 @@ export async function preflightConfiguredResourceAllocations(
 
 type AllocationCapacityReader = (target: TargetCapacity) => Promise<readonly CapacityInterval[]>;
 
+async function lockCapacityReader(
+  manager: EntityManager,
+  organizationId: string,
+  guardKeys: readonly InventoryGuardKey[],
+  excludedBookingIds?: readonly string[],
+): Promise<AllocationCapacityReader> {
+  await ensureAndLockGuardKeys(manager, guardKeys);
+  let databaseTime: Promise<Date> | undefined;
+  return async (target) => {
+    databaseTime ??= readDatabaseTime(manager, { wallClock: true });
+    return committedIntervals(manager, organizationId, target, await databaseTime, excludedBookingIds);
+  };
+}
+
 async function allocationCandidates(
   organizationId: string,
   scopeNodeId: string,
@@ -865,8 +879,7 @@ async function allocationCandidates(
   requests: readonly ResourceAllocationRequest[],
   templates: readonly InventoryAllocationInput[],
   scheduleEvaluation: ScheduleEvaluation,
-  prepareCapacity: () => Promise<void>,
-  readCapacity: AllocationCapacityReader,
+  prepareCapacity: () => Promise<AllocationCapacityReader>,
   options: Readonly<{
     deriveResourceTimeZones?: boolean;
     priorProposedAllocations?: readonly InventoryAllocationInput[];
@@ -998,7 +1011,7 @@ async function allocationCandidates(
       }
     }
   }
-  await prepareCapacity();
+  const readCapacity = await prepareCapacity();
   const candidates: ResourceAllocationCandidate[] = [];
   for (const resource of sortedResources) {
     const poolIds = resourcePoolIds(resource.resourceId);
@@ -1255,8 +1268,7 @@ export async function filterConfiguredAvailability(
           requests,
           templates,
           scheduleEvaluation,
-          async () => {},
-          async (target) => availabilityIntervals(committed, target),
+          async () => async (target) => availabilityIntervals(committed, target),
           { deriveResourceTimeZones: true },
         )
       : [];
@@ -1408,8 +1420,7 @@ export async function planConfiguredResourceAllocations(
         requests,
         templates,
         scheduleEvaluation,
-        () => ensureAndLockGuardKeys(manager, preflight.guardKeys),
-        (target) => committedIntervals(manager, organizationId, target, databaseTime),
+        () => lockCapacityReader(manager, organizationId, preflight.guardKeys),
         { deriveResourceTimeZones: options.deriveResourceTimeZones, priorProposedAllocations },
       )
     : Object.freeze([]);
@@ -1599,14 +1610,7 @@ export async function planConfiguredTransitionResourceAllocations(
         requests,
         templates,
         scheduleEvaluation,
-        () => ensureAndLockGuardKeys(manager, guardKeys),
-        (target) => committedIntervals(
-          manager,
-          organizationId,
-          target,
-          databaseTime,
-          options.excludedBookingIds,
-        ),
+        () => lockCapacityReader(manager, organizationId, guardKeys, options.excludedBookingIds),
         options,
       )
     : Object.freeze([]);
@@ -1702,17 +1706,6 @@ type TargetCapacity = Readonly<{
   targetId: string;
   targetKind: "RESOURCE" | "RESOURCE_POOL";
 }>;
-
-async function ensureAndLockGuards(
-  manager: EntityManager,
-  allocations: readonly InventoryAllocationInput[],
-  organizationId: string,
-) {
-  await ensureAndLockGuardKeys(
-    manager,
-    createInventoryGuardKeys(organizationId, allocations),
-  );
-}
 
 async function ensureAndLockGuardKeys(
   manager: EntityManager,
@@ -2067,7 +2060,6 @@ export async function lockAndCheckAllocationCapacity(
   organizationId: string,
   bookingTimeZone: string,
   allocations: readonly InventoryAllocationInput[],
-  databaseTime: Date,
   excludedBookingIds: readonly string[] = [],
   suppliedGuardKeys?: readonly InventoryGuardKey[],
 ) {
@@ -2080,22 +2072,14 @@ export async function lockAndCheckAllocationCapacity(
     bookingTimeZone,
     allocations,
   );
-  if (suppliedGuardKeys === undefined) {
-    await ensureAndLockGuards(manager, allocations, organizationId);
-  } else {
-    await ensureAndLockGuardKeys(manager, suppliedGuardKeys);
-  }
+  const readCapacity = await lockCapacityReader(
+    manager, organizationId, suppliedGuardKeys ?? createInventoryGuardKeys(organizationId, allocations), excludedBookingIds,
+  );
   for (const target of targets) {
     if (target.capacity === null) {
       continue;
     }
-    const committed = await committedIntervals(
-      manager,
-      organizationId,
-      target,
-      databaseTime,
-      excludedBookingIds,
-    );
+    const committed = await readCapacity(target);
     const requested = target.allocations.map((allocation) => Object.freeze({
       start: new Date(allocation.allocationStartInstant).getTime(),
       end: new Date(allocation.allocationEndInstant).getTime(),

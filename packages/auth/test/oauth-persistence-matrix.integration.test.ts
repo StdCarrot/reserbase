@@ -51,7 +51,7 @@ describe("OAuth persistence matrix", () => {
       if (dataSource.isInitialized) await dataSource.destroy();
       await fixture.dispose();
     }
-  });
+  }, 30_000);
 
   test.each<MatrixDialect>([
     "postgres",

@@ -731,6 +731,9 @@ export function createExchangeCredentialService(options: Readonly<{
       ) {
         return undefined;
       }
+      if (!await hasActiveOAuthMembership(options.dataSource, row.principalId, row.organizationId)) {
+        return undefined;
+      }
       const usedAt = await options.repository.touchApplicationPassword({
         applicationPasswordId: row.applicationPasswordId,
         organizationId: row.organizationId,

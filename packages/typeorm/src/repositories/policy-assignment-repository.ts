@@ -21,13 +21,14 @@ import {
   policyAssignmentEntityName,
   type PolicyAssignmentRecord,
 } from "../entities/policy-assignment.js";
+import { organizationEntityName } from "../entities/organization.js";
 import { resourceEntityName } from "../entities/resource.js";
 import { scopeAncestryEntityName } from "../entities/scope-ancestry.js";
 import { scopeNodeEntityName } from "../entities/scope-node.js";
 import { serviceOfferingEntityName } from "../entities/service-offering.js";
+import { exactIdentityComparison } from "./exact-identity.js";
 import {
   normalizeForeignKeyFailure,
-  requireTenantRelations,
   tenantRecordNotFound,
 } from "./repository-errors.js";
 import { repositoryTransactionAccess } from "./transaction.js";
@@ -87,30 +88,18 @@ async function requireOwner(
   manager: EntityManager,
   owner: PolicyOwnerReference,
 ): Promise<void> {
-  if (owner.kind === "ORGANIZATION") {
-    if (owner.ownerId !== owner.organizationId) {
-      throw tenantRecordNotFound();
-    }
-    const exists = await manager.getRepository("ReserbaseOrganization").exists({
-      where: { organizationId: owner.organizationId },
-    });
-    if (!exists) {
-      throw tenantRecordNotFound();
-    }
-    return;
-  }
-  const [entityName, identifierProperty] = owner.kind === "SCOPE"
-    ? [scopeNodeEntityName, "scopeNodeId"] as const
-    : owner.kind === "RESOURCE"
-      ? [resourceEntityName, "resourceId"] as const
-      : [serviceOfferingEntityName, "serviceOfferingId"] as const;
-  await requireTenantRelations(
-    manager,
-    entityName,
-    owner.organizationId,
-    identifierProperty,
-    [owner.ownerId],
-  );
+  const ownerEntities = {
+    ORGANIZATION: [organizationEntityName, "organizationId"],
+    SCOPE: [scopeNodeEntityName, "scopeNodeId"],
+    RESOURCE: [resourceEntityName, "resourceId"],
+    OFFERING: [serviceOfferingEntityName, "serviceOfferingId"],
+  } as const;
+  const [entityName, identifierProperty] = ownerEntities[owner.kind];
+  const exact = (left: string, right: string) => exactIdentityComparison(manager.connection, left, right);
+  const exists = await manager.getRepository(entityName).createQueryBuilder("owner")
+    .where(exact("owner.organizationId", ":organizationId"), { organizationId: owner.organizationId })
+    .andWhere(exact(`owner.${identifierProperty}`, ":ownerId"), { ownerId: owner.ownerId }).getExists();
+  if (!exists) throw tenantRecordNotFound();
 }
 
 function validatedValue(value: unknown): PolicyAssignment["value"] {
@@ -232,15 +221,11 @@ async function loadAssignment(
   ownerId: string,
   policyKey: string,
 ): Promise<PolicyAssignment | null> {
-  const row = await manager.getRepository(policyAssignmentEntityName).findOneBy({
-    organizationId,
-    ownerKind,
-    ownerId,
-    policyKey,
-  });
-  return row === null
-    ? null
-    : assignmentFromRow(row as unknown as PolicyAssignmentRecord);
+  const row = await manager.getRepository<PolicyAssignmentRecord>(policyAssignmentEntityName)
+    .createQueryBuilder("policy")
+    .where(policyIdentityPredicate(manager.connection, "policy."), { organizationId, ownerKind, ownerId, policyKey })
+    .getOne();
+  return row === null ? null : assignmentFromRow(row);
 }
 
 async function scopeForLocalOwner(
@@ -257,10 +242,10 @@ async function scopeForLocalOwner(
   const scopeProperty = localOwner.kind === "RESOURCE"
     ? "primaryScopeNodeId"
     : "scopeNodeId";
-  const row = await manager.getRepository(entityName).findOneBy({
-    organizationId,
-    [identifierProperty]: localOwner.ownerId,
-  });
+  const exact = (left: string, right: string) => exactIdentityComparison(manager.connection, left, right);
+  const row = await manager.getRepository(entityName).createQueryBuilder("owner")
+    .where(exact("owner.organizationId", ":organizationId"), { organizationId })
+    .andWhere(exact(`owner.${identifierProperty}`, ":ownerId"), { ownerId: localOwner.ownerId }).getOne();
   if (row === null) {
     throw tenantRecordNotFound();
   }
@@ -276,6 +261,7 @@ async function loadScopeChain(
   if (scopeNodeId === null) {
     return Object.freeze([]);
   }
+  const exact = (left: string, right: string) => exactIdentityComparison(manager.connection, left, right);
   const rows = await manager.createQueryBuilder()
     .select("ancestry.depth", "ancestry_depth")
     .addSelect("scope.scopeNodeId", "scope_node_id")
@@ -289,23 +275,20 @@ async function loadScopeChain(
     .innerJoin(
       scopeNodeEntityName,
       "scope",
-      "scope.organizationId = :organizationId "
-        + "AND scope.organizationId = ancestry.organizationId "
-        + "AND scope.scopeNodeId = ancestry.ancestorScopeNodeId",
-      { organizationId },
+      `${exact("scope.organizationId", "ancestry.organizationId")}
+        AND ${exact("scope.scopeNodeId", "ancestry.ancestorScopeNodeId")}`,
     )
     .leftJoin(
       policyAssignmentEntityName,
       "policy",
-      "policy.organizationId = :organizationId "
-        + "AND policy.organizationId = ancestry.organizationId "
-        + "AND policy.ownerKind = :scopeOwnerKind "
-        + "AND policy.ownerId = ancestry.ancestorScopeNodeId "
-        + "AND policy.policyKey = :policyKey",
-      { organizationId, policyKey, scopeOwnerKind: "SCOPE" },
+      `${exact("policy.organizationId", "ancestry.organizationId")}
+        AND ${exact("policy.ownerKind", ":scopeOwnerKind")}
+        AND ${exact("policy.ownerId", "ancestry.ancestorScopeNodeId")}
+        AND ${exact("policy.policyKey", ":policyKey")}`,
+      { policyKey, scopeOwnerKind: "SCOPE" },
     )
-    .where("ancestry.organizationId = :organizationId", { organizationId })
-    .andWhere("ancestry.descendantScopeNodeId = :scopeNodeId", { scopeNodeId })
+    .where(exact("ancestry.organizationId", ":organizationId"), { organizationId })
+    .andWhere(exact("ancestry.descendantScopeNodeId", ":scopeNodeId"), { scopeNodeId })
     .orderBy("ancestry.depth", "DESC")
     .getRawMany<RawPolicyScopeRow>();
   if (rows.length === 0) {
@@ -379,17 +362,33 @@ async function loadResolutionInput(
   });
 }
 
-function whereFor(
-  organizationId: string,
-  owner: PolicyOwnerReference,
-  policyKey: string,
-) {
-  return Object.freeze({
-    organizationId,
-    ownerKind: owner.kind,
-    ownerId: owner.ownerId,
-    policyKey,
-  });
+const policyIdentityProperties = ["organizationId", "ownerKind", "ownerId", "policyKey"] as const;
+
+function policyIdentityPredicate(dataSource: DataSource, alias = "") {
+  return policyIdentityProperties.map((property) =>
+    exactIdentityComparison(dataSource, `${alias}${property}`, `:${property}`),
+  ).join(" AND ");
+}
+
+async function putAssignment(manager: EntityManager, record: PolicyAssignmentRecord): Promise<void> {
+  const repository = manager.getRepository<PolicyAssignmentRecord>(policyAssignmentEntityName);
+  if (manager.connection.options.type !== "mysql") {
+    await repository.upsert(record, [...policyIdentityProperties]);
+    return;
+  }
+
+  // MySQL identifies duplicates using the installed primary key collation. Lock
+  // a duplicate without changing it, then update only an exact identity match.
+  const [insert, parameters] = repository.createQueryBuilder().insert().values(record).getQueryAndParameters();
+  await manager.query(`${insert} ON DUPLICATE KEY UPDATE \`owner_id\` = \`owner_id\``, parameters);
+  const stored = await repository.createQueryBuilder("policy")
+    .where(policyIdentityPredicate(manager.connection, "policy."), record)
+    .setLock("pessimistic_write").getOne();
+  if (stored === null) throw tenantRecordNotFound();
+  if (stored.state !== record.state || stored.value !== record.value) {
+    await repository.createQueryBuilder().update().set({ state: record.state, value: record.value })
+      .where(policyIdentityPredicate(manager.connection), record).execute();
+  }
 }
 
 function resolutionIsolationLevel(
@@ -428,16 +427,7 @@ export function createPolicyAssignmentRepository(
         }
         throw error;
       }
-      return access.read(async (manager) => {
-        const row = await manager.getRepository(policyAssignmentEntityName).findOneBy(whereFor(
-          organizationId,
-          validated,
-          key,
-        ));
-        return row === null
-          ? null
-          : assignmentFromRow(row as unknown as PolicyAssignmentRecord);
-      });
+      return access.read((manager) => loadAssignment(manager, organizationId, validated.kind, validated.ownerId, key));
     },
     async put(context, assignment) {
       const organizationId = requireTrustedOrganizationId(context);
@@ -452,10 +442,7 @@ export function createPolicyAssignmentRepository(
       try {
         return await access.write(async (manager) => {
           await requireOwner(manager, owner);
-          await manager.getRepository(policyAssignmentEntityName).upsert(
-            assignmentRecord(validated),
-            ["organizationId", "ownerKind", "ownerId", "policyKey"],
-          );
+          await putAssignment(manager, assignmentRecord(validated));
           return validated;
         });
       } catch (error) {
@@ -469,9 +456,10 @@ export function createPolicyAssignmentRepository(
       try {
         await access.write(async (manager) => {
           await requireOwner(manager, owner);
-          const result = await manager.getRepository(policyAssignmentEntityName).delete(
-            whereFor(organizationId, owner, policyKey),
-          );
+          const result = await manager.getRepository(policyAssignmentEntityName).createQueryBuilder().delete()
+            .where(policyIdentityPredicate(manager.connection), {
+              organizationId, ownerKind: owner.kind, ownerId: owner.ownerId, policyKey,
+            }).execute();
           if (result.affected !== 1) {
             throw tenantRecordNotFound();
           }
@@ -486,9 +474,12 @@ export function createPolicyAssignmentRepository(
       return access.write(async (manager) => {
         if (audienceOfferingId !== undefined) {
           const serviceOfferingId = requireIdentifier(audienceOfferingId);
+          const exact = (left: string, right: string) => exactIdentityComparison(manager.connection, left, right);
           if (validatedInput.localOwner?.kind !== "OFFERING" || validatedInput.localOwner.ownerId !== serviceOfferingId
             || !await applyActiveOfferingAudience(manager.getRepository(serviceOfferingEntityName)
-              .createQueryBuilder("offering").where({ organizationId, serviceOfferingId }), "offering",
+              .createQueryBuilder("offering")
+              .where(exact("offering.organizationId", ":organizationId"), { organizationId })
+              .andWhere(exact("offering.serviceOfferingId", ":serviceOfferingId"), { serviceOfferingId }), "offering",
             context.principal.kind === "principal" ? context.principal.principalId : null).getExists()) {
             throw tenantRecordNotFound();
           }

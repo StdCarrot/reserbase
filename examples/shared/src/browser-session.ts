@@ -2,6 +2,7 @@ export const CUSTOMER_SESSION_HEADER = "x-reserbase-example-session";
 export const CUSTOMER_SESSION_PATH = "/browser-session";
 const ANONYMOUS_SESSION = "anonymous";
 const SESSION_CHANGE_EVENT = "reserbase:sessionchange";
+const SESSION_CHECK_TIMEOUT_MS = 4_000;
 
 interface BrowserSessionSnapshot {
   readonly generation?: string;
@@ -34,6 +35,12 @@ export function createBrowserSessionObserver(apiPath: string) {
           request = undefined;
           return;
         }
+        const timeout = window.setTimeout(() => {
+          request = undefined;
+          controller.abort();
+          publish({ ...snapshot, checking: true });
+        }, SESSION_CHECK_TIMEOUT_MS);
+        controller.signal.addEventListener("abort", () => window.clearTimeout(timeout), { once: true });
         try {
           const response = await fetch(new Request(`${window.location.origin}${apiPath}${CUSTOMER_SESSION_PATH}`, {
             cache: "no-store", credentials: "same-origin", redirect: "error", signal: controller.signal,
@@ -56,6 +63,7 @@ export function createBrowserSessionObserver(apiPath: string) {
         } catch {
           if (!controller.signal.aborted) publish({ ...snapshot, checking: true });
         } finally {
+          window.clearTimeout(timeout);
           if (request === controller) request = undefined;
         }
       };

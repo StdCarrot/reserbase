@@ -100,7 +100,7 @@ function withCanonicalSessionCookie(request: Request) {
   const cookies = request.headers.get("cookie");
   if (cookies === null) return request;
   const filtered = cookies.split(";").filter((cookie) => (
-    cookie.trim().split("=", 1)[0] !== "reserbase_session"
+    cookie.split("=", 1)[0]?.trim() !== "reserbase_session"
   )).join(";");
   if (filtered === cookies) return request;
   const headers = new Headers(request.headers);
@@ -167,6 +167,8 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
   const authInteractionBasePath = identityConfiguration.interactionBasePath;
   const mfaRequiredOrganizationIds = identityConfiguration.mfaRequiredOrganizationIds;
   const permissionVersion = config.permissionVersion ?? (async () => 0);
+  const externalProviders = (config.externalProviders ?? []).map((provider) => ({ ...provider }));
+  const externalProviderIds = new Set(externalProviders.map(({ id }) => id));
   const normalizeAuthRequest = config.requestContext === undefined
     ? (request: Request) => request
     : withCanonicalSessionCookie;
@@ -240,12 +242,18 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
     return initialized;
   };
   const externalIdentity = createExternalIdentityService({ credentialProtectionKey, dataSource });
+  function requireExternalProvider(providerId: string) {
+    if (!externalProviderIds.has(providerId)) throw new TypeError("External identity transaction is invalid.");
+  }
+
   const externalSignIn: ReferenceReserbaseHost["externalSignIn"] = {
     async begin(input) {
+      requireExternalProvider(input.providerId);
       await initializeReferenceCompositionDataSource();
       return externalIdentity.begin(input);
     },
     async complete({ authorize, providerId, redirectUri, state, verifier }) {
+      requireExternalProvider(providerId);
       await initializeReferenceCompositionDataSource();
       const { principalId } = await externalIdentity.complete({
         expectedTransaction: { providerId, redirectUri }, state, verifier,
@@ -360,7 +368,7 @@ export function createReferenceReserbase(config: ReferenceReserbaseConfig): Refe
   } satisfies ReserbaseConfig);
   const core = createReserbase(coreConfig);
   const authInteractionService = createAuthInteractionService({
-    externalProviders: config.externalProviders,
+    externalProviders,
     identity: authAdapter.identity,
     interactionBasePath: authInteractionBasePath,
     permissionVersion,

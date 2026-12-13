@@ -748,6 +748,17 @@ function hasPendingAssignment(booking: Booking) {
   );
 }
 
+async function requireLiveBookingHolds(manager: EntityManager, bookings: readonly Booking[]) {
+  const deadlines = bookings.flatMap((booking) => (
+    booking.status === "HOLD" && booking.holdExpiresInstant !== null ? [booking.holdExpiresInstant] : []
+  ));
+  if (deadlines.length === 0) return;
+  const now = (await readDatabaseTime(manager, { wallClock: true })).toISOString();
+  if (deadlines.some((deadline) => now >= deadline)) {
+    throw new TypeError("Booking hold has expired.");
+  }
+}
+
 function requireSameIdentity(current: Booking, next: Booking, occurrenceTransfer: boolean) {
   if (!occurrenceTransfer && current.occurrenceId !== next.occurrenceId) {
     throw tenantRecordNotFound();
@@ -1085,7 +1096,6 @@ export function createTypeOrmBookingTransitionRepository(
         createInventoryAllocationInputs(
           replacements.flatMap(({ allocations }) => allocations),
         ),
-        databaseTime,
         excludedBookingIds,
       );
       await adjustReplacementOccurrences(
@@ -1093,6 +1103,7 @@ export function createTypeOrmBookingTransitionRepository(
         plannedPairs,
         databaseTime,
       );
+      await requireLiveBookingHolds(activeManager, plannedPairs.map(({ current }) => current));
       for (const replacement of replacements) {
         await activeManager.getRepository(bookingEntityName).insert(
           bookingRecord(replacement) as unknown as ObjectLiteral,
@@ -1266,16 +1277,12 @@ export function createTypeOrmBookingTransitionRepository(
           organizationId,
           persistedNext.timeZone,
           persistedNext.allocations,
-          databaseTime,
           current === null ? [] : [current.bookingId],
         );
       }
       // Operational changes can wait for replacement inventory after constructing the transition.
-      if (options.operation !== undefined && current?.status === "HOLD" && current.holdExpiresInstant !== null) {
-        const now = await readDatabaseTime(activeManager, { wallClock: true });
-        if (now.toISOString() >= current.holdExpiresInstant) {
-          throw new TypeError("Booking hold has expired.");
-        }
+      if (options.operation !== undefined && current !== null) {
+        await requireLiveBookingHolds(activeManager, [current]);
       }
       if (occurrenceTransfer && current !== null) {
         await adjustReplacementOccurrences(activeManager, [{ current, replacement: persistedNext }], databaseTime);

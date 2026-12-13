@@ -1,4 +1,4 @@
-import { IsNull, type DataSource, type EntityManager } from "typeorm";
+import { IsNull, MoreThan, Or, type DataSource, type EntityManager } from "typeorm";
 
 import {
   apiCredentialEntityName,
@@ -94,6 +94,7 @@ export function createTypeOrmExchangeCredentialRepository(
             input.organizationId,
             "Organization identifier",
           ),
+          expiresAt: Or(IsNull(), MoreThan(now)),
           revokedAt: IsNull(),
         }, { lastUsedAt: now });
         return result.affected === 1 ? now : undefined;
@@ -191,6 +192,7 @@ export function createTypeOrmExchangeCredentialRepository(
             input.principalId,
             "Principal identifier",
           ),
+          expiresAt: Or(IsNull(), MoreThan(now)),
           revokedAt: IsNull(),
         }, { lastUsedAt: now });
         return result.affected === 1 ? now : undefined;

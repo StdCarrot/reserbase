@@ -1036,6 +1036,20 @@ function providerErrorCode(error: unknown) {
     : undefined;
 }
 
+class ProviderRequestError extends Error {
+  constructor(readonly code: unknown) {
+    super("The provider request did not return an outcome.");
+  }
+}
+
+async function requestProvider<T>(send: () => Promise<T>) {
+  try {
+    return await send();
+  } catch (error) {
+    throw new ProviderRequestError(providerErrorCode(error));
+  }
+}
+
 function preparePaymentCreateDispatch(
   dataSource: DataSource,
   context: TrustedOrganizationContext,
@@ -1177,25 +1191,25 @@ export function createPaymentProviderDispatchHandler(config: Readonly<{
             if (current.state !== "CANCEL_PENDING") return;
             const reference = current.providerReference;
             if (reference === null) {
-              const discovered = await config.provider.reconcilePayment({
+              const discovered = await requestProvider(() => config.provider.reconcilePayment({
                 organizationId: current.organizationId,
                 paymentIntentId: current.paymentIntentId,
                 providerReference: null,
-              }, { signal: execution.signal });
+              }, { signal: execution.signal }));
               await applyPayment(context, intentId, discovered);
               return;
             }
-            const cancelled = await config.provider.cancel({
+            const cancelled = await requestProvider(() => config.provider.cancel({
               organizationId: current.organizationId,
               paymentIntentId: current.paymentIntentId,
               providerReference: reference,
-            }, { signal: execution.signal });
+            }, { signal: execution.signal }));
             const outcome = cancelled.kind === "FAILED"
-              ? await config.provider.reconcilePayment({
+              ? await requestProvider(() => config.provider.reconcilePayment({
                   organizationId: intent.organizationId,
                   paymentIntentId: intent.paymentIntentId,
                   providerReference: reference,
-                }, { signal: execution.signal })
+                }, { signal: execution.signal }))
               : cancelled;
             const reconciled = await applyPayment(context, intentId, outcome);
             if (reconciled.state === "CANCEL_PENDING") {
@@ -1211,18 +1225,18 @@ export function createPaymentProviderDispatchHandler(config: Readonly<{
             : { intent, reconcileOnly: true };
           if (prepared === null) return;
           const current = prepared.intent;
-          const result = !prepared.reconcileOnly
-            ? await config.provider.createIntent({
+          const result = await requestProvider(() => !prepared.reconcileOnly
+            ? config.provider.createIntent({
                 organizationId: current.organizationId,
                 paymentIntentId: current.paymentIntentId,
                 amountMinor: current.amountMinor,
                 currency: current.currency,
               }, { signal: execution.signal })
-            : await config.provider.reconcilePayment({
+            : config.provider.reconcilePayment({
                 organizationId: current.organizationId,
                 paymentIntentId: current.paymentIntentId,
                 providerReference: current.providerReference,
-              }, { signal: execution.signal });
+              }, { signal: execution.signal }));
           await applyPayment(context, intentId, result);
           return;
         }
@@ -1242,9 +1256,9 @@ export function createPaymentProviderDispatchHandler(config: Readonly<{
           currency: refund.currency,
           mode: refund.mode,
         }, options);
-        const result = operation === "REFUND"
-          ? await dispatch()
-          : await config.provider.reconcileRefund({
+        const result = await requestProvider(() => operation === "REFUND"
+          ? dispatch()
+          : config.provider.reconcileRefund({
               organizationId: refund.organizationId,
               paymentIntentId: refund.paymentIntentId,
               refundIntentId: refund.refundIntentId,
@@ -1255,10 +1269,11 @@ export function createPaymentProviderDispatchHandler(config: Readonly<{
                 return dispatch();
               }
               throw error;
-            });
+            }));
         await applyRefund(context, intentId, result);
       } catch (error) {
-        const code = providerErrorCode(error);
+        if (!(error instanceof ProviderRequestError)) throw error;
+        const { code } = error;
         if (operation === "CANCEL" && code === "PROVIDER_INTENT_NOT_FOUND") {
           throw new JobTransientError(
             "PAYMENT_CANCELLATION_PENDING",
@@ -1266,28 +1281,24 @@ export function createPaymentProviderDispatchHandler(config: Readonly<{
           );
         }
         if (operation === "REFUND" || operation === "RECONCILE_REFUND") {
-          if (typeof code === "string" && code.startsWith("PROVIDER_")) {
-            await markProviderOutcomeUnresolved(config.dataSource, context, "refund", intentId);
-            throw new JobTransientError(
-              "REFUND_PROVIDER_OUTCOME_UNRESOLVED",
-              "The refund provider result requires reconciliation.",
-            );
-          }
-        }
-        if (code === "PROVIDER_TIMEOUT" || code === "PROVIDER_INTENT_NOT_FOUND") {
-          await markProviderOutcomeUnresolved(config.dataSource, context, "payment", intentId);
+          await markProviderOutcomeUnresolved(config.dataSource, context, "refund", intentId);
           throw new JobTransientError(
-            code === "PROVIDER_TIMEOUT" ? "PAYMENT_PROVIDER_TIMEOUT" : "PAYMENT_PROVIDER_OUTCOME_UNRESOLVED",
-            "The payment provider result requires reconciliation.",
+            "REFUND_PROVIDER_OUTCOME_UNRESOLVED",
+            "The refund provider result requires reconciliation.",
           );
         }
-        if (typeof code === "string" && code.startsWith("PROVIDER_")) {
+        if (typeof code === "string" && code.startsWith("PROVIDER_")
+          && code !== "PROVIDER_TIMEOUT" && code !== "PROVIDER_INTENT_NOT_FOUND") {
           throw new JobPermanentError(
             "PAYMENT_PROVIDER_REJECTED",
             "The payment provider rejected the dispatch request.",
           );
         }
-        throw error;
+        await markProviderOutcomeUnresolved(config.dataSource, context, "payment", intentId);
+        throw new JobTransientError(
+          code === "PROVIDER_TIMEOUT" ? "PAYMENT_PROVIDER_TIMEOUT" : "PAYMENT_PROVIDER_OUTCOME_UNRESOLVED",
+          "The payment provider result requires reconciliation.",
+        );
       }
     },
   });

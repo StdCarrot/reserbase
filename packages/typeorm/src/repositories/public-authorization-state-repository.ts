@@ -18,7 +18,6 @@ import {
 import { occurrenceEntityName, type OccurrenceRecord } from "../entities/occurrence.js";
 import { organizationEntityName } from "../entities/organization.js";
 import { principalEntityName } from "../entities/principal.js";
-import { principalSystemRoleEntityName } from "../entities/principal-system-role.js";
 import { paymentIntentEntityName } from "../entities/payment-intent.js";
 import { refundIntentEntityName } from "../entities/refund-intent.js";
 import {
@@ -44,7 +43,7 @@ import {
   waitlistEntryEntityName,
   type WaitlistEntryRecord,
 } from "../entities/waitlist-entry.js";
-import { createTypeOrmPublicTenancyRepositories } from "./public-tenancy-repository.js";
+import { createTypeOrmPublicTenancyRepositories, hasExactSystemAdministrator } from "./public-tenancy-repository.js";
 import { exactIdentityComparison } from "./exact-identity.js";
 import { applyActiveOfferingAudience } from "./offering-invitations.js";
 import { runDatabaseOperation } from "./transaction.js";
@@ -197,14 +196,7 @@ export function createTypeOrmPublicAuthorizationStateRepository(
 
   return Object.freeze<PublicAuthorizationStateRepository>({
     async hasSystemAdministrator(principalId) {
-      const normalizedPrincipalId = requireIdentifier(principalId);
-      return runDatabaseOperation(dataSource, () => (
-        dataSource.getRepository(principalSystemRoleEntityName).createQueryBuilder("systemRole")
-          .innerJoin(principalEntityName, "principal", exact("principal.principalId", "systemRole.principalId"))
-          .where(exact("systemRole.principalId", ":principalId"), { principalId: normalizedPrincipalId })
-          .andWhere("systemRole.role = :role", { role: "SYSTEM_ADMIN" })
-          .getExists()
-      ));
+      return hasExactSystemAdministrator(dataSource, principalId);
     },
 
     async hasActiveOrganization(scope) {
@@ -306,26 +298,35 @@ export function createTypeOrmPublicAuthorizationStateRepository(
       const recurrenceId = suppliedRecurrenceId === undefined ? undefined : requireIdentifier(suppliedRecurrenceId);
       return runDatabaseOperation(dataSource, async () => {
         const series = await dataSource.getRepository<BookingSeriesRecord>(bookingSeriesEntityName)
-          .findOneBy({ organizationId, bookingSeriesId });
+          .createQueryBuilder("series").select("series.scopeNodeId")
+          .where(exact("series.organizationId", ":organizationId"), { organizationId })
+          .andWhere(exact("series.bookingSeriesId", ":bookingSeriesId"), { bookingSeriesId }).getOne();
         if (series === null) return null;
-        const repository = dataSource.getRepository<BookingRecord>(bookingEntityName);
-        const identity = { organizationId, bookingSeriesId };
-        const select = { bookingId: true, scopeNodeId: true };
-        let bookings = await repository.find({
-          where: { ...identity, status: In(["HOLD", "PENDING", "CONFIRMED"]), ...(recurrenceId === undefined ? {} : { recurrenceId }) },
-          select,
+        const candidates = dataSource.getRepository<BookingRecord>(bookingEntityName)
+          .createQueryBuilder("booking").select(["booking.bookingId", "booking.scopeNodeId"])
+          .where(exact("booking.organizationId", ":organizationId"), { organizationId })
+          .andWhere(exact("booking.bookingSeriesId", ":bookingSeriesId"), { bookingSeriesId });
+        const active = candidates.clone().andWhere("booking.status IN (:...statuses)", {
+          statuses: ["HOLD", "PENDING", "CONFIRMED"],
         });
+        if (recurrenceId !== undefined) {
+          active.andWhere(exact("booking.recurrenceId", ":recurrenceId"), { recurrenceId });
+        }
+        let bookings = await active.getMany();
         if (bookings.length === 0) {
           if (recurrenceId !== undefined) return null;
-          bookings = await repository.find({ where: identity, select });
+          bookings = await candidates.getMany();
         }
+        const bookingIds = new Set(bookings.map(({ bookingId }) => bookingId));
         const allocations = bookings.length === 0 ? []
           : await dataSource.getRepository<BookingAllocationRecord>(bookingAllocationEntityName)
-            .find({ where: { organizationId, bookingId: In(bookings.map(({ bookingId }) => bookingId)), targetKind: "RESOURCE" },
-              select: { targetId: true } });
+            .createQueryBuilder("allocation").select(["allocation.bookingId", "allocation.targetId"])
+            .where(exact("allocation.organizationId", ":organizationId"), { organizationId })
+            .andWhere("allocation.bookingId IN (:...bookingIds)", { bookingIds: [...bookingIds] })
+            .andWhere("allocation.targetKind = 'RESOURCE'").getMany();
         return {
           scopeNodeIds: identifiers([series.scopeNodeId, ...bookings.map(({ scopeNodeId }) => scopeNodeId)]),
-          resourceIds: identifiers(allocations.map(({ targetId }) => targetId)),
+          resourceIds: identifiers(allocations.filter(({ bookingId }) => bookingIds.has(bookingId)).map(({ targetId }) => targetId)),
         };
       });
     },
@@ -479,14 +480,14 @@ export function createTypeOrmPublicAuthorizationStateRepository(
 
     async isBookingSeriesOwnedBy(scope, principalId, bookingSeriesId) {
       const activeOrganizationId = organizationId(scope);
-      return runDatabaseOperation(dataSource, async () => (
-        await dataSource.getRepository<BookingSeriesRecord>(
+      return runDatabaseOperation(dataSource, () => (
+        dataSource.getRepository<BookingSeriesRecord>(
           bookingSeriesEntityName,
-        ).countBy({
-          organizationId: activeOrganizationId,
-          bookingSeriesId: requireIdentifier(bookingSeriesId),
-          createdByPrincipalId: requireIdentifier(principalId),
-        }) === 1
+        ).createQueryBuilder("series")
+          .where(exact("series.organizationId", ":organizationId"), { organizationId: activeOrganizationId })
+          .andWhere(exact("series.bookingSeriesId", ":bookingSeriesId"), { bookingSeriesId: requireIdentifier(bookingSeriesId) })
+          .andWhere(exact("series.createdByPrincipalId", ":principalId"), { principalId: requireIdentifier(principalId) })
+          .getExists()
       ));
     },
 

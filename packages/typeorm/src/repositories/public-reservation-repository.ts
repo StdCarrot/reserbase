@@ -731,10 +731,9 @@ export function createTypeOrmPublicBookingQueryRepository(
       return runDatabaseOperation(dataSource, async () => {
         const row = await dataSource.manager.getRepository<BookingSeriesRecord>(
           bookingSeriesEntityName,
-        ).findOneBy({
-          organizationId: ownerOrganizationId,
-          bookingSeriesId: id,
-        });
+        ).createQueryBuilder("series")
+          .where(exact("series.organizationId", ":organizationId"), { organizationId: ownerOrganizationId })
+          .andWhere(exact("series.bookingSeriesId", ":bookingSeriesId"), { bookingSeriesId: id }).getOne();
         return row === null ? null : seriesFromRecord(row);
       });
     },

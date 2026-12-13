@@ -200,6 +200,18 @@ describe("versioned REST API", () => {
     expect(contextual).toHaveBeenCalledTimes(6);
   });
 
+  test.each(["/liveness", "/readiness", "/migrations", "/health"])(
+    "rejects a context read at the reserved probe path %s",
+    (path) => {
+      expect(() => createReserbaseServer({
+        core: core(),
+        dataSource: { isInitialized: true },
+        publicMountPaths: createPublicMountPaths({ apiPath: "/api/reserbase" }),
+        restContextPolicy: { read: { path, result: () => ({ generation: "anonymous" }) } },
+      })).toThrow("The REST context read path collides with an operational probe.");
+    },
+  );
+
   test("validates availability query inputs before invoking the operation", async () => {
     const operations = operationRegistry();
     const instance = server({ operations });

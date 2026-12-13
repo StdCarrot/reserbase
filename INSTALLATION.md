@@ -96,9 +96,11 @@ For remote MySQL, use the server DNS name in the connection URL. The generated h
 
 Review and [apply migrations](MIGRATIONS.md) on the target database before starting traffic. Set `RESERBASE_OPERATIONAL_PROBE_TOKEN` in the deployment secret store for the generated host. Build and start the host with its production Next.js commands, then verify [readiness and migration state](OPERATIONS.md#health-and-migration-checks) with the probe credential. For the customer API, see the [embedded booking host](docs/en/booking-host.md). See the [example catalog](docs/en/examples.md) for reference compositions.
 
+## Upgrade an existing host
+
 An existing generated shim can keep its host routes and add probe access through the host adapter. In the object returned from `createServerConfig`, add `operationalProbeAccess: createOperationalProbeBearerAccess(process.env.RESERBASE_OPERATIONAL_PROBE_TOKEN)` and import the helper from `@reserbase/server`. The installer preserves an existing managed shim, so upgrading the packages alone does not add this configuration.
 
-Upgrade an existing administration page to use the mounted adapter's request context. Resolve its server session with `prepareNextRequest(request, instance.requestContext)`, read the configured CSRF cookie, and pass the token and configured header name to `AdminApp`. Pass the mounted operation names in `availableOperations` to keep actions aligned with the host's registered services. Use the same public origin as the API route. [Reference administration page](apps/reference-next/app/admin/reserbase/[[...path]]/page.tsx).
+Update existing administration pages in place. The installer preserves previously generated pages. Resolve the server session with `prepareNextRequest(request, instance.requestContext)`. Pass the adapter's `csrfCookieName` and `csrfHeaderName` to `AdminApp` and pass the cookie's value as `csrfToken` when present. The browser sign-in flow must rotate the readable CSRF proof when it replaces the session and remove it on sign-out. Users with older sessions can sign in again to obtain the proof. Pass the mounted operation names in `availableOperations` and use the same public origin as the API route. [Reference administration page](apps/reference-next/app/admin/reserbase/[[...path]]/page.tsx).
 
 Review [interactive account and OAuth changes](OPERATIONS.md#interactive-account-and-oauth-upgrades) before upgrading a host that uses the bundled identity flows.
 

@@ -122,7 +122,7 @@ describe("exchange and CalDAV credentials", () => {
     }
   });
 
-  async function createService() {
+  async function createService(permissionVersion = async () => 7) {
     const signingKeys = createOAuthSigningKeyService({
       credentialProtectionKey,
       dataSource,
@@ -139,7 +139,7 @@ describe("exchange and CalDAV credentials", () => {
         credentialProtectionKey,
         dataSource,
         issuer: "https://auth.reserbase.test",
-        permissionVersion: async () => 7,
+        permissionVersion,
         repository: createTypeOrmExchangeCredentialRepository(dataSource),
       }),
       signingKeys,
@@ -362,6 +362,29 @@ describe("exchange and CalDAV credentials", () => {
     );
   });
 
+  test("rejects exchange when the credential expires before recording its use", async () => {
+    const credentials = dataSource.getRepository("ReserbaseApiCredential");
+    const organizationId = "organization-1";
+    const principalId = "user-1";
+    const { service } = await createService(async () => {
+      await credentials.update({ organizationId, principalId }, { expiresAt: new Date(0) });
+      return 7;
+    });
+    const { credential, secret } = await service.createApiCredential({
+      expiresAt: new Date(Date.now() + 60_000),
+      label: "Expiring automation",
+      organizationId,
+      principalId,
+      scopes: ["booking:read"],
+      subjectKind: "USER",
+    });
+    await expect(service.exchangeApiCredential({ apiCredential: secret, organizationId }))
+      .rejects.toThrow("API credential is invalid.");
+    await expect(credentials.findOneByOrFail({ credentialId: credential.credentialId }))
+      .resolves.toMatchObject({ lastUsedAt: null });
+    expect(audits.map(({ action }) => action)).toEqual(["auth.api-credential.created"]);
+  });
+
   test.each([
     ["expires", { expiresAt: new Date(0) }],
     ["changes organization", { organizationId: "organization-2" }],
@@ -458,6 +481,10 @@ describe("exchange and CalDAV credentials", () => {
       organizationId: "organization-1",
       principalId: "user-1",
     })).resolves.toBeUndefined();
+    const passwords = dataSource.getRepository("ReserbaseApplicationPassword");
+    await expect(passwords.findOneByOrFail({
+      applicationPasswordId: expired.credential.applicationPasswordId,
+    })).resolves.toMatchObject({ lastUsedAt: null });
 
     const rejected = await captureRejectedOperation(async () => {
       await service.exchangeApiCredential({
@@ -496,6 +523,26 @@ describe("exchange and CalDAV credentials", () => {
       rejected,
       rejectedExpired,
     );
+  });
+
+  test("requires current CalDAV membership before recording credential use", async () => {
+    const { service } = await createService();
+    const organizationId = "organization-1";
+    const principalId = "user-1";
+    const issued = await service.createApplicationPassword({ label: "Desktop calendar", organizationId, principalId });
+    const verify = () => service.verifyCalDavBasic({ applicationPassword: issued.secret, organizationId, principalId });
+    const passwords = dataSource.getRepository("ReserbaseApplicationPassword");
+    const findPassword = () => passwords.findOneByOrFail({ applicationPasswordId: issued.credential.applicationPasswordId });
+    const memberships = dataSource.getRepository("ReserbaseMembership");
+    const membership = { membershipId: "membership-user-1" };
+
+    await memberships.update(membership, { state: "INACTIVE" });
+    await expect(verify()).resolves.toBeUndefined();
+    await expect(findPassword()).resolves.toMatchObject({ lastUsedAt: null });
+
+    await memberships.update(membership, { state: "ACTIVE" });
+    await expect(verify()).resolves.toMatchObject({ organizationId, principalId });
+    await expect(findPassword()).resolves.toMatchObject({ lastUsedAt: expect.any(Date) });
   });
 
   test("rejects raw API credentials on general endpoints and application passwords at exchange", async () => {

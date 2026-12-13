@@ -671,6 +671,31 @@ export function preparePublicOperationalAllocations(
   ));
 }
 
+export function preparePublicRescheduleAllocations(
+  booking: Booking,
+  source: BookingCommandSourceSnapshot,
+  selections: readonly PublicResourceSelection[],
+  startInstant: string,
+  endInstant: string,
+  timeZone: string,
+) {
+  if (selections.length === 0) {
+    return createInventoryAllocationInputs(booking.allocations.map((allocation) => ({
+      ...allocation,
+      bookingAllocationId: randomUUID(),
+      allocationStartInstant: startInstant,
+      allocationEndInstant: endInstant,
+      timeZone,
+    })));
+  }
+  const hasPendingAssignment = booking.policySnapshot.assignmentRequirementIds.some((requirementId) => (
+    booking.unmetRequirements.includes(requirementId)
+  ));
+  return (hasPendingAssignment ? allocationInputs : preparePublicOperationalAllocations)(
+    source, selections, startInstant, endInstant, timeZone,
+  );
+}
+
 export function createBookingService(config: Readonly<{
   dataSource: DataSource;
   calendarBasePath?: string;
@@ -1135,20 +1160,9 @@ export function createBookingService(config: Readonly<{
             ?? (input.requestedTime.kind === "ON_DEMAND"
               ? input.requestedTime.timeZone
               : "");
-          const hasPendingAssignment = booking.policySnapshot.assignmentRequirementIds.some((requirementId) => (
-            booking.unmetRequirements.includes(requirementId)
-          ));
-          const replacements = input.resourceSelections.length === 0
-            ? createInventoryAllocationInputs(booking.allocations.map((allocation) => ({
-                ...allocation,
-                bookingAllocationId: randomUUID(),
-                allocationStartInstant: startInstant,
-                allocationEndInstant: endInstant,
-                timeZone,
-              })))
-            : (hasPendingAssignment ? allocationInputs : preparePublicOperationalAllocations)(
-                source, input.resourceSelections, startInstant, endInstant, timeZone,
-              );
+          const replacements = preparePublicRescheduleAllocations(
+            booking, source, input.resourceSelections, startInstant, endInstant, timeZone,
+          );
           const authority = await requireParticipantOrManager(
             repository,
             context,

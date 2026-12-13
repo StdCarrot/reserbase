@@ -28,6 +28,7 @@ import type {
 import { membershipScopeAssignmentEntityName } from "../entities/membership-scope-assignment.js";
 import { membershipEntityName } from "../entities/membership.js";
 import { organizationEntityName } from "../entities/organization.js";
+import { principalEntityName } from "../entities/principal.js";
 import { principalSystemRoleEntityName } from "../entities/principal-system-role.js";
 import { scopeAncestryEntityName } from "../entities/scope-ancestry.js";
 import { scopeNodeEntityName } from "../entities/scope-node.js";
@@ -165,18 +166,23 @@ async function findMembership(
   });
 }
 
+export function hasExactSystemAdministrator(dataSource: DataSource, principalId: string): Promise<boolean> {
+  const normalizedPrincipalId = requireIdentifier(principalId);
+  const exact = (left: string, right: string) => exactIdentityComparison(dataSource, left, right);
+  return runDatabaseOperation(dataSource, () => dataSource.getRepository(principalSystemRoleEntityName)
+    .createQueryBuilder("systemRole")
+    .innerJoin(principalEntityName, "principal", exact("principal.principalId", "systemRole.principalId"))
+    .where(exact("systemRole.principalId", ":principalId"), { principalId: normalizedPrincipalId })
+    .andWhere(exact("systemRole.role", ":role"), { role: "SYSTEM_ADMIN" }).getExists());
+}
+
 function createPublicSystemOrganizationRepository(
   dataSource: DataSource,
 ): PublicSystemOrganizationRepository {
   const organizations = dataSource.getRepository(organizationEntityName);
-  const systemRoles = dataSource.getRepository(principalSystemRoleEntityName);
   return Object.freeze({
     async hasSystemAdministrator(principalId) {
-      const normalizedPrincipalId = requireIdentifier(principalId);
-      return runDatabaseOperation(dataSource, () => systemRoles.existsBy({
-        principalId: normalizedPrincipalId,
-        role: "SYSTEM_ADMIN",
-      }));
+      return hasExactSystemAdministrator(dataSource, principalId);
     },
     async list(scope, query) {
       requireSystemScope(scope);

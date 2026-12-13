@@ -945,6 +945,63 @@ test.each(["before request", "during response body", "never"])("protects vehicle
   }
 });
 
+test("checks the mounted session before returning a decoded client result to extensions", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const cookieName = "admin-client-proof";
+  const setProof = (value: string) => { document.cookie = `${cookieName}=${value}; Path=/`; };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const body = Promise.withResolvers<unknown>();
+  const response = Response.json({});
+  const readBody = vi.spyOn(response, "json").mockReturnValue(body.promise);
+  vi.stubGlobal("fetch", vi.fn(async () => response));
+  let client: ReturnType<typeof createAdminPublicClient> | undefined;
+  try {
+    setProof("first");
+    await act(async () => root.render(<AdminApp
+      apiBaseUrl="/api/reserbase/v1"
+      mountPath="/operations"
+      currentPath="/operations/extensions/fixture/lookup"
+      csrfToken="first"
+      csrfCookieName={cookieName}
+      extensionPages={[{
+        id: "extension.fixture.lookup",
+        extensionName: "fixture",
+        name: "lookup",
+        label: "Lookup",
+        path: "/extensions/fixture/lookup",
+        capability: "fixtureRead",
+        render(input) {
+          client = input.client;
+          return null;
+        },
+      }]}
+      session={{
+        authenticated: true,
+        organizationId: "sample-library",
+        locale: "en",
+        timeZone: "UTC",
+        requestId: "request",
+        capabilities: { fixtureRead: true },
+      }}
+    />));
+
+    const result = client!.query("booking.list").catch((error: unknown) => error);
+    await act(async () => {});
+    expect(readBody).toHaveBeenCalledOnce();
+    setProof("replacement");
+    await act(async () => body.resolve({ items: [], nextCursor: null }));
+
+    expect(await result).toMatchObject({ name: "AbortError" });
+    expect(container.textContent).toContain("Your browser session changed.");
+  } finally {
+    await act(async () => root.unmount());
+    document.cookie = `${cookieName}=; Max-Age=0; Path=/`;
+    vi.unstubAllGlobals();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  }
+});
+
 test.each([
   {
     page: "organization",

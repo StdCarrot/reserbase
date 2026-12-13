@@ -406,7 +406,6 @@ async function reserveInManager(
       actor.organizationId,
       effectiveInput.timeZone,
       effectiveInput.allocations,
-      databaseTime,
     );
   } else {
     const targets = new Map<string, {
@@ -425,6 +424,7 @@ async function reserveInManager(
       });
     }
     await ensureAndLockGuards(manager, guards);
+    const capacityTime = await readDatabaseTime(manager, { wallClock: true });
     for (const { allocations, resource } of targets.values()) {
       if (resource.capacityState === "UNLIMITED") {
         continue;
@@ -433,7 +433,7 @@ async function reserveInManager(
         manager,
         actor.organizationId,
         allocations,
-        databaseTime,
+        capacityTime,
       );
       if (
         !capacityFits(

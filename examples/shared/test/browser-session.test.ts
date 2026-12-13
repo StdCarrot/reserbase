@@ -10,6 +10,8 @@ function browser() {
     location: { origin: "https://example.test" },
     setInterval,
     clearInterval,
+    setTimeout,
+    clearTimeout,
   });
   const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
   const fetch = vi.fn<typeof globalThis.fetch>();
@@ -75,6 +77,35 @@ test("revalidates on focus during a polling backoff and resumes visible checks a
   await vi.advanceTimersByTimeAsync(2_000);
   expect(observer.getSnapshot()).toEqual({ checking: false, generation: "anonymous" });
   expect(fetch).toHaveBeenCalledTimes(5);
+
+  unsubscribe();
+});
+
+test("hides the current session when a stalled poll expires and uses the next generation", async () => {
+  const { fetch } = browser();
+  const stalled = Promise.withResolvers<Response>();
+  const current = Promise.withResolvers<Response>();
+  fetch
+    .mockResolvedValueOnce(Response.json({ generation: initialGeneration }))
+    .mockReturnValueOnce(stalled.promise)
+    .mockReturnValueOnce(current.promise);
+  const observer = createBrowserSessionObserver("/api/reserbase/v1");
+  const unsubscribe = observer.subscribe(vi.fn());
+
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(observer.getSnapshot()).toEqual({ checking: false, generation: initialGeneration });
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect((fetch.mock.calls[1]?.[0] as Request).signal.aborted).toBe(true);
+  expect(observer.getSnapshot().checking).toBe(true);
+
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  current.resolve(Response.json({ generation: replacementGeneration }));
+  await vi.advanceTimersByTimeAsync(0);
+  stalled.resolve(Response.json({ generation: initialGeneration }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(observer.getSnapshot()).toEqual({ checking: false, generation: replacementGeneration });
 
   unsubscribe();
 });

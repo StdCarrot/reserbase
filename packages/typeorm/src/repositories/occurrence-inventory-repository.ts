@@ -310,7 +310,6 @@ async function reserveInManager(
       actor.organizationId,
       effectiveInput.timeZone,
       effectiveInput.allocations ?? [],
-      databaseTime,
     );
   }
   await incrementFiniteInventory(

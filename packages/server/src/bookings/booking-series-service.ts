@@ -36,14 +36,14 @@ import {
   type TypeOrmBookingSeriesRepository,
   type TypeOrmBookingSeriesRepositoryOptions,
 } from "@reserbase/typeorm";
-import { In, type DataSource, type EntityManager } from "typeorm";
+import type { DataSource, EntityManager } from "typeorm";
 
 import { reclaimFixedBookingHolds } from "./fixed-hold-reclamation.js";
 import { createAuditService } from "../audit/audit-service.js";
 import {
   preparePublicBookingExtension,
   preparePublicBookingStartInput,
-  preparePublicOperationalAllocations,
+  preparePublicRescheduleAllocations,
   requireExpectedOccurrenceInterval,
   requirePublicOfferingSchedule,
   type PublicBookingCreationPreparation,
@@ -151,17 +151,6 @@ type MutationPlan = Readonly<{
     manager: EntityManager,
   ): ReturnType<TypeOrmBookingSeriesRepository["create"]>;
 }>;
-
-interface StoredSeriesBookingRow {
-  readonly bookingId: string;
-  readonly status: string;
-  readonly serviceOfferingId: string;
-  readonly occurrenceId: string | null;
-  readonly recurrenceId: string | null;
-  readonly startAt: Date;
-  readonly endAt: Date;
-  readonly timeZone: string;
-}
 
 function canonicalJson(value: unknown): string {
   if (
@@ -885,7 +874,7 @@ export function createBookingSeriesService(config: Readonly<{
 
     editOccurrencePublic(context, suppliedInput) {
       const input = createPublicBookingSeriesOccurrenceEditCommand(suppliedInput);
-      const organizationId = requireTrustedOrganizationId(context);
+      const requestedTime = input.replacement;
       const overrideId = randomUUID();
       return mutate(context, {
         action: "booking_series.occurrence.edited",
@@ -909,26 +898,14 @@ export function createBookingSeriesService(config: Readonly<{
           return { ...await prepare?.(manager), deriveResourceTimeZones: true };
         },
         async run(repository, manager) {
-          const current = await manager.getRepository<StoredSeriesBookingRow>(
-            "ReserbaseBooking",
-          ).findOneBy({
-            organizationId,
-            bookingSeriesId: input.bookingSeriesId,
-            recurrenceId: input.selectedRecurrenceId,
-            status: In(["HOLD", "PENDING", "CONFIRMED"]),
-          } as never);
-          if (current === null) {
-            throw new TypeError("Booking series occurrence was not found.");
-          }
-          let replacement: BookingSeriesReplacementInput | null = null;
-          if (input.replacement !== null) {
+          const replacement = requestedTime === null ? null : async (current: Booking) => {
             const source = await createTypeOrmBookingCommandSourceRepository(
               dataSource,
               manager,
             ).load(createOrganizationOperationScope(context), {
               serviceOfferingId: current.serviceOfferingId,
-              occurrenceId: input.replacement.kind === "FIXED_OCCURRENCE"
-                ? input.replacement.occurrenceId
+              occurrenceId: requestedTime.kind === "FIXED_OCCURRENCE"
+                ? requestedTime.occurrenceId
                 : null,
               requestedResourceIds: Object.freeze(input.resourceSelections.flatMap(
                 (selection) => selection.targetKind === "RESOURCE"
@@ -936,27 +913,28 @@ export function createBookingSeriesService(config: Readonly<{
                   : [],
               )),
             }, "existing-booking");
-            requireExpectedOccurrenceInterval(input.replacement, source);
+            requireExpectedOccurrenceInterval(requestedTime, source);
             const startInstant = source.occurrence?.startInstant
-              ?? (input.replacement.kind === "ON_DEMAND"
-                ? input.replacement.startInstant
+              ?? (requestedTime.kind === "ON_DEMAND"
+                ? requestedTime.startInstant
                 : "");
             const endInstant = source.occurrence?.endInstant
-              ?? (input.replacement.kind === "ON_DEMAND"
-                ? input.replacement.endInstant
+              ?? (requestedTime.kind === "ON_DEMAND"
+                ? requestedTime.endInstant
                 : "");
             requirePublicOfferingSchedule(source, startInstant, endInstant);
             const timeZone = source.occurrence?.timeZone
-              ?? (input.replacement.kind === "ON_DEMAND"
-                ? input.replacement.timeZone
+              ?? (requestedTime.kind === "ON_DEMAND"
+                ? requestedTime.timeZone
                 : "");
-            replacement = createBookingSeriesReplacementInput({
+            return createBookingSeriesReplacementInput({
               bookingId: randomUUID(),
               occurrenceId: source.occurrence?.occurrenceId ?? null,
               startInstant,
               endInstant,
               timeZone,
-              allocations: preparePublicOperationalAllocations(
+              allocations: preparePublicRescheduleAllocations(
+                current,
                 source,
                 input.resourceSelections,
                 startInstant,
@@ -964,7 +942,7 @@ export function createBookingSeriesService(config: Readonly<{
                 timeZone,
               ),
             });
-          }
+          };
           return repository.recordOccurrenceOverride(context, {
             bookingSeriesId: input.bookingSeriesId,
             changedInstant: (await readDatabaseTime(manager)).toISOString(),
@@ -1005,7 +983,6 @@ export function createBookingSeriesService(config: Readonly<{
 
     editWholePublic(context, suppliedInput) {
       const input = createPublicBookingSeriesWholeEditCommand(suppliedInput);
-      const organizationId = requireTrustedOrganizationId(context);
       return mutate(context, {
         action: "booking_series.whole.edited",
         auditEntryId: randomUUID(),
@@ -1018,52 +995,43 @@ export function createBookingSeriesService(config: Readonly<{
           return { ...await prepare?.(manager), deriveResourceTimeZones: true };
         },
         async run(repository, manager) {
-          const rows = await manager.getRepository<StoredSeriesBookingRow>(
-            "ReserbaseBooking",
-          ).find({
-            where: {
-              organizationId,
-              bookingSeriesId: input.bookingSeriesId,
-              status: In(["HOLD", "PENDING", "CONFIRMED"]),
-            } as never,
-            order: { recurrenceId: "ASC", bookingId: "ASC" } as never,
-          });
-          if (rows.length === 0) {
-            throw new TypeError("Booking series was not found.");
-          }
-          const replacements = await Promise.all(rows.map(async (row) => {
-            const source = await createTypeOrmBookingCommandSourceRepository(
-              dataSource,
-              manager,
-            ).load(createOrganizationOperationScope(context), {
-              serviceOfferingId: row.serviceOfferingId,
-              occurrenceId: row.occurrenceId,
-              requestedResourceIds: Object.freeze(input.resourceSelections.flatMap(
-                (selection) => selection.targetKind === "RESOURCE"
-                  ? [selection.targetId]
-                  : [],
-              )),
-            }, "existing-booking");
-            const startInstant = row.startAt.toISOString();
-            const endInstant = new Date(
-              row.startAt.getTime() + input.durationMinutes * 60_000,
-            ).toISOString();
-            requirePublicOfferingSchedule(source, startInstant, endInstant);
-            return createBookingSeriesReplacementInput({
-              bookingId: randomUUID(),
-              occurrenceId: row.occurrenceId,
-              startInstant,
-              endInstant,
-              timeZone: row.timeZone,
-              allocations: preparePublicOperationalAllocations(
-                source,
-                input.resourceSelections,
+          const sourceRepository = createTypeOrmBookingCommandSourceRepository(dataSource, manager);
+          const scope = createOrganizationOperationScope(context);
+          const requestedResourceIds = input.resourceSelections.flatMap((selection) => (
+            selection.targetKind === "RESOURCE" ? [selection.targetId] : []
+          ));
+          const replacements = async (bookings: readonly Booking[]) => {
+            if (bookings.length === 0) {
+              throw new TypeError("Booking series was not found.");
+            }
+            return Promise.all(bookings.map(async (booking) => {
+              const source = await sourceRepository.load(scope, {
+                serviceOfferingId: booking.serviceOfferingId,
+                occurrenceId: booking.occurrenceId,
+                requestedResourceIds,
+              }, "existing-booking");
+              const startInstant = booking.startInstant;
+              const endInstant = new Date(
+                Date.parse(startInstant) + input.durationMinutes * 60_000,
+              ).toISOString();
+              requirePublicOfferingSchedule(source, startInstant, endInstant);
+              return createBookingSeriesReplacementInput({
+                bookingId: randomUUID(),
+                occurrenceId: booking.occurrenceId,
                 startInstant,
                 endInstant,
-                row.timeZone,
-              ),
-            });
-          }));
+                timeZone: booking.timeZone,
+                allocations: preparePublicRescheduleAllocations(
+                  booking,
+                  source,
+                  input.resourceSelections,
+                  startInstant,
+                  endInstant,
+                  booking.timeZone,
+                ),
+              });
+            }));
+          };
           return repository.editWhole(context, {
             bookingSeriesId: input.bookingSeriesId,
             changedInstant: (await readDatabaseTime(manager)).toISOString(),
