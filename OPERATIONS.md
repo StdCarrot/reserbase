@@ -40,6 +40,12 @@ CalDAV verifies the credential and its current organization access on each reque
 
 Revoke a compromised API credential in the host that issued it. Bearer access tokens obtained through that credential's exchange are rejected after revocation by the default verifier, including tokens issued before the upgrade. Existing tokens from active credentials retain their expiry. Exchange a replacement credential to resume access. Host-owned authentication adapters must enforce their own credential revocation policy.
 
+### Administration session checks
+
+Use a disposable host and test accounts with different administration privileges. Open an administration page as the account with more privileges and enter an unsaved form value. Switch to another tab and return. The draft and loaded results should remain in place without another list request. Sign in as the account with fewer privileges in the second tab and return to the first. The mounted view should discard its results, drafts, and any one-time secret. Reload administration to verify the second account's permissions.
+
+Record `pageshow` events on every document load. Open the administration page, navigate to another document, and use browser Back. A `pageshow` event with `persisted: true` confirms that the browser restored the same document from its back-forward cache. An unchanged session proof loads current results and clears unsaved forms and any one-time secret. A changed proof leaves the restored view in the reload state. A `persisted: false` event indicates a newly loaded document. Chrome can report `no-store` as the reason for a fresh load in `PerformanceNavigationTiming.notRestoredReasons`. Keep the production cache headers when testing deployed administration.
+
 ## Interactive account and OAuth upgrades
 
 Ordinary password reset and TOTP setup, including recovery-code issuance, require a matching password-authenticated session created within the last five minutes. A valid recovery session can also authorize password reset. Ask users with an older ordinary session to sign in again. Accounts with an active authenticator sign in with a password and either a current authenticator code or an unused recovery code.

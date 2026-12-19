@@ -818,9 +818,12 @@ test.each([
   }
 });
 
-test("discards administration data on session replacement and reopens a same-session history entry with fresh data", async () => {
+test.each(["focus", "pageshow"])("discards administration data on session replacement at %s", async (resumeEvent) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const fetch = vi.fn(async () => Response.json({ marker: "current-credentials" }));
+  const issuedSecret = "raw-admin-session-history-marker";
+  const fetch = vi.fn(async (request: Request) => request.method === "POST"
+    ? issuedCredential("credential-history", issuedSecret)
+    : Response.json({ marker: "current-credentials" }));
   vi.stubGlobal("fetch", fetch);
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -860,13 +863,28 @@ test("discards administration data on session replacement and reopens a same-ses
     expect(container.textContent).not.toContain("initial-credentials");
     expect(label()?.value).toBe("");
 
+    const issueForm = label()!.form!;
+    label()!.value = "New credential";
+    issueForm.querySelector<HTMLTextAreaElement>('[name="scopes"]')!.value = '["api:read"]';
+    issueForm.querySelector<HTMLInputElement>('[name="subjectKind"]')!.value = "USER";
+    await act(async () => issueForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(container.textContent).toContain(issuedSecret);
     label()!.value = "Unsubmitted draft";
+
+    if (resumeEvent === "pageshow") {
+      await act(async () => {
+        window.dispatchEvent(historyEvent("pagehide"));
+        expect(container.textContent).toBe("");
+        expect(label()).toBeNull();
+      });
+    }
     setProof("replacement");
-    await act(async () => window.dispatchEvent(new Event("focus")));
+    await act(async () => window.dispatchEvent(historyEvent(resumeEvent)));
     expect(container.textContent).toContain("Your browser session changed.");
     expect(container.textContent).not.toContain("current-credentials");
+    expect(container.textContent).not.toContain(issuedSecret);
     expect(label()).toBeNull();
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls.map(([request]) => request.method)).toEqual(["GET", "POST"]);
   } finally {
     await act(async () => root.unmount());
     document.cookie = `${cookieName}=; Max-Age=0; Path=/`;
