@@ -1,4 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import * as core from "@reserbase/core";
 import * as typeormAdapter from "@reserbase/typeorm";
@@ -6,6 +9,7 @@ import { DataSource } from "typeorm";
 import { afterEach, describe, expect, test } from "vitest";
 
 import * as payments from "../../payments/src/index.js";
+import type { RegisteredJob } from "../src/jobs/job-registry.js";
 import { bindAuthorizedCoreOperation } from "../src/operations/bind-authorized-core-operation.js";
 import { createRejectedBookingRefundRecoveryEffect } from "../src/payments/payment-service.js";
 
@@ -23,6 +27,8 @@ import {
   createPublicAuthorizationService,
   createReserbaseServer,
 } from "../src/index.js";
+
+import { startLoopbackPaymentProvider } from "./fixtures/loopback-payment-provider.js";
 
 const openDataSources = new Set<DataSource>();
 
@@ -105,10 +111,7 @@ afterEach(async () => {
   openDataSources.clear();
 });
 
-async function fixture(options: Readonly<{
-  paymentTiming?: "BEFORE_APPROVAL" | "AFTER_APPROVAL";
-  hold?: true;
-}> = {}) {
+async function openPaymentSagaDatabase(database: string) {
   const namespace = typeormAdapter.createDatabaseNamespace({
     dialect: "sqlite",
     tablePrefix: "payment_saga_",
@@ -116,12 +119,21 @@ async function fixture(options: Readonly<{
   const configuration = typeormAdapter.createReserbaseDataSourceConfiguration(namespace);
   const dataSource = new DataSource({
     type: "better-sqlite3",
-    database: ":memory:",
+    database,
     entities: [...configuration.entities],
     migrations: [...configuration.migrations],
   });
   openDataSources.add(dataSource);
   await dataSource.initialize();
+  return dataSource;
+}
+
+async function fixture(options: Readonly<{
+  database?: string;
+  paymentTiming?: "BEFORE_APPROVAL" | "AFTER_APPROVAL";
+  hold?: true;
+}> = {}) {
+  const dataSource = await openPaymentSagaDatabase(options.database ?? ":memory:");
   await dataSource.runMigrations();
   const context = core.requireOrganizationContext({
     principal: { kind: "principal", principalId: "customer" },
@@ -232,29 +244,36 @@ async function expireFixtureHold(dataSource: DataSource, context: core.TrustedOr
   return now;
 }
 
-function runner(
+function runPaymentJob(
   dataSource: DataSource,
-  provider: core.PaymentProvider,
-  leaseOwner = "payment-worker",
+  handler: RegisteredJob,
+  leaseOwner: string,
   attemptLimit = 8,
 ) {
   return createJobRunner({
     outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
-    registry: createJobRegistry([
-      createPaymentProviderDispatchHandler({
-        actorPrincipalId: "customer",
-        dataSource,
-        provider,
-      }),
-    ]),
+    registry: createJobRegistry([handler]),
   }).runOnce({
-    jobId: PAYMENT_PROVIDER_JOB_ID,
+    jobId: handler.jobId,
     batchSize: 1,
     attemptLimit,
     deadlineMilliseconds: 5_000,
     leaseDurationSeconds: 30,
     leaseOwner,
   });
+}
+
+function runner(
+  dataSource: DataSource,
+  provider: core.PaymentProvider,
+  leaseOwner = "payment-worker",
+  attemptLimit = 8,
+) {
+  return runPaymentJob(dataSource, createPaymentProviderDispatchHandler({
+    actorPrincipalId: "customer",
+    dataSource,
+    provider,
+  }), leaseOwner, attemptLimit);
 }
 
 type CallbackAuthority = Readonly<{
@@ -443,6 +462,148 @@ async function expectCallbackIngressAuthorizationDenied(
 }
 
 describe("payment saga", () => {
+  test.each(["PAYMENT", "REFUND"] as const)("recovers a %s committed over HTTP before acknowledgement", async (intentKind) => {
+    const directory = await mkdtemp(join(tmpdir(), "reserbase-payment-recovery-"));
+    const database = join(directory, "reserbase.sqlite");
+    const providerConfig = {
+      ledgerPath: join(directory, "provider.jsonl"),
+      dropAcknowledgement: intentKind,
+      signingKey: "synthetic-loopback-callback-key",
+    };
+    let provider: Awaited<ReturnType<typeof startLoopbackPaymentProvider>> | undefined;
+    let currentDataSource: DataSource | undefined;
+    try {
+      const { context, dataSource } = await fixture({ database });
+      currentDataSource = dataSource;
+      provider = await startLoopbackPaymentProvider(providerConfig);
+      const saga = createPaymentSagaService({ dataSource });
+      const paymentRequest = { bookingId: "booking-payment-saga", idempotencyKey: "payment-over-http" };
+      const payment = await saga.paymentIntent.create(context, paymentRequest);
+      const { paymentIntentId } = payment.payload as { paymentIntentId: string };
+      const refundRequest = {
+        paymentIntentId,
+        idempotencyKey: "refund-over-http",
+        amountMinor: 2_500,
+      };
+      let refund: core.ApplicationResult | undefined;
+      let intentId = paymentIntentId;
+      let expectedRequest: core.PaymentProviderCreateInput | core.PaymentProviderRefundInput = {
+        organizationId: context.organizationId,
+        paymentIntentId,
+        amountMinor: 12_500,
+        currency: "USD",
+      };
+      if (intentKind === "REFUND") {
+        await expect(runner(dataSource, provider.provider)).resolves.toMatchObject({ succeeded: 1 });
+        refund = await saga.refundIntent.createPartial(context, refundRequest);
+        const { refundIntentId } = refund.payload as { refundIntentId: string };
+        intentId = refundIntentId;
+        expectedRequest = {
+          ...expectedRequest,
+          refundIntentId,
+          amountMinor: refundRequest.amountMinor,
+          mode: "PARTIAL",
+          providerReference: provider.readLedger()[0].event.providerReference,
+        };
+      }
+      const scope = core.createOrganizationOperationScope(context);
+      const findIntent = (source: DataSource) => {
+        const repository = typeormAdapter.createTypeOrmPaymentRepository(source);
+        return intentKind === "PAYMENT"
+          ? repository.findPayment(scope, intentId)
+          : repository.findRefund(scope, intentId);
+      };
+      const work = { aggregateId: intentId, jobId: PAYMENT_PROVIDER_JOB_ID };
+      await expect(runner(dataSource, provider.provider, "before-restart"))
+        .resolves.toMatchObject({ retried: 1, succeeded: 0, deadLettered: 0 });
+      expect(provider.requests.at(-1)).toEqual(expectedRequest);
+      const ledger = provider.readLedger();
+      expect(ledger).toHaveLength(intentKind === "PAYMENT" ? 1 : 2);
+      const committed = ledger.at(-1)!;
+      expect(committed).toMatchObject({
+        input: expectedRequest,
+        event: { reserbaseIntentId: intentId, intentKind, providerSequence: 1 },
+      });
+      await expect(findIntent(dataSource)).resolves.toMatchObject({
+        state: "RECONCILING", providerReference: null, lastProviderSequence: 0,
+      });
+
+      await provider.close();
+      await dataSource.destroy();
+      provider = await startLoopbackPaymentProvider(providerConfig);
+      const restarted = await openPaymentSagaDatabase(database);
+      currentDataSource = restarted;
+      const restartedSaga = createPaymentSagaService({ dataSource: restarted });
+      await expect(restartedSaga.paymentIntent.create(context, paymentRequest)).resolves.toEqual(payment);
+      if (refund) {
+        await expect(restartedSaga.refundIntent.createPartial(context, refundRequest)).resolves.toEqual(refund);
+      }
+      await expect(findIntent(restarted)).resolves.toMatchObject({ state: "RECONCILING" });
+      const outboxRecords = restarted.getRepository("ReserbaseOutboxRecord");
+      await expect(outboxRecords.findOneByOrFail(work)).resolves.toMatchObject({
+        attemptCount: 1, state: "AVAILABLE",
+      });
+      // Make the persisted retry due without waiting for its backoff.
+      await outboxRecords.update(work, { availableAt: new Date(0) });
+      await expect(runner(restarted, provider.provider, "after-restart"))
+        .resolves.toMatchObject({ succeeded: 1, retried: 0 });
+      expect(provider.requests).toEqual([expectedRequest]);
+      expect(provider.readLedger()).toEqual(ledger);
+      const recovered = await findIntent(restarted);
+      expect(recovered).toMatchObject({
+        state: intentKind === "PAYMENT" ? "CAPTURED" : "SUCCEEDED",
+        providerReference: committed.event.providerReference,
+        lastProviderSequence: 1,
+      });
+      await expect(outboxRecords.findOneByOrFail(work)).resolves.toMatchObject({
+        attemptCount: 2, state: "COMPLETED",
+      });
+
+      const servicePrincipalId = "payment-callback-service";
+      await restarted.getRepository("ReserbasePrincipal").insert({ principalId: servicePrincipalId, kind: "principal" });
+      await typeormAdapter.createTypeOrmTenancyRepositories(restarted).memberships.insert(context, {
+        membershipId: "loopback-callback-membership",
+        principalId: servicePrincipalId,
+        roles: ["ORG_ADMIN"],
+        assignedScopeNodeIds: [],
+        permissionIds: [intentKind === "PAYMENT" ? "reserbase.payment.manage" : "reserbase.refund.manage"],
+        state: "ACTIVE",
+      });
+      const authorization = createPublicAuthorizationService({
+        state: typeormAdapter.createTypeOrmPublicAuthorizationStateRepository(restarted),
+      });
+      const outbox = typeormAdapter.createTypeOrmOutboxRepository(restarted);
+      const ingress = createPaymentProviderCallbackIngress({
+        attemptLimit: 8, authorization, outbox, provider: provider.provider, servicePrincipalId,
+      });
+      const callback = provider.callback(committed.event);
+      const accepted = await ingress.accept(callback);
+      await expect(ingress.accept(callback)).resolves.toEqual(accepted);
+      await expect(outboxRecords.countBy({ jobId: PAYMENT_PROVIDER_CALLBACK_JOB_ID })).resolves.toBe(1);
+      const handler = createPaymentProviderCallbackReconciliationHandler({
+        authorization, dataSource: restarted, servicePrincipalId,
+      });
+      await expect(runPaymentJob(restarted, handler, "loopback-callback-worker"))
+        .resolves.toMatchObject({ claimed: 1, succeeded: 1 });
+      await expect(findIntent(restarted)).resolves.toEqual(recovered);
+      const audit = restarted.getRepository("ReserbaseAuditEntry");
+      await expect(audit.countBy({ targetId: intentId, action: `${intentKind.toLowerCase()}.reconciling` }))
+        .resolves.toBe(1);
+      await expect(audit.countBy({ targetId: intentId, action: intentKind === "PAYMENT" ? "payment.captured" : "refund.succeeded" }))
+        .resolves.toBe(1);
+      await expect(restarted.getRepository("ReserbaseBooking").findOneByOrFail({ bookingId: paymentRequest.bookingId }))
+        .resolves.toMatchObject({ status: "PENDING", unmetRequirements: JSON.stringify(["approval"]) });
+      if (intentKind === "REFUND") {
+        await expect(typeormAdapter.createTypeOrmPaymentRepository(restarted).remainingRefundableAmount(scope, paymentIntentId))
+          .resolves.toBe(10_000);
+      }
+    } finally {
+      await provider?.close();
+      if (currentDataSource?.isInitialized) await currentDataSource.destroy();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test.each([false, true])("keeps the receipt for an expired hold and skips an unstarted charge (swept: %s)", async (swept) => {
     const { context, dataSource } = await fixture({ hold: true });
     const service = createPaymentSagaService({ dataSource });

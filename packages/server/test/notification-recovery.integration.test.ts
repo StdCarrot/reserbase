@@ -4,6 +4,7 @@ import { DataSource } from "typeorm";
 import { afterEach, describe, expect, test } from "vitest";
 
 import * as notifications from "../../notifications/src/index.js";
+import { startSmtpServerFixture } from "../../notifications/test/fixtures/smtp-server.js";
 
 import {
   BOOKING_DOMAIN_DELIVERY_JOB_ID,
@@ -86,7 +87,9 @@ async function fixture() {
 }
 
 describe("notification recovery from a committed booking", () => {
-  test("keeps the booking committed and retries its frozen SMTP delivery", async () => {
+  test("retries the frozen booking notification after losing the DATA acknowledgement", async ({
+    onTestFinished,
+  }) => {
     const { context, dataSource } = await fixture();
     const eventId = "event-notification-recovery";
     const bookingId = "booking-notification-recovery";
@@ -127,7 +130,26 @@ describe("notification recovery from a committed booking", () => {
 
     const notificationRepository =
       typeormAdapter.createTypeOrmNotificationRepository(dataSource);
-    let sendAttempts = 0;
+    const template = {
+      organizationId: context.organizationId,
+      templateId: "booking-created-en",
+      eventType: "booking.created",
+      locale: "en",
+      revision: 1,
+      lifecycleState: "ACTIVE",
+      subject: "Booking created",
+      text: "Your booking {{aggregateId}} has been created.",
+      html: "<p>Your booking {{aggregateId}} has been created.</p>",
+    } as const;
+    await notificationRepository.putTemplate(template);
+
+    const relay = await startSmtpServerFixture({
+      tls: true,
+      dropFirstDataAcknowledgement: true,
+    });
+    onTestFinished(() => relay.close());
+    const recipient = "customer@example.test";
+    let address = recipient;
     const notificationHandler = notifications.createNotificationHandler({
       audienceResolver: {
         async resolve(event) {
@@ -137,7 +159,7 @@ describe("notification recovery from a committed booking", () => {
             recipients: [{
               organizationId: event.organizationId,
               stableRecipientId: "customer",
-              address: "customer@example.test",
+              address,
               userLocale: "en",
               organizationLocale: "ko",
               values: { aggregateId: event.aggregateId },
@@ -147,21 +169,23 @@ describe("notification recovery from a committed booking", () => {
       },
       templateStore: notificationRepository,
       deliveryStore: notificationRepository,
-      transport: {
-        async send() {
-          sendAttempts += 1;
-          if (sendAttempts === 1) {
-            throw new notifications.SmtpTransportError("SMTP_CONNECTION_FAILED");
-          }
-          return { accepted: true };
-        },
-      },
+      transport: notifications.createSmtpTransport({
+        host: "127.0.0.1",
+        port: relay.port,
+        secure: true,
+        senderAddress: "notifications@example.test",
+        credentials: { username: "fixture-user", password: "fixture-password" },
+        connectionTimeoutMilliseconds: 1_000,
+        commandTimeoutMilliseconds: 1_000,
+        totalTimeoutMilliseconds: 3_000,
+      }),
     });
     const runner = createJobRunner({
       outboxStore: typeormAdapter.createTypeOrmOutboxRepository(dataSource),
       registry: createJobRegistry([
         createBookingDomainDeliveryHandler({
           effects: [createSmtpNotificationDeliveryEffect(notificationHandler)],
+          progress: typeormAdapter.createTypeOrmBookingDeliveryProgressRepository(dataSource),
         }),
       ]),
     });
@@ -179,6 +203,7 @@ describe("notification recovery from a committed booking", () => {
       retried: 1,
       succeeded: 0,
     });
+    expect(relay.messages).toHaveLength(1);
     await expect(dataSource.getRepository("ReserbaseBooking").findOneByOrFail({
       organizationId: "organization-a",
       bookingId,
@@ -194,6 +219,14 @@ describe("notification recovery from a committed booking", () => {
         failureMessage: "SMTP connection failed.",
       });
 
+    address = "changed@example.test";
+    await notificationRepository.putTemplate({
+      ...template,
+      revision: 2,
+      subject: "Updated booking notice",
+      text: "The active booking template has changed.",
+      html: null,
+    });
     await dataSource.getRepository("ReserbaseOutboxRecord").update(
       { eventId },
       { availableAt: new Date("2000-01-01T00:00:00.000Z") },
@@ -208,10 +241,33 @@ describe("notification recovery from a committed booking", () => {
         attemptCount: 2,
         failureCode: null,
         failureMessage: null,
+        address: recipient,
+        templateRevision: 1,
       });
     await expect(dataSource.getRepository("ReserbaseOutboxRecord").findOneByOrFail({
       eventId,
     })).resolves.toMatchObject({ state: "COMPLETED", attemptCount: 2 });
-    expect(sendAttempts).toBe(2);
+    expect(relay.messages).toHaveLength(2);
+    const { messageId } = notifications.createNotificationDeliveryIdentity({
+      eventId,
+      channel: "SMTP",
+      stableRecipientId: "customer",
+    });
+    for (const message of relay.messages) {
+      expect(message.commands.some((line) => line.startsWith("AUTH PLAIN "))).toBe(true);
+      expect(message.commands.filter((line) => line.startsWith("RCPT TO:")))
+        .toEqual([`RCPT TO:<${recipient}>`]);
+      expect(message.rawData).toContain(`To: <${recipient}>\r\n`);
+      expect(message.rawData).toContain(`Message-ID: ${messageId}\r\n`);
+    }
+    const first = relay.messages[0]!.rawData;
+    const retry = relay.messages[1]!.rawData;
+    expect(first).toContain("Subject: Booking created\r\n");
+    expect(first).toContain("Content-Type: multipart/alternative;");
+    expect(first).toContain(`\r\nYour booking ${bookingId} has been created.\r\n`);
+    expect(first).toContain(`\r\n<p>Your booking ${bookingId} has been created.</p>\r\n`);
+    // The transport generates a Date header at each send.
+    const dateHeader = /^Date: [^\r\n]+\r\n/mu;
+    expect(retry.replace(dateHeader, "")).toBe(first.replace(dateHeader, ""));
   });
 });

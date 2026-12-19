@@ -47,6 +47,9 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "@types/oidc-provider": "catalog:",
+    "jose": "6.2.3",
+    "oidc-provider": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

@@ -14,6 +14,7 @@ export async function startSmtpServerFixture(options: Readonly<{
   greetingLines?: number;
   tls?: boolean;
   rejectAuthentication?: boolean;
+  dropFirstDataAcknowledgement?: boolean;
 }> = {}) {
   const messages: CapturedSmtpMessage[] = [];
   const sockets = new Set<Socket>();
@@ -44,6 +45,10 @@ export async function startSmtpServerFixture(options: Readonly<{
               rawData: dataLines.join("\r\n"),
             }));
             dataLines = null;
+            if (options.dropFirstDataAcknowledgement && messages.length === 1) {
+              socket.destroy();
+              return;
+            }
             socket.write("250 2.0.0 accepted\r\n");
           } else {
             dataLines.push(line);
