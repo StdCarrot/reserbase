@@ -77,7 +77,7 @@ test("auto-service booking preparation rolls back failed linked bookings and pre
       principal: { kind: "principal", principalId: "customer" },
       locale: "en",
       timeZone: "UTC",
-      permissions: [],
+      permissions: [{ permissionId: "reserbase.booking.create" }],
       requestId: "vehicle-persistence",
     });
     const before = await dataSource.getRepository("ReserbaseOutboxRecord").count();

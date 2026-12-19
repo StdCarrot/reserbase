@@ -59,6 +59,8 @@ import { createTypeOrmBookingCommandSourceRepository } from "./booking-command-s
 import { createTypeOrmBookingTransitionRepository } from "./booking-transition-repository.js";
 import { createTypeOrmAuditRepository } from "./audit-repository.js";
 import { readDatabaseTime } from "./database-time.js";
+import { expiredHoldsCanCoverShortage } from "./fixed-hold-capacity.js";
+import { FixedHoldReclamationRace } from "./inventory-retry.js";
 import { appendWaitlistPromotionForReleasedBooking } from "./waitlist-inventory-release.js";
 import { createTypeOrmOutboxRepository } from "./outbox-repository.js";
 import { applyWaitlistResourceReleaseWhere } from "./waitlist-resource-partitions.js";
@@ -87,6 +89,7 @@ function requireActor(context: TrustedOrganizationContext): Actor {
 }
 
 type WaitlistCandidateCursor = Pick<WaitlistEntry, "createdAt" | "waitlistEntryId">;
+type FixedWaitlistTarget = Extract<WaitlistTarget, { kind: "FIXED_OCCURRENCE" }>;
 
 const candidateConflictReasons = new Set([
   "INVENTORY_CAPACITY_CONFLICT",
@@ -452,11 +455,31 @@ async function* candidateRows(
   }
 }
 
+async function retryFixedPromotionIfReclaimable(
+  manager: EntityManager,
+  organizationId: string,
+  target: FixedWaitlistTarget,
+  quantity: number,
+): Promise<void> {
+  const occurrence = await manager.getRepository<OccurrenceRecord>(occurrenceEntityName).findOneBy({
+    organizationId,
+    occurrenceId: target.occurrenceId,
+    serviceOfferingId: target.serviceOfferingId,
+    scopeNodeId: target.scopeNodeId,
+    capacityState: "FINITE",
+    state: "PUBLISHED",
+  });
+  if (occurrence !== null && await expiredHoldsCanCoverShortage(manager, occurrence, quantity)) {
+    throw new FixedHoldReclamationRace();
+  }
+}
+
 async function claimCandidate(
   manager: EntityManager,
   actor: Actor,
   input: ReturnType<typeof validateClaimInput>,
   waitlistEntryId: string | null,
+  retryFixedHoldReclamation: boolean,
   releasedSeats?: number,
   after?: WaitlistCandidateCursor,
   resourceRelease = false,
@@ -499,7 +522,7 @@ async function claimCandidate(
     }
     if (row.quantity > input.availableQuantity) {
       if (row.eligibilityStatus === "ELIGIBLE") {
-        await repository.update({
+        const update = await repository.update({
           organizationId: actor.organizationId,
           waitlistEntryId: row.waitlistEntryId,
           state: "WAITING",
@@ -510,6 +533,11 @@ async function claimCandidate(
           eligibilityReason: "PARTY_SIZE_EXCEEDS_AVAILABLE_CAPACITY",
           updatedAt: now,
         });
+        if (update.affected !== 1) continue;
+      }
+      if (retryFixedHoldReclamation && input.target.kind === "FIXED_OCCURRENCE"
+        && (releasedSeats === undefined || row.quantity <= releasedSeats)) {
+        await retryFixedPromotionIfReclaimable(manager, actor.organizationId, input.target, row.quantity);
       }
       continue;
     }
@@ -578,6 +606,11 @@ interface TypeOrmWaitlistRepository extends WaitlistRepository {
     input: WaitlistPromotionClaimInput,
     after?: WaitlistCandidateCursor,
   ): Promise<WaitlistPromotionClaimResult | null>;
+  retryFixedPromotionIfReclaimable(
+    context: TrustedOrganizationContext,
+    target: FixedWaitlistTarget,
+    quantity: number,
+  ): Promise<void>;
   recordIneligibleClaim(
     context: TrustedOrganizationContext,
     waitlistEntryId: string,
@@ -600,6 +633,7 @@ interface TypeOrmWaitlistRepository extends WaitlistRepository {
 export function createTypeOrmWaitlistRepository(
   dataSource: DataSource,
   suppliedManager?: EntityManager,
+  options: Readonly<{ retryFixedHoldReclamation?: boolean }> = {},
 ): TypeOrmWaitlistRepository {
   if (!dataSource.isInitialized) {
     throw new TypeError("The supplied DataSource must be initialized.");
@@ -607,6 +641,7 @@ export function createTypeOrmWaitlistRepository(
   const readManager = suppliedManager === undefined
     ? dataSource.manager
     : requireActiveTransactionManager(dataSource, suppliedManager);
+  const retryFixedHoldReclamation = options.retryFixedHoldReclamation === true;
   const write = <T>(operation: (manager: EntityManager) => Promise<T>) => (
     suppliedManager === undefined
       ? runDatabaseOperation(dataSource, () => operation(dataSource.manager))
@@ -684,8 +719,14 @@ export function createTypeOrmWaitlistRepository(
       return runWaitlistTransaction(
         dataSource,
         suppliedManager,
-        (manager) => claimCandidate(manager, actor, input, null, undefined, after),
+        (manager) => claimCandidate(manager, actor, input, null, retryFixedHoldReclamation, undefined, after),
       );
+    },
+
+    async retryFixedPromotionIfReclaimable(context, target, quantity) {
+      const actor = requireActor(context);
+      const manager = requireActiveTransactionManager(dataSource, readManager);
+      await retryFixedPromotionIfReclaimable(manager, actor.organizationId, target, quantity);
     },
 
     async claimNextAfterSeriesRelease(context, suppliedInput, releasedSeats, after) {
@@ -702,7 +743,7 @@ export function createTypeOrmWaitlistRepository(
       return runWaitlistTransaction(
         dataSource,
         suppliedManager,
-        (manager) => claimCandidate(manager, actor, input, null, releasedSeats, after),
+        (manager) => claimCandidate(manager, actor, input, null, retryFixedHoldReclamation, releasedSeats, after),
       );
     },
 
@@ -713,7 +754,7 @@ export function createTypeOrmWaitlistRepository(
         throw new TypeError("On-demand resource release is invalid.");
       }
       return runWaitlistTransaction(dataSource, suppliedManager, (manager) => (
-        claimCandidate(manager, actor, input, null, undefined, after, true)
+        claimCandidate(manager, actor, input, null, false, undefined, after, true)
       ));
     },
 
@@ -729,6 +770,7 @@ export function createTypeOrmWaitlistRepository(
           actor,
           input,
           waitlistEntryId,
+          retryFixedHoldReclamation,
         ),
       );
     },

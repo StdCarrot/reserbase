@@ -890,6 +890,14 @@ export function createBookingService(config: Readonly<{
     createPublic(context, suppliedInput) {
       const input = createPublicBookingCreateCommand(suppliedInput);
       const bookingId = randomUUID();
+      const scope = createOrganizationOperationScope(context);
+      const permissionId = "reserbase.booking.create";
+      const requireCreationAuthority = async (manager: EntityManager) => {
+        if (!context.permissions.some((permission) => permission.permissionId === permissionId)
+          || !await hasLiveOperationPermission(manager, scope, permissionId)) {
+          throw new StableError("AUTHORIZATION_DENIED", "The public operation is not authorized.");
+        }
+      };
       return mutate(context, {
         action: "booking.created",
         auditEntryId: randomUUID(),
@@ -897,8 +905,9 @@ export function createBookingService(config: Readonly<{
         idempotencyKey: input.idempotencyKey,
         operation: "booking.create",
         requestValue: input,
+        authorizeReplay: (_repository, manager) => requireCreationAuthority(manager),
         async run(repository, manager) {
-          const scope = createOrganizationOperationScope(context);
+          await requireCreationAuthority(manager);
           const source = await createTypeOrmBookingCommandSourceRepository(
             dataSource,
             manager,

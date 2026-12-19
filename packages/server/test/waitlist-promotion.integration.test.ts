@@ -27,13 +27,13 @@ afterEach(async () => {
   openDataSources.clear();
 });
 
-function context(principalId: string) {
+function context(principalId: string, permissionIds: readonly string[] = []) {
   return core.requireOrganizationContext({
     principal: { kind: "principal", principalId },
     organizationId: "organization-a",
     locale: "en",
     timeZone: "UTC",
-    permissions: [],
+    permissions: permissionIds.map((permissionId) => ({ permissionId })),
     requestId: `request-${principalId}`,
   });
 }
@@ -195,6 +195,7 @@ async function fixture(input: Readonly<{
     }));
   }
   return {
+    bookingCustomer: context("customer", ["reserbase.booking.create"]),
     customer,
     dataSource,
     manager,
@@ -286,7 +287,7 @@ describe("waitlist promotion", () => {
   test("queues promotion with cancellation and processes it once after commit", async () => {
     const current = await fixture({ policies: ["FIFO_HOLD"] });
     const bookingService = createBookingService({ dataSource: current.dataSource });
-    const created = await bookingService.createPublic(current.customer, {
+    const created = await bookingService.createPublic(current.bookingCustomer, {
       serviceOfferingId: "offering-fixed",
       requestedTime: {
         kind: "FIXED_OCCURRENCE",
@@ -355,7 +356,7 @@ describe("waitlist promotion", () => {
       occurrenceId: "occurrence-one",
     }, { capacity: 2 });
     const bookingService = createBookingService({ dataSource: current.dataSource });
-    const created = await bookingService.createPublic(current.customer, {
+    const created = await bookingService.createPublic(current.bookingCustomer, {
       serviceOfferingId: "offering-fixed",
       requestedTime: {
         kind: "FIXED_OCCURRENCE",
@@ -558,7 +559,7 @@ describe("waitlist promotion", () => {
         value: { state: "VALUE", value: { required: true, requirementId: "approval", rule: "MANAGER" } },
       });
     }
-    const created = await bookingService.createPublic(current.customer, {
+    const created = await bookingService.createPublic(current.bookingCustomer, {
       serviceOfferingId: bookingOffering,
       requestedTime: fixed ? { kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-one" } : {
         kind: "ON_DEMAND",
@@ -640,7 +641,7 @@ describe("waitlist promotion", () => {
     }, { capacity: 2 });
     const bookingService = createBookingService({ dataSource: current.dataSource });
     const bookings = await Promise.all(["a", "b"].map(async (suffix) => {
-      const created = await bookingService.createPublic(current.customer, {
+      const created = await bookingService.createPublic(current.bookingCustomer, {
         serviceOfferingId: "offering-fixed",
         requestedTime: {
           kind: "FIXED_OCCURRENCE",
@@ -806,7 +807,7 @@ describe("waitlist promotion", () => {
       occurrenceId: "occurrence-one",
     }, { capacity: 3 });
     const bookingService = createBookingService({ dataSource: current.dataSource });
-    const created = await bookingService.createPublic(current.customer, {
+    const created = await bookingService.createPublic(current.bookingCustomer, {
       serviceOfferingId: "offering-fixed",
       requestedTime: {
         kind: "FIXED_OCCURRENCE",

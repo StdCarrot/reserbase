@@ -248,7 +248,7 @@ async function seed(dataSource: DataSource) {
   await tenancy.memberships.insert(context, {
     assignedScopeNodeIds: [],
     membershipId: "matrix-membership",
-    permissionIds: [],
+    permissionIds: ["reserbase.booking.create"],
     principalId,
     roles: ["CUSTOMER"],
     state: "ACTIVE",

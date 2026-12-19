@@ -119,15 +119,15 @@ afterEach(async () => {
 function context(
   organizationId: string,
   principalId: string,
-  requestId = `request-${organizationId}-${principalId}`,
+  permissionIds: readonly string[] = [],
 ) {
   return core.requireOrganizationContext(Object.freeze({
     principal: Object.freeze({ kind: "principal" as const, principalId }),
     organizationId,
     locale: "en",
     timeZone: "UTC",
-    permissions: Object.freeze([]),
-    requestId,
+    permissions: permissionIds.map((permissionId) => ({ permissionId })),
+    requestId: `request-${organizationId}-${principalId}`,
   }));
 }
 
@@ -291,7 +291,10 @@ function useFixedDatabaseTime(dataSource: DataSource, instant: string) {
   return () => reads;
 }
 
-async function createFixture(options: Readonly<{ expiredHoldActorPrincipalId?: string }> = {}) {
+async function createFixture(options: Readonly<{
+  expiredHoldActorPrincipalId?: string;
+  publicBookingCreation?: boolean;
+}> = {}) {
   const namespace = typeormAdapter.createDatabaseNamespace({
     dialect: "sqlite",
     tablePrefix: "booking_transition_",
@@ -310,7 +313,8 @@ async function createFixture(options: Readonly<{ expiredHoldActorPrincipalId?: s
   await dataSource.initialize();
   await dataSource.runMigrations();
 
-  const customer = context("organization-a", "customer");
+  const permissionIds = options.publicBookingCreation ? ["reserbase.booking.create"] : [];
+  const customer = context("organization-a", "customer", permissionIds);
   const manager = context("organization-a", "manager");
   const employee = context("organization-a", "employee");
   const outsider = context("organization-a", "outsider");
@@ -366,7 +370,7 @@ async function createFixture(options: Readonly<{ expiredHoldActorPrincipalId?: s
     principalId: "customer",
     roles: ["CUSTOMER"],
     assignedScopeNodeIds: [],
-    permissionIds: [],
+    permissionIds,
     state: "ACTIVE",
   });
   await tenancy.memberships.insert(employee, {
@@ -622,7 +626,7 @@ async function insertOccurrence(
 
 describe("transactional booking transitions", () => {
   test("snapshots the configured refund policy on a public booking", async () => {
-    const { customer, dataSource, service } = await createFixture();
+    const { customer, dataSource, service } = await createFixture({ publicBookingCreation: true });
     const policies = typeormAdapter.createTypeOrmTenancyRepositories(dataSource)
       .policyAssignments;
     const owner = { organizationId: "organization-a", kind: "OFFERING" as const, ownerId: "offering-fixed" };
@@ -646,7 +650,7 @@ describe("transactional booking transitions", () => {
     expect(JSON.parse(String(committed.policySnapshot)).refundPolicy).toEqual({ mode: "FULL_OR_PARTIAL" });
   });
   test("derives a booking create command from current transaction state", async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture({ publicBookingCreation: true });
     await fixture.requirements.replace(
       fixture.customer,
       assignmentPolicy("ASSIGN_AT_HOLD"),
@@ -696,7 +700,7 @@ describe("transactional booking transitions", () => {
   });
 
   test("enforces offering schedule exceptions without resource requirements", async () => {
-    const { customer, dataSource, service } = await createFixture();
+    const { customer, dataSource, service } = await createFixture({ publicBookingCreation: true });
     const serviceOfferingId = "offering-on-demand";
     await typeormAdapter.createTypeOrmScheduleRepository(dataSource).replace(
       customer,
@@ -751,7 +755,7 @@ describe("transactional booking transitions", () => {
   });
 
   test("checks availability and books resources in different local guard dates", async () => {
-    const { customer, dataSource, requirements, service } = await createFixture();
+    const { customer, dataSource, requirements, service } = await createFixture({ publicBookingCreation: true });
     const serviceOfferingId = "offering-on-demand";
     await requirements.replace(customer, assignmentPolicy("ASSIGN_AT_HOLD"), [
       requirement("both-resources", { resourceCount: 2 }),
@@ -799,7 +803,7 @@ describe("transactional booking transitions", () => {
   });
 
   test("preserves committed buffers through public party-size changes and conflicts", async () => {
-    const { customer, dataSource, requirements, service } = await createFixture();
+    const { customer, dataSource, requirements, service } = await createFixture({ publicBookingCreation: true });
     await requirements.replace(customer, assignmentPolicy("ASSIGN_AT_HOLD"), [
       requirement("buffered-room", {
         targetKind: "RESOURCE",
@@ -856,7 +860,7 @@ describe("transactional booking transitions", () => {
   });
 
   test("books an available pool alternative when the first resource is occupied", async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture({ publicBookingCreation: true });
     const serviceOfferingId = "offering-on-demand";
     await fixture.requirements.replace(
       fixture.customer,
@@ -927,7 +931,7 @@ describe("transactional booking transitions", () => {
   });
 
   test("participant-based capacity follows public booking party size and atomic changes", async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture({ publicBookingCreation: true });
     const serviceOfferingId = "offering-on-demand";
     await fixture.requirements.replace(
       fixture.customer,
@@ -980,7 +984,7 @@ describe("transactional booking transitions", () => {
   });
 
   test("automatically assigns an active pool resource associated with the offering scope", async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture({ publicBookingCreation: true });
     await fixture.requirements.replace(
       fixture.customer,
       assignmentPolicy("ASSIGN_AT_HOLD"),
@@ -1026,7 +1030,7 @@ describe("transactional booking transitions", () => {
   });
 
   test("creates a fixed-occurrence booking without resource requirements", async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture({ publicBookingCreation: true });
 
     await expect(fixture.service.createPublic(fixture.customer, {
       serviceOfferingId: "offering-fixed",
@@ -1105,6 +1109,60 @@ describe("transactional booking transitions", () => {
     await expect(fixture.dataSource.getRepository("ReserbaseOutboxRecord").findBy({ eventId: input.auditEntryId })).resolves.toEqual([
       expect.objectContaining({ eventId: input.auditEntryId, aggregateId: "booking-outbox-retry", eventType: "booking.created" }),
     ]);
+  });
+
+  test.each([
+    ["booking permission", { permissionIds: [] }],
+    ["active membership", { state: "INACTIVE" }],
+  ] as const)("rechecks %s before preparing a public booking retry", async (_authority, change) => {
+    const { customer, dataSource } = await createFixture({ publicBookingCreation: true });
+    const membership = { organizationId: customer.organizationId, membershipId: "customer-membership" };
+    const memberships = dataSource.getRepository("ReserbaseMembership");
+    const preparePublicCreation = vi.fn(async () => undefined);
+    let retried = false;
+    const service = server.createBookingService({
+      dataSource,
+      preparePublicCreation,
+      retryOptions: {
+        baseDelayMilliseconds: 0,
+        async delay() {
+          await memberships.update(membership, change);
+          retried = true;
+        },
+      },
+      async transactionProbe({ attempt }) {
+        if (attempt === 1 && !retried) {
+          throw Object.assign(new Error("serialization failure"), { code: "40001" });
+        }
+      },
+    });
+    const command = {
+      serviceOfferingId: "offering-fixed",
+      requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-one" },
+      partySize: 1,
+      participantIds: [],
+      resourceSelections: [],
+      idempotencyKey: "public-booking-retry",
+    } as const;
+
+    await expect(service.createPublic(customer, command))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    expect(retried).toBe(true);
+    expect(preparePublicCreation).toHaveBeenCalledTimes(1);
+    await expect(dataSource.getRepository("ReserbaseBooking").count()).resolves.toBe(0);
+    await expect(dataSource.getRepository("ReserbaseIdempotencyRecord").count()).resolves.toBe(0);
+    await expect(dataSource.getRepository("ReserbaseOutboxRecord").count()).resolves.toBe(0);
+
+    await memberships.update(membership, { state: "ACTIVE", permissionIds: ["reserbase.booking.create"] });
+    await expect(service.createPublic(context(customer.organizationId, "customer"), command))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    const created = await service.createPublic(customer, command);
+    expect(created.category).toBe("CREATED");
+    await expect(service.createPublic(customer, command)).resolves.toEqual(created);
+    await memberships.update(membership, change);
+    await expect(service.createPublic(customer, command))
+      .rejects.toMatchObject({ code: "AUTHORIZATION_DENIED" });
+    expect(preparePublicCreation).toHaveBeenCalledTimes(2);
   });
 
   test("rejects, completes, and marks no-show through domain transitions", async () => {
@@ -2134,7 +2192,7 @@ describe("transactional booking transitions", () => {
   test.each([[undefined, "customer"], ["manager", "manager"]])(
     "a fixed reservation uses expiry actor %s and cleanup cannot release its capacity twice",
     async (expiredHoldActorPrincipalId, expectedActor) => {
-      const fixture = await createFixture({ expiredHoldActorPrincipalId });
+      const fixture = await createFixture({ expiredHoldActorPrincipalId, publicBookingCreation: true });
       await fixture.service.create(fixture.customer, {
         auditEntryId: "audit-expiring-booking",
         booking: booking("expiring-booking", {
@@ -2243,7 +2301,7 @@ describe("transactional booking transitions", () => {
   });
 
   test("positive party-size changes reuse expired fixed inventory", async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture({ publicBookingCreation: true });
     const original = await fixture.service.createPublic(fixture.customer, {
       serviceOfferingId: "offering-fixed",
       requestedTime: { kind: "FIXED_OCCURRENCE", occurrenceId: "occurrence-one" },
@@ -2336,7 +2394,7 @@ describe("transactional booking transitions", () => {
   });
 
   test("fixed requests reuse expired holds across multiple query batches", async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture({ publicBookingCreation: true });
     const partySize = 101;
     await typeormAdapter.createTypeOrmPublicOccurrenceRepository(fixture.dataSource).update(
       core.createOrganizationOperationScope(fixture.manager), "occurrence-one",
@@ -2368,7 +2426,7 @@ describe("transactional booking transitions", () => {
   }, 15_000);
 
   test("fixed expiry releases the occurrence counter after a publication time moves", async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture({ publicBookingCreation: true });
     await fixture.service.create(fixture.customer, {
       booking: booking("moved-expired-hold", {
         serviceOfferingId: "offering-fixed", occurrenceId: "occurrence-one",
@@ -2722,7 +2780,7 @@ test("commits a timely confirmation ahead of a competing expiry sweep", async ()
 });
 
 test.each(["MANAGER", "EMPLOYEE"] as const)("snapshots the configured %s approval rule", async (rule) => {
-  const fixture = await createFixture();
+  const fixture = await createFixture({ publicBookingCreation: true });
   const tenancy = typeormAdapter.createTypeOrmTenancyRepositories(fixture.dataSource);
   await tenancy.policyAssignments.put(fixture.manager, {
     owner: { organizationId: "organization-a", kind: "OFFERING", ownerId: "offering-fixed" },
@@ -2838,7 +2896,7 @@ test("retains the previous resource allocation and queues capacity released by r
 });
 
 test.each(["CONFIRMED", "HOLD"] as const)("retains 64 prior allocations when rescheduling a %s booking", async (status) => {
-  const { audit, customer, dataSource, requirements } = await createFixture();
+  const { audit, customer, dataSource, requirements } = await createFixture({ publicBookingCreation: true });
   const service = server.createBookingService({ dataSource });
   const serviceOfferingId = "offering-on-demand";
   const requirementIds = Array.from({ length: 64 }, (_, index) => `allocation-rule-${String(index).padStart(2, "0")}`);

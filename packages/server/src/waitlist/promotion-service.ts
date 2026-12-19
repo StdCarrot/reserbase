@@ -279,7 +279,7 @@ async function reserveCandidate(
     metadata: {
       waitlistEntryId: entry.waitlistEntryId,
     },
-  }), { deriveResourceTimeZones: true });
+  }), { deriveResourceTimeZones: true, retryFixedHoldReclamation: target.kind === "FIXED_OCCURRENCE" });
   await extension?.persist(booking.bookingId);
   return { booking, bookingId, completedAt, offerExpiresAt };
 }
@@ -393,7 +393,7 @@ export function createWaitlistPromotionService(config: Readonly<{
             idempotencyKey: input.idempotencyKey,
             requestValue: releasedSeats === undefined ? input : { ...input, releasedSeats },
             async run() {
-              const waitlist = createTypeOrmWaitlistRepository(dataSource, manager);
+              const waitlist = createTypeOrmWaitlistRepository(dataSource, manager, { retryFixedHoldReclamation: true });
               const selected = "waitlistEntryId" in input
                 ? await waitlist.findById(context, input.waitlistEntryId)
                 : null;
@@ -417,7 +417,7 @@ export function createWaitlistPromotionService(config: Readonly<{
                   serviceOfferingId: requestedTarget.serviceOfferingId,
                   occurrenceId: requestedTarget.occurrenceId,
                   actorPrincipalId: operationScope.principal.principalId,
-                  now: await readDatabaseTime(manager),
+                  now: await readDatabaseTime(manager, { wallClock: true }),
                   requestId: context.requestId,
                 });
               }
@@ -427,6 +427,10 @@ export function createWaitlistPromotionService(config: Readonly<{
                 requestedTarget,
               );
               if (capacity < 1) {
+                if (requestedTarget.kind === "FIXED_OCCURRENCE" && operationScope.principal.kind === "principal"
+                  && (selected === null || (selected.state === "WAITING" && selected.promotionPolicy === "MANUAL"))) {
+                  await waitlist.retryFixedPromotionIfReclaimable(context, requestedTarget, selected?.quantity ?? 1);
+                }
                 outcome = "NO_CANDIDATE";
                 return { category: "ACCEPTED" as const, payload: { state: "NO_CANDIDATE" } };
               }
