@@ -188,7 +188,10 @@ export function databaseFunctionalCommands(target) {
       suite("oauth-live-provider", integrationFiles("packages/auth", ["oauth-live-provider"])),
       suite("payment-capture-expiry", integrationFiles("packages/server", ["payment-capture-postgres"]), {
         env: { RESERBASE_STAGE5_CAPTURE_POSTGRES: "1" },
-        requiredNames: ["retains a capture without advancing a hold that expires while inventory is locked"],
+        requiredNames: [
+          "retains a capture without advancing a hold that expires while inventory is locked",
+          "rejects a fresh payment intent on a hold that expires while inventory is locked",
+        ],
       }),
     );
   }

@@ -7,12 +7,12 @@ import { expect, test } from "vitest";
 
 import { createPaymentSagaService } from "../src/payments/payment-service.js";
 
-test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1").each([
+for (const { observeCapture, description } of [
   { observeCapture: true, description: "retains a capture without advancing" },
   { observeCapture: false, description: "rejects a fresh payment intent on" },
-])(
-  "$description a hold that expires while inventory is locked",
-  async ({ observeCapture }) => {
+]) {
+  const name = `${description} a hold that expires while inventory is locked`;
+  test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1")(name, async () => {
     const fixture = await createDatabaseFixture("postgres");
     const source = fixture.createDataSource(database.createReserbaseDataSourceConfiguration(
       database.createDatabaseNamespace({ dialect: "postgres", schema: "capture_race" }),
@@ -214,6 +214,5 @@ test.runIf(process.env.RESERBASE_STAGE5_CAPTURE_POSTGRES === "1").each([
       if (source.isInitialized) await source.destroy();
       await fixture.dispose();
     }
-  },
-  20_000,
-);
+  }, 20_000);
+}
