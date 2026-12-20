@@ -88,8 +88,11 @@ describe("OAuth interaction controller", () => {
     if (dataSource.isInitialized) await dataSource.destroy();
   });
 
-  test("completes login and explicit consent through bounded interaction data", async () => {
-    const issuer = "http://localhost/api/reserbase/auth";
+  test.each([
+    ["http://localhost", false],
+    ["https://auth.example.test:8443", true],
+  ])("completes login and explicit consent at %s", async (origin, secure) => {
+    const issuer = `${origin}/api/reserbase/auth`;
     const clientOrigin = "https://client.example.test";
     const resourceAudience = "https://booking.example.test/api/reserbase/v1";
     const clients = createOAuthClientRegistry({
@@ -149,6 +152,9 @@ describe("OAuth interaction controller", () => {
       expect.stringMatching(/path=\/api\/reserbase\/auth;/iu),
       expect.stringMatching(/path=\/api\/reserbase\/auth;/iu),
     ]);
+    for (const cookie of promptCookies) {
+      expect(/; secure(?:;|$)/iu.test(cookie)).toBe(secure);
+    }
     updateCookies(cookies, authorization);
     const login = interaction(authorization, issuer);
     expect(login.url.pathname)
@@ -174,6 +180,9 @@ describe("OAuth interaction controller", () => {
       principalId: "principal-1",
       request: request(login.url.href, cookies),
     });
+    expect(response.headers.get("location")).toBe(
+      `${issuer}/auth/${login.interactionId}`,
+    );
     updateCookies(cookies, response);
     response = await protocol.handle(request(
       new URL(response.headers.get("location")!, issuer).href,

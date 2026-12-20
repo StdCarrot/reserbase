@@ -11,10 +11,12 @@ import type Provider from "oidc-provider";
 const maximumRequestBodyBytes = 1024 * 1024;
 
 class MemorySocket extends Duplex {
+  readonly encrypted: boolean;
   #released = false;
 
-  constructor() {
+  constructor(encrypted: boolean) {
     super({ allowHalfOpen: true, autoDestroy: false });
+    this.encrypted = encrypted;
   }
 
   override _read() {
@@ -129,7 +131,7 @@ async function createNodeExchange(request: Request, issuer: URL) {
   const bytes = await readBoundedRequestBody(request, maximumRequestBodyBytes);
   const requestBody = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-  const socket = new MemorySocket();
+  const socket = new MemorySocket(issuer.protocol === "https:");
   const nodeSocket = socket as unknown as Socket;
   const incoming = new IncomingMessage(nodeSocket);
   incoming.method = request.method;
@@ -137,7 +139,13 @@ async function createNodeExchange(request: Request, issuer: URL) {
   (incoming as IncomingMessage & { originalUrl?: string }).originalUrl =
     `${requestUrl.pathname}${requestUrl.search}`;
   const headers = Object.fromEntries(request.headers);
-  headers.host ??= requestUrl.host;
+  // The embedded provider derives its request URLs from this synthetic exchange.
+  headers.host = issuer.host;
+  for (const name of Object.keys(headers)) {
+    if (name === "forwarded" || name.startsWith("x-forwarded-")) {
+      delete headers[name];
+    }
+  }
   delete headers["transfer-encoding"];
   if (request.body !== null || headers["content-length"] !== undefined) {
     headers["content-length"] = String(requestBody.byteLength);

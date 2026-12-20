@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createRequire, findPackageJSON } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -92,6 +93,12 @@ type RootVitestConfig = {
 };
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
+
+function expectVersionAtLeast(version: string, floor: string) {
+  expect(version).toMatch(/^\d+\.\d+\.\d+$/u);
+  expect(version.localeCompare(floor, "en", { numeric: true }),
+    `Expected ${version} to meet version floor ${floor}`).toBeGreaterThanOrEqual(0);
+}
 
 function hasExactArchiveInventory(
   archivePaths: readonly string[],
@@ -303,7 +310,7 @@ test("uses an isolated Node 22-compatible root test toolchain", async () => {
 
   expect(rootManifest.packageManager).toBe("pnpm@11.29.1");
   expect(rootManifest.devDependencies?.vite).toBe("catalog:");
-  expect(viteManifest.version).toBe("6.4.5");
+  expectVersionAtLeast(viteManifest.version ?? "", "6.4.6");
   expect(viteManifest.engines?.node).toContain(">=22.0.0");
   const configModule = await import(pathToFileURL(
     resolve(repositoryRoot, "vitest.config.ts"),
@@ -364,6 +371,39 @@ test("pins the selected protocol engine without a direct jose dependency", async
     .toBe("catalog:");
   expect(manifest?.dependencies?.jose).toBeUndefined();
   expect(manifest?.devDependencies?.jose).toBeUndefined();
+});
+
+test.each(["apps/reference-next", "packages/typeorm"])(
+  "%s resolves the selected workspace MySQL driver",
+  async (directory) => {
+    const fromHost = createRequire(resolve(repositoryRoot, directory, "package.json"));
+    const driver = JSON.parse(await readFile(fromHost.resolve("mysql2/package.json"), "utf8")) as {
+      version?: string;
+    };
+
+    expect(driver.version).toBe("3.27.0");
+  },
+);
+
+test("the protocol engine resolves router 15.7.2 or later", async () => {
+  const fromAuth = createRequire(resolve(repositoryRoot, "packages/auth/package.json"));
+  const routerPath = findPackageJSON("@koa/router", fromAuth.resolve("oidc-provider"));
+  if (routerPath === undefined) throw new Error("The protocol engine has no router manifest");
+  const router = JSON.parse(await readFile(routerPath, "utf8")) as { version?: string };
+
+  expectVersionAtLeast(router.version ?? "", "15.7.2");
+});
+
+test("the protocol engine and its router resolve Koa 3.3.1 or later", async () => {
+  const fromAuth = createRequire(resolve(repositoryRoot, "packages/auth/package.json"));
+  const fromProvider = createRequire(fromAuth.resolve("oidc-provider"));
+  const fromRouter = createRequire(fromProvider.resolve("@koa/router"));
+  for (const load of [fromProvider, fromRouter]) {
+    const koa = JSON.parse(await readFile(load.resolve("koa/package.json"), "utf8")) as {
+      version?: string;
+    };
+    expectVersionAtLeast(koa.version ?? "", "3.3.1");
+  }
 });
 
 test("keeps protocol-engine types outside the public auth construction surface", async () => {

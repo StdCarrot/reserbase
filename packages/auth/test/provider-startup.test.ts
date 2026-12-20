@@ -569,6 +569,42 @@ describe("oidc-provider startup with shared TypeORM persistence", () => {
     await expect(response.text()).resolves.toBe("");
   });
 
+  test("publishes discovery URLs using the configured issuer behind an ingress", async () => {
+    const publicOrigin = "https://auth.reserbase.test:8443";
+    const issuer = `${publicOrigin}/oauth`;
+    const adapter = createAuthAdapter({
+      credentialProtectionKey,
+      dataSource,
+      issuer,
+      publicClients: [],
+      publicOrigin,
+    });
+    const response = await adapter.oauth.handle(new Request(
+      `${issuer}/.well-known/openid-configuration`,
+      { headers: {
+        host: "auth-service.example.test:8080",
+        forwarded: "host=ingress.example.test;proto=http",
+        "x-forwarded-host": "ingress.example.test",
+        "x-forwarded-proto": "http",
+      } },
+    ));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      issuer,
+      authorization_endpoint: `${issuer}/auth`,
+      token_endpoint: `${issuer}/token`,
+      userinfo_endpoint: `${issuer}/me`,
+      jwks_uri: `${issuer}/jwks`,
+      revocation_endpoint: `${issuer}/token/revocation`,
+      end_session_endpoint: `${issuer}/session/end`,
+    });
+    await expect(adapter.oauth.handle(new Request(
+      "https://ingress.example.test/oauth/.well-known/openid-configuration",
+      { headers: { host: "auth.reserbase.test:8443" } },
+    ))).rejects.toThrow("OAuth request origin does not match the issuer.");
+  });
+
   test("rejects an issuer outside the configured public origin during startup", async () => {
     await expect(createOAuthOidcProvider({
       ...liveProviderOptions(dataSource, credentialProtectionKey),
