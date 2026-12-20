@@ -13,6 +13,7 @@ import {
   meetingRoomTimeZone as timeZone,
   seedMeetingRoom,
 } from "../src/release-fixture.ts";
+import { fillMeetingRoomForm, withBrowserCleanup } from "./browser-harness.ts";
 import { prepareMeetingRoomIdentity, runMeetingRoomIdentity } from "./identity-release.ts";
 
 import { meetingRoomContention } from "./release-contention.ts";
@@ -343,7 +344,13 @@ function browserCommand(session: string, ...args: string[]) {
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000,
     });
   } catch {
-    throw new Error(`Agent Browser ${args[0]} failed in the meeting-room administration flow.`);
+    const [command, argument, target] = args;
+    const selector = command === "get" ? target : argument;
+    const formControl = selector?.includes("admin-form-") || selector?.includes("policy-");
+    const action = ["fill", "click", "get", "select", "wait"].includes(command) && formControl
+      ? `${command} ${selector}`
+      : command;
+    throw new Error(`Agent Browser ${action} failed in the meeting-room administration flow.`);
   }
 }
 
@@ -360,18 +367,22 @@ async function browserCase(ctx: ReleaseScenarioContext, host: Host, actors: Acto
     browser("open", ctx.origin + "/admin/reserbase/" + name);
     return browser("snapshot", "-i", "--delta");
   };
-  try {
+  return withBrowserCleanup(async () => {
     browser("set", "headers", '{"accept-language":"en"}');
     authenticate(token);
     if (ctx.id === "CX-02") {
       assert.match(page("scopes"), /Save policy override/u);
-      browser("fill", "#policy-owner-id", id.location);
-      browser("fill", "#policy-key", policyKey);
+      browser("wait", "#policy-owner-id:enabled");
+      browser("fill", "#policy-owner-id:enabled", id.location);
+      browser("fill", "#policy-key:enabled", policyKey);
       const states = [];
+      const submit = 'form[aria-labelledby="policy-form-title"] button[type=submit]:enabled';
       for (const state of ["VALUE", "DISABLED", "UNLIMITED", "INHERIT"]) {
-        browser("select", "#policy-state", state);
-        if (state === "VALUE") browser("fill", "#policy-value", "45");
-        browser("find", "role", "button", "click", "--name", "Save policy override");
+        browser("wait", "#policy-state:enabled");
+        browser("select", "#policy-state:enabled", state);
+        if (state === "VALUE") browser("fill", "#policy-value:enabled", "45");
+        browser("wait", submit);
+        browser("click", submit);
         await waitFor(async () => {
           const result = await policyRead(request, token, "OFFERING", id.offering);
           return state === "INHERIT"
@@ -392,13 +403,15 @@ async function browserCase(ctx: ReleaseScenarioContext, host: Host, actors: Acto
 
     assert.match(page("resources"), /Create resource/u);
     const fillResource = (resourceId: string, scope: string) => {
-      for (const [label, value] of [
-        ["Resource identifier", resourceId], ["Primary scope identifier", scope],
-        ["Additional scopes as JSON", "[]"], ["Display name", "Browser Meeting Room"],
-        ["Capacity as JSON", '{"state":"VALUE","value":1}'], ["Ownership as JSON", '{"kind":"ORGANIZATION"}'],
-        ["Resource state", "ACTIVE"],
-      ]) browser("find", "label", label, "fill", value, "--exact");
-      browser("find", "role", "button", "click", "--name", "Create resource");
+      fillMeetingRoomForm(browser, "admin-form-resource-create", [
+        ["resourceId", "Resource identifier", resourceId],
+        ["primaryScopeNodeId", "Primary scope identifier", scope],
+        ["additionalScopeNodeIds", "Additional scopes as JSON", "[]"],
+        ["displayName", "Display name", "Browser Meeting Room"],
+        ["capacity", "Capacity as JSON", '{"state":"VALUE","value":1}'],
+        ["ownership", "Ownership as JSON", '{"kind":"ORGANIZATION"}'],
+        ["state", "Resource state", "ACTIVE"],
+      ]);
     };
     fillResource("mr-browser-room", id.location);
     await waitFor(async () => (await host.dataSource.getRepository("ReserbaseResource").countBy({
@@ -424,11 +437,12 @@ async function browserCase(ctx: ReleaseScenarioContext, host: Host, actors: Acto
       assert.doesNotMatch(page("resources"), /Create resource/u);
       assert.match(page("schedules"), /Replace schedule/u);
       const fillSchedule = (resourceId: string) => {
-        for (const [label, value] of [
-          ["Owner kind (resources or offerings)", "resources"], ["Owner identifier", resourceId],
-          ["Complete schedule as JSON", JSON.stringify(meetingRoomSchedule([{ startTime: "09:40", endTime: "15:40" }]))],
-        ]) browser("find", "label", label, "fill", value, "--exact");
-        browser("find", "role", "button", "click", "--name", "Replace schedule");
+        const schedule = meetingRoomSchedule([{ startTime: "09:40", endTime: "15:40" }]);
+        fillMeetingRoomForm(browser, "admin-form-schedule-replace", [
+          ["ownerKind", "Owner kind (resources or offerings)", "resources"],
+          ["ownerId", "Owner identifier", resourceId],
+          ["schedule", "Complete schedule as JSON", JSON.stringify(schedule)],
+        ]);
       };
       fillSchedule(id.employeeRoom);
       await waitFor(async () => {
@@ -450,9 +464,9 @@ async function browserCase(ctx: ReleaseScenarioContext, host: Host, actors: Acto
       deny(await resourceRead(request, actors[id.foreignAdmin], "mr-browser-room", 404), ["mr-browser-room"]);
     }
     return { publicState: { created: publicResource.resourceId, outOfScopeHidden: true, crossTenantHidden: true }, persistedState: { created: 1, denied: 0 } };
-  } finally {
+  }, () => {
     browser("close");
-  }
+  });
 }
 
 async function waitFor(condition: () => Promise<boolean>) {

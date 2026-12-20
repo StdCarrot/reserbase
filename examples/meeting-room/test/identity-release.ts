@@ -10,6 +10,7 @@ import type { DataSource } from "typeorm";
 
 import { runAgentBrowserSmoke } from "@reserbase/testing";
 import { meetingRoomDate, meetingRoomIds as ids, meetingRoomTimeZone } from "../src/release-fixture.js";
+import { waitForEmptyBrowserInventory, withBrowserCleanup } from "./browser-harness.ts";
 
 type IdentitySurface = "headless" | "browser" | "protocol";
 
@@ -434,16 +435,20 @@ async function browser(input: MeetingRoomIdentityRun) {
     AGENT_BROWSER_SOCKET_DIR: socketDirectory,
     AGENT_BROWSER_NAMESPACE: undefined,
   };
-  try {
-    return await runIdentityBrowser(input, environment);
-  } finally {
-    const { stdout } = await promisify(execFile)("agent-browser", ["--json", "session", "list"], {
-      env: { ...process.env, ...environment }, timeout: 5_000,
+  return withBrowserCleanup(() => runIdentityBrowser(input, environment), async () => {
+    const listSessions = promisify(execFile);
+    await waitForEmptyBrowserInventory(async (timeout) => {
+      try {
+        const { stdout } = await listSessions("agent-browser", ["--json", "session", "list"], {
+          env: { ...process.env, ...environment }, timeout,
+        });
+        return stdout;
+      } catch {
+        throw new Error("Agent Browser could not list the private meeting-room sessions.");
+      }
     });
-    const inventory = JSON.parse(stdout) as { success: boolean; data: { sessions: readonly unknown[] } };
-    assert(inventory.success && inventory.data.sessions.length === 0, "Meeting-room browser session remains active");
     await rm(socketDirectory, { recursive: true });
-  }
+  });
 }
 
 export function runMeetingRoomIdentity(input: MeetingRoomIdentityRun) {
