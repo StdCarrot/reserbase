@@ -29,10 +29,10 @@ const base = {
   requiredEnv: ["BOOKING_SECRET"],
 };
 
-async function fixture() {
+async function fixture(config = base, additionalPackages: readonly (readonly [string, string])[] = []) {
   const root = await mkdtemp(join(tmpdir(), "reserbase-config-"));
   openRoots.push(root);
-  await writeFile(join(root, "reserbase.config.json"), JSON.stringify(base));
+  await writeFile(join(root, "reserbase.config.json"), JSON.stringify(config));
   await writeFile(join(root, "host-database.mjs"), 'throw new Error("host code ran")');
   for (const [name, version] of [
     ...hostPackages.map((name) => [name, "0.0.0"]),
@@ -41,6 +41,7 @@ async function fixture() {
     ["react-dom", "19.2.0"],
     ["typeorm", "1.1.4"],
     ["better-sqlite3", "13.2.0"],
+    ...additionalPackages,
   ]) {
     const directory = join(root, "node_modules", name);
     await mkdir(directory, { recursive: true });
@@ -194,6 +195,46 @@ test.each([
     ok: false,
     packages: expect.arrayContaining([{ name, status: "UNSUPPORTED", version }]),
   });
+});
+
+test.each([
+  ["2.3.3", "UNSUPPORTED"],
+  ["3.23.1", "UNSUPPORTED"],
+  ["3.24.6", "UNSUPPORTED"],
+  ["3.25.0", "SUPPORTED"],
+  ["3.27.0", "SUPPORTED"],
+  ["4.0.0", "UNSUPPORTED"],
+])("reports MySQL hosts with mysql2 %s as %s", async (version, status) => {
+  const root = await fixture({
+    ...base,
+    database: { namespace: { dialect: "mysql" }, connectionEnv: "BOOKING_DB_URL" },
+  }, [["mysql2", version]]);
+  const expected = {
+    ok: status === "SUPPORTED",
+    packages: expect.arrayContaining([{ name: "mysql2", status, version }]),
+  };
+
+  await expect(compatibility(root)).resolves.toMatchObject(expected);
+  await expect(check(root, {
+    env: { BOOKING_DB_URL: "configured", BOOKING_SECRET: "configured" },
+  })).resolves.toMatchObject({ ok: expected.ok, missingEnvironment: [], compatibility: expected });
+});
+
+test.each([
+  ["postgres", "pg", "8.22.0"],
+  ["sqlite", "better-sqlite3", "13.2.0"],
+])("checks the selected driver for a %s host", async (dialect, name, version) => {
+  const root = await fixture({
+    ...base,
+    database: { ...base.database, namespace: { dialect } },
+  }, [["pg", "8.22.0"], ["mysql2", "3.24.6"]]);
+
+  const result = await compatibility(root);
+  expect(result).toMatchObject({
+    ok: true,
+    packages: expect.arrayContaining([{ name, status: "SUPPORTED", version }]),
+  });
+  expect(result.packages.map((dependency) => dependency.name)).not.toContain("mysql2");
 });
 
 test("rejects mismatched installed Reserbase package versions", async () => {

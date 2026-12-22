@@ -38,7 +38,7 @@ const dependencies = [
 const drivers = {
   sqlite: { packageName: "better-sqlite3", version: [13, 2, 0] },
   postgres: { packageName: "pg", version: [8, 22, 0] },
-  mysql: { packageName: "mysql2", version: [3, 23, 1] },
+  mysql: { packageName: "mysql2", version: [3, 25, 0] },
 } as const satisfies Record<string, VersionRequirement>;
 
 function versionParts(value: unknown): [number, number, number] | undefined {

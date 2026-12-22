@@ -19,7 +19,7 @@ const peers = {
   admin: { react: "^19.2.0", "react-dom": "^19.2.0" },
   auth: { typeorm: "^1.1.4" },
   next: { next: "^16.4.5", react: "^19.2.0", "react-dom": "^19.2.0" },
-  typeorm: { "better-sqlite3": "^13.2.0", mysql2: "^3.23.1", pg: "^8.22.0", typeorm: "^1.1.4" },
+  typeorm: { "better-sqlite3": "^13.2.0", mysql2: "^3.25.0", pg: "^8.22.0", typeorm: "^1.1.4" },
 };
 
 function command(file, args, cwd = root, env = process.env) {

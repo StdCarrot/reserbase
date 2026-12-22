@@ -27,7 +27,7 @@ done
 
 Run the installer from the Next.js host root, with its `package.json` and exactly one App Router directory at `app/` or `src/app/`. The installer generates TypeScript files. Install `typescript`, `@types/node`, `@types/react`, and `@types/react-dom` as development dependencies, including in a host otherwise written in JavaScript.
 
-Install `@reserbase/admin`, `@reserbase/cli`, `@reserbase/core`, `@reserbase/next`, `@reserbase/server`, and `@reserbase/typeorm` as direct dependencies of the host. The generated administration route imports `@reserbase/admin` at build time. Install TypeORM `^1.1.4` and the supported driver for the chosen dialect. Use `pg` `^8.22.0` for PostgreSQL, `mysql2` `^3.23.1` for MySQL, or `better-sqlite3` `^13.2.0` for SQLite.
+Install `@reserbase/admin`, `@reserbase/cli`, `@reserbase/core`, `@reserbase/next`, `@reserbase/server`, and `@reserbase/typeorm` as direct dependencies of the host. The generated administration route imports `@reserbase/admin` at build time. Install TypeORM `^1.1.4` and the supported driver for the chosen dialect. Use `pg` `^8.22.0` for PostgreSQL, `mysql2` `^3.25.0` for MySQL, or `better-sqlite3` `^13.2.0` for SQLite.
 
 Use `file:` paths for the Reserbase archives in the host's `package.json`, such as `"@reserbase/cli": "file:../packs/reserbase-cli-0.0.0.tgz"`. At the pnpm project root, map the Reserbase package names to the same archive paths under `overrides` in `pnpm-workspace.yaml`. Include the transitive packages `@reserbase/auth`, `@reserbase/caldav`, `@reserbase/notifications`, and `@reserbase/payments` so their references also resolve to the local distribution. Keep the host's existing dependencies and overrides.
 
@@ -97,6 +97,8 @@ For remote MySQL, use the server DNS name in the connection URL. The generated h
 Review and [apply migrations](MIGRATIONS.md) on the target database before starting traffic. Set `RESERBASE_OPERATIONAL_PROBE_TOKEN` in the deployment secret store for the generated host. Build and start the host with its production Next.js commands, then verify [readiness and migration state](OPERATIONS.md#health-and-migration-checks) with the probe credential. For the customer API, see the [embedded booking host](docs/en/booking-host.md). See the [example catalog](docs/en/examples.md) for reference compositions.
 
 ## Upgrade an existing host
+
+For a MySQL host, set `mysql2` to the [supported driver range](#configure-the-host) in the host's `package.json`. Run `pnpm update mysql2` from the host root and verify the resolved driver version in `pnpm-lock.yaml`. Run `pnpm exec reserbase compatibility` to check the installed version. Commit both files before redeploying.
 
 An existing generated shim can keep its host routes and add probe access through the host adapter. In the object returned from `createServerConfig`, add `operationalProbeAccess: createOperationalProbeBearerAccess(process.env.RESERBASE_OPERATIONAL_PROBE_TOKEN)` and import the helper from `@reserbase/server`. The installer preserves an existing managed shim, so upgrading the packages alone does not add this configuration.
 
