@@ -2,12 +2,11 @@
 
 This example mounts the three-operation [customer booking API](../booking-host.md) in a standalone Next.js host. It uses a local SQLite file and a seeded customer. Run it on loopback for development.
 
-Use a supported Node.js version and pnpm 11.29.1. From a clean checkout, build and pack the public packages into a fresh directory.
+Use a supported Node.js version and pnpm 11.29.1. From the repository root, [download and verify the release](../../../INSTALLATION.md#download-the-release) or build the archives locally with the commands below. Both paths set `PACKS_DIR`.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm --recursive --filter './packages/**' --workspace-concurrency=1 build
-export RESERBASE_VERSION=0.0.0
 PACKS_DIR="$(mktemp -d /tmp/reserbase-booking-packs.XXXXXX)"
 for package in packages/*; do
   pnpm --dir "$package" pack --pack-destination "$PACKS_DIR" || exit 1
@@ -17,6 +16,7 @@ done
 Copy the demo into a fresh directory outside the checkout. Use the archives for direct and transitive Reserbase dependencies.
 
 ```sh
+export RESERBASE_VERSION=0.1.0
 DEMO_DIR="$(mktemp -d /tmp/reserbase-booking-demo.XXXXXX)"
 cp -R docs/en/booking-demo/. "$DEMO_DIR/"
 cd "$DEMO_DIR"

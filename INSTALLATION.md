@@ -1,6 +1,6 @@
 # Install Reserbase in a Next.js application
 
-Use Node.js 22.24.0 or later in the 22.x line, or Node.js 24.11.0 or later. The commands below use pnpm 11.29.1. The Next.js adapter has peers Next.js `^16.4.5`, React `^19.2.0`, and React DOM `^19.2.0`. Select matching Reserbase package versions from the same distribution. The repository [Quick Start](docs/en/quick-start.md) covers working directly from source.
+Use Node.js 22.24.0 or later in the 22.x line, or Node.js 24.11.0 or later. The commands below use pnpm 11.29.1. The Next.js adapter has peers Next.js `^16.4.5`, React `^19.2.0`, and React DOM `^19.2.0`. Select matching Reserbase package versions from the same distribution. The repository [Quick Start](docs/en/quick-start.md) uses local archives in a standalone demo.
 
 If a different pnpm version is on your path, open a shell with the pinned version. Run the pnpm commands below in that shell.
 
@@ -10,13 +10,26 @@ npm exec --yes --package=pnpm@11.29.1 -- sh
 
 Use an LTS release within that range for the bundled OAuth and OpenID Connect provider. On a non-LTS runtime within the range, `reserbase compatibility` reports the informational `OIDC_PROVIDER_NON_LTS` warning.
 
+## Download the release
+
+Get all twelve `.tgz` files and `SHA256SUMS` from [Reserbase v0.1.0](https://github.com/reserbase/reserbase/releases/tag/v0.1.0). The following commands use the GitHub CLI and `shasum` to download and verify the files in a fresh directory.
+
+```sh
+PACKS_DIR="$(mktemp -d /tmp/reserbase-packs.XXXXXX)"
+gh release download v0.1.0 --repo reserbase/reserbase --dir "$PACKS_DIR" \
+  --pattern '*.tgz' --pattern SHA256SUMS
+(cd "$PACKS_DIR" && shasum -a 256 -c SHA256SUMS)
+```
+
+After all twelve checks pass, [configure the host](#configure-the-host) using the files in `$PACKS_DIR`.
+
 ## Pack the packages
 
-The Reserbase packages are currently available from this repository as local archives. To produce a matching set, run these commands from the repository root with `PACKS_DIR` set to an absolute output directory:
+To build the twelve `0.1.0` archives locally, run these commands from the same checkout.
 
 ```sh
 pnpm install --frozen-lockfile
-mkdir -p "$PACKS_DIR"
+PACKS_DIR="$(mktemp -d /tmp/reserbase-packs.XXXXXX)"
 pnpm --recursive --filter './packages/**' --workspace-concurrency=1 build
 for package in packages/*; do
   pnpm --dir "$package" pack --pack-destination "$PACKS_DIR"
@@ -29,7 +42,7 @@ Run the installer from the Next.js host root, with its `package.json` and exactl
 
 Install `@reserbase/admin`, `@reserbase/cli`, `@reserbase/core`, `@reserbase/next`, `@reserbase/server`, and `@reserbase/typeorm` as direct dependencies of the host. The generated administration route imports `@reserbase/admin` at build time. Install TypeORM `^1.1.4` and the supported driver for the chosen dialect. Use `pg` `^8.22.0` for PostgreSQL, `mysql2` `^3.25.0` for MySQL, or `better-sqlite3` `^13.2.0` for SQLite.
 
-Use `file:` paths for the Reserbase archives in the host's `package.json`, such as `"@reserbase/cli": "file:../packs/reserbase-cli-0.0.0.tgz"`. At the pnpm project root, map the Reserbase package names to the same archive paths under `overrides` in `pnpm-workspace.yaml`. Include the transitive packages `@reserbase/auth`, `@reserbase/caldav`, `@reserbase/notifications`, and `@reserbase/payments` so their references also resolve to the local distribution. Keep the host's existing dependencies and overrides.
+Use `file:` paths for the Reserbase archives in the host's `package.json`, such as `"@reserbase/cli": "file:../packs/reserbase-cli-0.1.0.tgz"`. At the pnpm project root, map the Reserbase package names to the same archives under `overrides` in `pnpm-workspace.yaml`. Include the transitive packages `@reserbase/auth`, `@reserbase/caldav`, `@reserbase/notifications`, and `@reserbase/payments` so their references also resolve to the local distribution. Keep the host's existing dependencies and overrides.
 
 Before installing, configure native builds in `pnpm-workspace.yaml`. Allow `argon2` when using Reserbase password authentication. The SQLite driver ships native prebuilds for Linux, macOS, and Windows on x64 and arm64. On those platforms, set `better-sqlite3: false` to use the shipped addon without running a build script.
 

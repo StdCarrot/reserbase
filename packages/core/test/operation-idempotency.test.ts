@@ -59,6 +59,7 @@ describe("operation idempotency contracts", () => {
       readonly operationId: string;
       readonly keyDigest: string;
       readonly requestFingerprint: string;
+      readonly legacyRequestFingerprints?: readonly string[];
       readonly retentionSeconds: number;
     }>();
     expectTypeOf<Extract<keyof IdempotencyClaimInput,

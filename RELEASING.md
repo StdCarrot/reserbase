@@ -1,6 +1,6 @@
 # Release Reserbase packages
 
-The repository uses `0.0.0` as a workspace version. Use the same release version across the public Reserbase packages. Published packages must carry their declared export maps, Node.js ranges, external peers, build output, and the [Apache License 2.0](LICENSE), and the [Reserbase notice](NOTICE).
+Use the same release version across all twelve public Reserbase packages. The `0.1.0` source produces a matching set of local archives for [installation](INSTALLATION.md#pack-the-packages). Each package must contain its declared export map, Node.js range, external peers, build output, the [Apache License 2.0](LICENSE), and the [Reserbase notice](NOTICE).
 
 Use major versions for incompatible public changes, minor versions for compatible additions, and patch versions for compatible fixes. Review REST and generated SDK compatibility, exported package entry points, host configuration, peer ranges, and migration and persisted-data compatibility when selecting a version. An upgrade can need a separate migration even when the public API is compatible. Describe deployment order, required host changes, and rollback limits for affected versions.
 
@@ -18,7 +18,9 @@ Keep release evidence in a private directory with protected ancestry on an opera
 
 If verification stops after writing its manifest, keep the evidence directory and use `pnpm verify:release --resume --output "$evidence_parent/evidence"` with the original commit, source digest, and current Node.js version. The runner checks receipts and verifies the retained Lambda and npm artifact digests before writing new work to a separate attempt directory. Start a new output directory after changing the source or runtime, or if the original output has no manifest.
 
-The completed receipt records the archive directory relative to the evidence directory. Inspect those archives and verify their SHA-256 digests against the package receipt before authorizing publication of those files. A repack requires its own digest comparison. Publication requires the configured package-registry credentials and separate release authorization.
+The completed receipt records the archive directory relative to the evidence directory. Inspect those archives and verify their SHA-256 digests against the package receipt before authorizing publication of those files. A repack requires its own digest comparison.
+
+For a GitHub release, tag the verified commit, attach the twelve verified archives and a `SHA256SUMS` file, and check the downloads against the receipt. Publishing to a package registry requires registry credentials and separate authorization.
 
 ## GitHub Actions
 

@@ -4,6 +4,7 @@ import type { ReserbaseRequestContext } from "./request-context.js";
 import { StableError } from "./errors.js";
 
 export const packageName = "@reserbase/core" as const;
+const packageVersion = "0.1.0";
 
 export type ProbeComponentStatus = "available" | "degraded" | "unavailable";
 
@@ -40,7 +41,7 @@ export interface ReserbaseConfig {
 
 export interface CompatibilityMetadata {
   readonly packageName: typeof packageName;
-  readonly packageVersion: "0.0.0";
+  readonly packageVersion: typeof packageVersion;
 }
 
 export interface ReserbaseInstance {
@@ -281,7 +282,7 @@ export function createReserbase(config: ReserbaseConfig): ReserbaseInstance {
   const readinessProbe = config.readinessProbe;
   const compatibility: CompatibilityMetadata = Object.freeze({
     packageName,
-    packageVersion: "0.0.0",
+    packageVersion,
   });
 
   return Object.freeze({

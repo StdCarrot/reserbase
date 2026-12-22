@@ -9,6 +9,7 @@ import { createInstallationDataSource } from "../src/config/data-source.js";
 import { loadConfig, resolveInstallationConfig } from "../src/config/load-config.js";
 
 const openRoots: string[] = [];
+const releaseVersion = "0.1.0";
 const hostPackages = [
   "@reserbase/admin",
   "@reserbase/cli",
@@ -35,7 +36,7 @@ async function fixture(config = base, additionalPackages: readonly (readonly [st
   await writeFile(join(root, "reserbase.config.json"), JSON.stringify(config));
   await writeFile(join(root, "host-database.mjs"), 'throw new Error("host code ran")');
   for (const [name, version] of [
-    ...hostPackages.map((name) => [name, "0.0.0"]),
+    ...hostPackages.map((name) => [name, releaseVersion]),
     ["next", "16.4.5"],
     ["react", "19.2.0"],
     ["react-dom", "19.2.0"],
@@ -138,7 +139,7 @@ test("checks required environment names and supported installed versions without
     ok: true,
     compatibility: {
       packages: expect.arrayContaining(hostPackages.map((name) => ({
-        name, status: "SUPPORTED", version: "0.0.0",
+        name, status: "SUPPORTED", version: releaseVersion,
       }))),
     },
   });
@@ -239,12 +240,13 @@ test.each([
 
 test("rejects mismatched installed Reserbase package versions", async () => {
   const root = await fixture();
+  const olderVersion = "0.0.0";
   await writeFile(join(root, "node_modules", "@reserbase", "server", "package.json"), JSON.stringify({
-    name: "@reserbase/server", version: "0.1.0",
+    name: "@reserbase/server", version: olderVersion,
   }));
   await expect(compatibility(root)).resolves.toMatchObject({
     ok: false,
-    packages: expect.arrayContaining([{ name: "@reserbase/server", version: "0.1.0", status: "UNSUPPORTED" }]),
+    packages: expect.arrayContaining([{ name: "@reserbase/server", version: olderVersion, status: "UNSUPPORTED" }]),
   });
 });
 

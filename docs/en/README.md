@@ -53,7 +53,7 @@ The current workspace implements:
 - timezone-aware availability for on-demand inventory.
 - finite and unlimited fixed occurrences.
 - multi-resource allocation with selected, automatic, approval-time, and manual assignment patterns.
-- booking holds, approval, rejection, assignment, reassignment, rescheduling, party-size changes, cancellation, completion, and no-show transitions.
+- booking lifecycle transitions for holds, explicit hold confirmation, approval, rejection, assignment, reassignment, rescheduling, party-size changes, cancellation, completion, and no-shows.
 - finite recurring series and occurrence, forward, and whole-series edits.
 - waitlist entry state, public operations, and FIFO hold, automatic, and manual promotion through the ordinary booking transaction.
 - versioned REST operations, stable errors, OpenAPI output, the TypeScript client, Next.js route handlers, and administration pages.
@@ -66,7 +66,7 @@ The current workspace implements:
 
 ## Development status
 
-The packages use workspace version `0.0.0` and are not presented as a registry release. The bundled payment provider is a deterministic contract and example implementation and does not move real funds.
+The public packages use version `0.1.0`. Use the [installation guide](../../INSTALLATION.md) to download or build matching archives and install them in the host. The bundled payment provider simulates payments and refunds for contract tests and examples.
 
 Choose the default identity implementation or supply a host-owned `AuthAdapter`, and use production database configuration when evaluating an application integration. The production-path examples use the shared server, persisted identity, and database-backed operations. The separate headless tests and example seeds use fixture data, which must be replaced for a deployed application.
 

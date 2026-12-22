@@ -21,10 +21,11 @@ test("accepts exact ordered evidence and rejects missing, duplicate and substitu
 });
 
 test("accepts only complete machine-readable archive and consumer evidence", () => {
+  const version = "0.1.0";
   const report = {
     archives: ["admin", "auth", "caldav", "cli", "core", "next", "notifications",
       "payments", "sdk", "server", "testing", "typeorm"].map((name) => ({
-      package: `@reserbase/${name}`, filename: `reserbase-${name}-0.0.0.tgz`, version: "0.0.0", sha256: "a".repeat(64),
+      package: `@reserbase/${name}`, filename: `reserbase-${name}-${version}.tgz`, version, sha256: "a".repeat(64),
     })),
     consumer: { migrations: 26, repeat: 0, nextBuild: true, sdkImport: true },
     bookingDemo: { migrations: 26, repeat: 0, nextBuild: true, bookingFlow: true },
@@ -40,7 +41,7 @@ test("accepts only complete machine-readable archive and consumer evidence", () 
 test("retained package bytes must match the verified archive", async () => {
   const directory = await mkdtemp(join(tmpdir(), "reserbase-release-archives-"));
   try {
-    const filename = "reserbase-test-0.0.0.tgz";
+    const filename = "reserbase-test-0.1.0.tgz";
     const path = join(directory, filename);
     const sha256 = createHash("sha256").update("verified bytes").digest("hex");
     const proof = { archives: [{ filename, sha256 }] };
