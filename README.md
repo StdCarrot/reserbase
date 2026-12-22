@@ -26,7 +26,7 @@ The bundled payment provider simulates transactions in memory for tests and exam
 
 ## Databases and examples
 
-PostgreSQL is the production reference database. PostgreSQL and MySQL support multi-process deployments. SQLite supports local development, tests, and single-process deployments. See the [operations guide](OPERATIONS.md) for deployment constraints.
+PostgreSQL is the production reference database. PostgreSQL and MySQL support multi-process deployments. SQLite supports local development, tests, and single-node deployments with one application process and one database file. See the [operations guide](OPERATIONS.md) for deployment constraints.
 
 The [example catalog](docs/en/examples.md) covers meeting rooms, auto service, salons, clinics, museum admission, and recurring academy classes. The [reference Next.js application](apps/reference-next/) shows how to compose the full package stack.
 
