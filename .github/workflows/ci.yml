@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+
+jobs:
+  verify:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+
+      - name: Build workspace
+        run: pnpm build:verification
+
+      - name: Check types
+        run: pnpm typecheck:verification
+
+      - name: Run unit tests
+        run: pnpm test:unit --no-file-parallelism
+
+      - name: Check package boundaries
+        run: pnpm check:boundaries
+
+      - name: Run database integration tests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { command, withDatabases } from './scripts/verify-representative-scenarios.mjs';
+
+          await withDatabases(['postgres', 'mysql'], () => {}, ({ environment }) =>
+            command('pnpm', ['test:integration', '--no-file-parallelism'], {
+              ...environment,
+              RESERBASE_TEST_DIALECTS: 'postgres,mysql,sqlite',
+            }),
+          );
+          NODE

@@ -1,0 +1,78 @@
+name: Release verification
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: ${{ github.event.repository.visibility == 'public' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Check out the candidate and its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up the workspace
+        uses: ./.github/actions/setup
+
+      - name: Verify the release candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          docker compose version
+          test "$(docker info --format '{{.CgroupVersion}}')" = 2
+          test -x /usr/bin/google-chrome
+
+          release_directory="$(mktemp -d /tmp/reserbase-release.XXXXXX)"
+          socket_directory=''
+          trap 'rm -rf -- "$release_directory" "${socket_directory:-}"' EXIT
+          socket_directory="$(mktemp -d /tmp/rb.XXXXXX)"
+          mkdir "$release_directory/bin" "$release_directory/tmp"
+
+          browser_cli="$release_directory/agent-browser-linux-x64"
+          curl --fail --silent --show-error --location --proto '=https' \
+            --output "$browser_cli" \
+            https://github.com/vercel-labs/agent-browser/releases/download/v0.38.1/agent-browser-linux-x64
+          printf '%s  %s\n' '5100149a1903211c889de4e545bf36d90803740cea4f99aa22651649f9205ea1' "$browser_cli" |
+            sha256sum --check --status
+
+          # agent-browser 0.38.1 automatically disables the Chrome sandbox when CI is set.
+          cat > "$release_directory/bin/agent-browser" <<'AGENT_BROWSER'
+          #!/bin/sh
+          exec env -u CI "$(dirname "$0")/../agent-browser-linux-x64" "$@"
+          AGENT_BROWSER
+          cat > "$release_directory/bin/chrome" <<'CHROME'
+          #!/bin/sh
+          for arg do
+            case "$arg" in
+              --no-sandbox|--no-sandbox=*|-no-sandbox|-no-sandbox=*)
+                echo 'Chrome sandbox is required for release verification.' >&2
+                exit 1
+                ;;
+            esac
+          done
+          exec /usr/bin/google-chrome "$@"
+          CHROME
+          chmod 700 "$browser_cli" "$release_directory/bin/agent-browser" "$release_directory/bin/chrome"
+
+          export PATH="$release_directory/bin:$PATH"
+          export TMPDIR="$release_directory/tmp"
+          export AGENT_BROWSER_EXECUTABLE_PATH="$release_directory/bin/chrome"
+          export AGENT_BROWSER_SOCKET_DIR="$socket_directory"
+          test "$(agent-browser --version)" = 'agent-browser 0.38.1'
+
+          pnpm verify:release --output "$release_directory/evidence"

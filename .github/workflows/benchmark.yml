@@ -1,0 +1,39 @@
+name: Reference benchmark
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    if: ${{ github.event.repository.visibility == 'public' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the workspace
+        uses: ./.github/actions/setup
+
+      - name: Run and compare the reference benchmarks
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(docker info --format '{{.CgroupVersion}}')" = 2
+          benchmark_directory="$(mktemp -d /tmp/reserbase-benchmark.XXXXXX)"
+          trap 'rm -rf -- "$benchmark_directory"' EXIT
+
+          pnpm benchmark:reference "$benchmark_directory/evidence"
+          node --experimental-strip-types benchmarks/reference/report.ts compare \
+            "$benchmark_directory/evidence/postgres-result.json" \
+            "$benchmark_directory/evidence/mysql-result.json"

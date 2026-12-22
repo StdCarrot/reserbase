@@ -19,3 +19,14 @@ Keep release evidence in a private directory with protected ancestry on an opera
 If verification stops after writing its manifest, keep the evidence directory and use `pnpm verify:release --resume --output "$evidence_parent/evidence"` with the original commit, source digest, and current Node.js version. The runner checks receipts and verifies the retained Lambda and npm artifact digests before writing new work to a separate attempt directory. Start a new output directory after changing the source or runtime, or if the original output has no manifest.
 
 The completed receipt records the archive directory relative to the evidence directory. Inspect those archives and verify their SHA-256 digests against the package receipt before authorizing publication of those files. A repack requires its own digest comparison. Publication requires the configured package-registry credentials and separate release authorization.
+
+## GitHub Actions
+
+Jobs run only when the repository is public. They use standard Ubuntu 24.04 runners with read-only repository access.
+
+- [CI](.github/workflows/ci.yml) builds the workspace and runs type checks, unit tests, and package boundary checks on pushes to `main` and pull requests targeting `main`. Pushes to `main` also run integration tests on PostgreSQL, MySQL, and SQLite.
+- [Dependency audits](.github/workflows/security.yml) check production dependencies and the full workspace weekly, on demand, and when dependency inputs change in a push or pull request to `main`.
+- [Release verification](.github/workflows/release.yml) runs the full release gate on demand and when a tag matching `v*` is pushed.
+- The standalone [reference benchmark](.github/workflows/benchmark.yml) runs on demand.
+
+These workflows do not publish packages. Release verification removes temporary evidence and archives when the job ends. Before authorizing publication, run the release gate independently and retain its evidence as described above.
